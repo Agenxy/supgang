@@ -1,4 +1,5 @@
-//! Embed the source commit at build time without requiring git in packaged builds.
+//! Embed the source commit at build time without requiring git in packaged builds, and refuse a
+//! nightly compiler.
 
 use std::{
     env, fs,
@@ -14,6 +15,7 @@ const MAX_VCS_INFO_BYTES: u64 = 4_096;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut output = std::io::stdout().lock();
     writeln!(output, "cargo::rerun-if-env-changed=SUPGANG_BUILD_COMMIT")?;
+    refuse_nightly_compiler()?;
 
     let manifest_dir =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("Cargo did not provide CARGO_MANIFEST_DIR")?);
@@ -151,4 +153,36 @@ fn parse_commit(raw: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Refuse a nightly compiler (RUSTSEC-2026-0620).
+///
+/// `frost-ed25519` 3.0.0 links `curve25519-dalek` 4.1.3, whose AVX-512 backend miscomputes scalar
+/// multiplication by an attacker-chosen point. That 4.1.3 code compiles only under its `nightly`
+/// cfg, which its build script sets exactly when `rustc -vV` reports a nightly channel. Refusing
+/// the same condition here keeps the vulnerable code out of every Supgang build, including
+/// `cargo install` from crates.io, until FROST releases on `curve25519-dalek` 5.1.0 or newer.
+fn refuse_nightly_compiler() -> Result<(), Box<dyn std::error::Error>> {
+    let rustc = env::var_os("RUSTC").ok_or("Cargo did not provide RUSTC")?;
+    let verbose = Command::new(rustc)
+        .arg("-vV")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    if !verbose.status.success() {
+        return Err("could not run rustc -vV to check the compiler channel".into());
+    }
+    let text = String::from_utf8(verbose.stdout)?;
+    let release = text
+        .lines()
+        .find_map(|line| line.strip_prefix("release: "))
+        .ok_or("rustc -vV printed no release line")?;
+    if release.contains("nightly") {
+        return Err(format!(
+            "supgang refuses nightly rustc {release}: curve25519-dalek 4.1.3 enables its vulnerable AVX-512 \
+             backend on nightly (RUSTSEC-2026-0620); build with the stable toolchain in rust-toolchain.toml"
+        )
+        .into());
+    }
+    Ok(())
 }

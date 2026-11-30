@@ -8,6 +8,7 @@ The corrective source reports version `0.2.0-alpha.21` so it cannot be mistaken 
 `0.1.0` build that failed physical WAN acceptance. This version advances from the alpha.20
 agent-keygen build accepted on the laptop and Solis.
 
+- Move `curve25519-dalek` to 5.1.0 for RUSTSEC-2026-0620 (AVX-512 scalar multiplication). The FROST path stays on 4.1.3, whose affected backend exists only on nightly, so `supgang-core` now refuses to build with a nightly compiler until FROST releases on 5.1.0. The reviewed exception is in docs/security/dependency-exceptions.md.
 - Give local-control error replies a stable machine-readable `code` beside `message`, so local
   consumers such as Remap can tell a full tunnel budget or reconnecting peer (retry) from a
   revoked peer or refused service (final) without parsing English text.
