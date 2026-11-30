@@ -517,3 +517,24 @@ fn exfat_hdiutil_images_preflight_write_and_verify_all_pairs() -> Result<(), Box
     )?;
     Ok(())
 }
+
+/// The ceremony must never sign with a product root: it derives public keys only, so q=0 stays unused
+/// until the stateful release-log custody is installed and drilled.
+#[test]
+fn ceremony_source_never_signs_with_a_product_root() {
+    let source = include_str!("../cli_lms_share_ceremony.rs");
+    for forbidden in [
+        "derive_lms_known_answer",
+        "known_answer",
+        "sign_with_path",
+        "lms_sign",
+        "keygen",
+    ] {
+        assert!(!source.contains(forbidden), "ceremony source references {forbidden}");
+    }
+    assert_eq!(
+        source.matches("vault::derive_lms_public(").count(),
+        3,
+        "two roots plus pair verification"
+    );
+}

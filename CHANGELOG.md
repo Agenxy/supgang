@@ -4,11 +4,13 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+
 The corrective source reports version `0.2.0-alpha.21` so it cannot be mistaken for the published
 `0.1.0` build that failed physical WAN acceptance. This version advances from the alpha.20
 agent-keygen build accepted on the laptop and Solis.
 
 - Move `curve25519-dalek` to 5.1.0 for RUSTSEC-2026-0620 (AVX-512 scalar multiplication). The FROST path stays on 4.1.3, whose affected backend exists only on nightly, so `supgang-core` now refuses a nightly compiler, `--cfg nightly`, and `RUSTC_BOOTSTRAP` until FROST releases on 5.1.0. The reviewed exception is in docs/security/dependency-exceptions.md.
+- `lms-share-ceremony` no longer signs with the new NC0 product roots. It derives both public keys without a q=0 known-answer signature, so no product-root signature exists before stateful release-log custody is drilled. Its receipt schema is now `supgang.nc0-lms-share-ceremony/v2`: `known_answer_signature_sha256` and `next_q` are replaced by `signatures_made: 0`.
 - Give local-control error replies a stable machine-readable `code` beside `message`, so local
   consumers such as Remap can tell a full tunnel budget or reconnecting peer (retry) from a
   revoked peer or refused service (final) without parsing English text.
