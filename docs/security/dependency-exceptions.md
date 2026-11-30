@@ -80,17 +80,24 @@ AVX2 backends are unaffected. Supgang's direct `ed25519-dalek` path is on 5.1.0,
 release. FROST threshold signing still links `curve25519-dalek` 4.1.3 through `frost-ed25519`
 3.0.0, the current release; FROST's unreleased main branch already moves to 5.x.
 
-In 4.1.3 every AVX-512 code path is behind the crate's `nightly` cfg, which its build script sets
-only when `rustc -vV` reports a nightly channel, and the backend override accepts only `serial`,
-`fiat` or `simd`. Supgang pins stable Rust in `rust-toolchain.toml`, and the `supgang-core` build
-script refuses a nightly compiler on the same `rustc -vV` test. That covers `cargo install` from
-crates.io, which ignores the toolchain file. The vulnerable code therefore never compiles into
-any Supgang build.
+In 4.1.3 every AVX-512 code path is behind the crate's `nightly` cfg. Its build script sets that
+cfg only when `rustc -vV` reports a nightly channel, and its backend override accepts only
+`serial`, `fiat` or `simd`. A build can also inject the cfg directly with `--cfg nightly` in
+`RUSTFLAGS` or Cargo configuration, together with `RUSTC_BOOTSTRAP` to unlock the unstable
+features on a stable compiler. Supgang pins stable Rust in `rust-toolchain.toml`, and the
+`supgang-core` build script refuses all three routes: a nightly `rustc -vV` (run through
+`RUSTC_WRAPPER` when set, as `rustc_version` does), a `CARGO_CFG_NIGHTLY` cfg, and a non-empty
+`RUSTC_BOOTSTRAP`. That covers `cargo install` from crates.io, which ignores the toolchain file.
+The vulnerable code therefore never compiles into any Supgang build.
 
 Supgang passes exactly `RUSTSEC-2026-0620` to `cargo audit --ignore` while keeping
-`--deny warnings`. Remove the exception, and the nightly refusal, when a `frost-ed25519` release
-depends on `curve25519-dalek` 5.1.0 or newer. Reconsider it before any change to the toolchain pin,
-the build-script guard, or the FROST dependency path.
+`--deny warnings`. The ignore is not scoped to a version, so `supgang-quality`'s exact
+duplicate-identity list bounds it: it admits only `curve25519-dalek@4.1.3` and
+`curve25519-dalek@5.1.0`. A return to 5.0.0, which reaches AVX-512 on stable Rust 1.89 or newer,
+or any other affected version fails the gate. Remove the exception, the build-script refusals and
+the 4.1.3 duplicate-identity entry when a `frost-ed25519` release depends on `curve25519-dalek`
+5.1.0 or newer. Reconsider it before any change to the toolchain pin, the build-script guard, the
+duplicate-identity list, or the FROST dependency path.
 
 `jni-sys` 0.3 and 0.4 occur only under Android support in `netdev`; Android is not a Supgang target.
 `thiserror` and `thiserror-impl` 1 remain under that Android JNI path while Supgang and its current

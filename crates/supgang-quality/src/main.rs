@@ -514,7 +514,7 @@ const REVIEWED_DUPLICATE_IDENTITIES: &[&str] = &[
     "crypto-common@0.1.7",
     "crypto-common@0.2.2",
     "curve25519-dalek@4.1.3",
-    "curve25519-dalek@5.0.0",
+    "curve25519-dalek@5.1.0",
     "digest@0.10.7",
     "digest@0.11.3",
     "embedded-io@0.4.0",
