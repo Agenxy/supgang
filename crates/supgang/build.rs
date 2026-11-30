@@ -1,4 +1,5 @@
-//! Embed the source commit at build time without requiring git in packaged builds.
+//! Embed the source commit at build time without requiring git in packaged builds, and refuse a
+//! nightly compiler.
 
 use std::{
     env, fs,
@@ -10,10 +11,13 @@ use std::{
 const COMMIT_HEX_LEN: usize = 40;
 const UNKNOWN_COMMIT: &str = "unknown";
 const MAX_VCS_INFO_BYTES: u64 = 4_096;
+const NIGHTLY_ADVICE: &str = "curve25519-dalek 4.1.3 enables its vulnerable AVX-512 backend under its nightly cfg \
+                      (RUSTSEC-2026-0620); build with the stable toolchain in rust-toolchain.toml";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut output = std::io::stdout().lock();
     writeln!(output, "cargo::rerun-if-env-changed=SUPGANG_BUILD_COMMIT")?;
+    refuse_nightly_compiler(&mut output)?;
 
     let manifest_dir =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("Cargo did not provide CARGO_MANIFEST_DIR")?);
@@ -151,4 +155,46 @@ fn parse_commit(raw: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Refuse a nightly compiler and every route to `curve25519-dalek`'s `nightly` cfg (RUSTSEC-2026-0620).
+///
+/// `frost-ed25519` 3.0.0 links `curve25519-dalek` 4.1.3, whose AVX-512 backend miscomputes scalar
+/// multiplication by an attacker-chosen point. That 4.1.3 code compiles only under its `nightly`
+/// cfg. Its build script sets that cfg when `rustc -vV` (through `RUSTC_WRAPPER` when set) reports
+/// a nightly channel, and a build can also inject it with `--cfg nightly` plus `RUSTC_BOOTSTRAP` to
+/// unlock the unstable features on a stable compiler. Refusing all three keeps the vulnerable code
+/// out of every Supgang build, including `cargo install` from crates.io, until FROST releases on
+/// `curve25519-dalek` 5.1.0 or newer.
+fn refuse_nightly_compiler(output: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    writeln!(output, "cargo::rerun-if-env-changed=RUSTC_BOOTSTRAP")?;
+    writeln!(output, "cargo::rerun-if-env-changed=RUSTC_WRAPPER")?;
+    if env::var_os("CARGO_CFG_NIGHTLY").is_some() {
+        return Err(format!("supgang refuses a build with --cfg nightly: {NIGHTLY_ADVICE}").into());
+    }
+    if env::var_os("RUSTC_BOOTSTRAP").is_some_and(|value| !value.is_empty()) {
+        return Err(format!("supgang refuses a build with RUSTC_BOOTSTRAP set: {NIGHTLY_ADVICE}").into());
+    }
+    let rustc = env::var_os("RUSTC").ok_or("Cargo did not provide RUSTC")?;
+    let mut command = match env::var_os("RUSTC_WRAPPER").filter(|wrapper| !wrapper.is_empty()) {
+        Some(wrapper) => {
+            let mut command = Command::new(wrapper);
+            command.arg(rustc);
+            command
+        }
+        None => Command::new(rustc),
+    };
+    let verbose = command.arg("-vV").stdin(Stdio::null()).stderr(Stdio::null()).output()?;
+    if !verbose.status.success() {
+        return Err("could not run rustc -vV to check the compiler channel".into());
+    }
+    let text = String::from_utf8(verbose.stdout)?;
+    let release = text
+        .lines()
+        .find_map(|line| line.strip_prefix("release: "))
+        .ok_or("rustc -vV printed no release line")?;
+    if release.contains("nightly") {
+        return Err(format!("supgang refuses nightly rustc {release}: {NIGHTLY_ADVICE}").into());
+    }
+    Ok(())
 }
