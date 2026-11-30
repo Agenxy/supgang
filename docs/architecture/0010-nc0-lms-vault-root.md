@@ -219,8 +219,9 @@ drawing any randomness: distinct directories, distinct storage devices
 write/flush/readback/delete probe (also cleaning any macOS `._` AppleDouble
 sidecar). It draws two independent 256-bit masters from the OS CSPRNG; derives
 both roots (`nc0-product-primary`, `nc0-product-recovery`), computes both
-H20/W1 public keys, and burns `q = 0` on a verified known-answer signature for
-each root; splits each master 2-of-3 via SLIP-39 (single group, threshold 2 of
+H20/W1 public keys without signing (no known-answer or proof-of-possession
+signature: `q = 0` stays unused until stateful release-log custody is installed
+and drilled); splits each master 2-of-3 via SLIP-39 (single group, threshold 2 of
 3, empty SLIP-39 passphrase); wipes both masters; generates one 7-word EFF
 passphrase per medium (A, B, C), displaying each and requiring hidden typed
 confirmation (allowing up to 3 attempts re-displaying the same phrase, and
@@ -236,8 +237,10 @@ passphrase again (allowing up to 3 attempts per medium) and, for every pair of
 media (`A+B`, `A+C`, `B+C`) and both roots, decrypts, combines, re-derives, and
 recomputes `T[1]` without signing, requiring identical public keys; and outputs
 only public data (`public_key`, `lms_identifier`, `root_t1`, `fingerprint`,
-`known_answer_signature_sha256`, `next_q`, and the SHA-256 of every verified
-share file).
+`signatures_made = 0`, the verified pairs, and the SHA-256 of every verified
+share file) under schema `supgang.nc0-lms-share-ceremony/v2`. The fingerprint
+is the SHA-256 of the 56-byte public key. The ceremony writes no public-key
+file; the receipt's `public_key` hex is the 56 bytes to record.
 
 `supgang lms-share-verify ROLE --share FILE --share FILE [--expect-fingerprint HEX]`
 performs read-only recombination and public-key verification of two distinct

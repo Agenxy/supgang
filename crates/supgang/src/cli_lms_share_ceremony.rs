@@ -20,7 +20,7 @@ use crate::{
     cli::render_error,
     cli_lms_escrow::{clear_generated_display, hidden_passphrase, prepare_owner_terminal},
     eff_passphrase, offline_route, slip39,
-    vault::{self, EscrowPublic, LmsPublic, MASTER_LEN, RootRole},
+    vault::{self, LmsPublic, MASTER_LEN, RootRole},
 };
 
 /// Encrypted share file name for `nc0-product-primary` on each medium.
@@ -51,8 +51,7 @@ struct RootReceipt {
     lms_identifier: String,
     root_t1: String,
     fingerprint: String,
-    known_answer_signature_sha256: String,
-    next_q: u32,
+    signatures_made: u32,
     pairs_verified: [&'static str; 3],
 }
 
@@ -333,19 +332,18 @@ where
     Ok(())
 }
 
-fn build_root_receipt(role: RootRole, escrow: &EscrowPublic) -> Result<RootReceipt, String> {
-    let public_key = hex::encode(escrow.identity.public_key);
-    let lms_identifier = hex::encode(escrow.identity.public_key.get(8..24).ok_or("short LMS public key")?);
-    let root_t1 = hex::encode(escrow.identity.public_key.get(24..56).ok_or("short LMS public key")?);
+fn build_root_receipt(role: RootRole, identity: &LmsPublic) -> Result<RootReceipt, String> {
+    let public_key = hex::encode(identity.public_key);
+    let lms_identifier = hex::encode(identity.public_key.get(8..24).ok_or("short LMS public key")?);
+    let root_t1 = hex::encode(identity.public_key.get(24..56).ok_or("short LMS public key")?);
     Ok(RootReceipt {
         role: role.as_str(),
         name: role.root_name(),
         public_key,
         lms_identifier,
         root_t1,
-        fingerprint: escrow.identity.fingerprint.clone(),
-        known_answer_signature_sha256: escrow.signature_sha256.clone(),
-        next_q: escrow.next_q,
+        fingerprint: identity.fingerprint.clone(),
+        signatures_made: 0,
         pairs_verified: ["A+B", "A+C", "B+C"],
     })
 }
@@ -358,7 +356,7 @@ fn render_output(
 ) -> Result<(), String> {
     if json {
         let response = CeremonyOutput {
-            schema: "supgang.nc0-lms-share-ceremony/v1",
+            schema: "supgang.nc0-lms-share-ceremony/v2",
             status: "ok",
             roots,
             files,
@@ -369,15 +367,14 @@ fn render_output(
         for root in roots {
             writeln!(
                 output,
-                "Root: {} (role {})\nPublic key: {}\nLMS I: {}\nRoot T[1]: {}\nFingerprint: {}\nKnown-answer signature SHA-256: {}\nNext q: {}\nVerified pairs: {}",
+                "Root: {} (role {})\nPublic key: {}\nLMS I: {}\nRoot T[1]: {}\nFingerprint (SHA-256 of the 56-byte public key): {}\nSignatures made: {} (q=0 unused)\nVerified pairs: {}",
                 root.name,
                 root.role,
                 root.public_key,
                 root.lms_identifier,
                 root.root_t1,
                 root.fingerprint,
-                root.known_answer_signature_sha256,
-                root.next_q,
+                root.signatures_made,
                 root.pairs_verified.join(", ")
             )
             .map_err(|_| "could not write public receipt")?;
@@ -432,7 +429,7 @@ fn ceremony(
         RootRole::Primary.root_name()
     )
     .map_err(|_| "could not show LMS progress")?;
-    let primary_public = vault::derive_lms_known_answer(primary_master.as_ref(), RootRole::Primary, |done, total| {
+    let primary_public = vault::derive_lms_public(primary_master.as_ref(), RootRole::Primary, |done, total| {
         if done % 65_536 == 0 || done == total {
             let _ = writeln!(error, "Primary LMS tree: {done}/{total}");
         }
@@ -445,16 +442,15 @@ fn ceremony(
         RootRole::Recovery.root_name()
     )
     .map_err(|_| "could not show LMS progress")?;
-    let recovery_public =
-        vault::derive_lms_known_answer(recovery_master.as_ref(), RootRole::Recovery, |done, total| {
-            if done % 65_536 == 0 || done == total {
-                let _ = writeln!(error, "Recovery LMS tree: {done}/{total}");
-            }
-        })
-        .map_err(|problem| problem.to_string())?;
+    let recovery_public = vault::derive_lms_public(recovery_master.as_ref(), RootRole::Recovery, |done, total| {
+        if done % 65_536 == 0 || done == total {
+            let _ = writeln!(error, "Recovery LMS tree: {done}/{total}");
+        }
+    })
+    .map_err(|problem| problem.to_string())?;
     writeln!(
         error,
-        "Both NC0 roots and q=0 known-answer signatures took {:.1}s.",
+        "Both NC0 root public keys took {:.1}s; nothing was signed.",
         started.elapsed().as_secs_f64()
     )
     .map_err(|_| "could not show LMS timing")?;
@@ -507,7 +503,7 @@ fn ceremony(
     verify_all_pairs(
         &blobs,
         &verify_passphrases,
-        &[&primary_public.identity, &recovery_public.identity],
+        &[&primary_public, &recovery_public],
         age_scrypt::decrypt,
         |master, role, pair_label, err_out| {
             vault::derive_lms_public(master, role, |done, total| {
