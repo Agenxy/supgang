@@ -271,9 +271,9 @@ fn policy(root: &Path) -> Result<(), String> {
         }
     }
     let license = fs::read_to_string(root.join("LICENSE")).map_err(|read_error| read_error.to_string())?;
-    if !license.starts_with(
-        "                    GNU GENERAL PUBLIC LICENSE\n                       Version 3, 29 June 2007",
-    ) {
+    if !license
+        .starts_with("                    GNU GENERAL PUBLIC LICENSE\n                       Version 3, 29 June 2007")
+    {
         return Err("LICENSE is not the canonical GNU General Public License 3 text".to_owned());
     }
     inspect_tree(root, root)?;
