@@ -22,7 +22,8 @@ Router settings belong to the owner. Hole punching and an owner-operated relay r
 
 Persist the exposure allowlist as a bounded owner-only document in protected Supgang state.
 Use an explicit CLI to add/remove named loopback ports; advertise commands remain independent metadata.
-Initially allow at most four service names, using the existing restricted 1..16 ASCII ServiceName type,
+Allow at most sixteen service names (four until 0.1.x; a bench host serving several product sites needs more,
+and `per_peer`/`total` remain the stream bound), using the existing restricted 1..16 ASCII ServiceName type,
 nonzero TCP ports and a fixed `127.0.0.1` target. Reject duplicate and unknown fields and unsafe file permissions.
 Removing exposure must deny new streams and cancel existing streams before acknowledgement.
 An exposure grants access to currently authenticated, unrevoked members of this hive;

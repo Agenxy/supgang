@@ -4,6 +4,8 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Allow up to 16 named loopback exposures per member (was 4), so a bench host can serve several product
+  sites; `per_peer` and `total` still bound concurrent tunnels.
 - Move `pin-project-lite` from the yanked 0.2.17 to 0.2.19, which `cargo audit --deny warnings` requires.
 
 The corrective source reports version `0.2.0-alpha.21` so it cannot be mistaken for the published
