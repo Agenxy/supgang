@@ -33,12 +33,32 @@ fn names_and_limits_reject_ambiguous_or_unbounded_requests() -> Result<(), Box<d
     *ambiguous.last_mut().ok_or("name missing")? = b'x';
     assert!(decoded_name(ambiguous).is_err());
     let mut policy = TunnelPolicy::default();
-    for index in 0..4 {
+    for index in 0..super::MAX_EXPOSURES {
         policy.set(ServiceName::new(format!("svc{index}"))?, 22)?;
     }
-    assert!(policy.set(ServiceName::new("fifth")?, 22).is_err());
+    assert!(policy.set(ServiceName::new("one-too-many")?, 22).is_err());
     policy.total = 129;
     assert!(policy.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn the_largest_permitted_policy_fits_its_file_bound() -> Result<(), Box<dyn std::error::Error>> {
+    let temporary = crate::storage::test_tempdir()?;
+    let path = temporary.path().join("state");
+    drop(state::initialize(&path)?);
+    let mut policy = TunnelPolicy::default();
+    for index in 0..super::MAX_EXPOSURES {
+        policy.set(ServiceName::new(format!("service-name-{index:03}"))?, u16::MAX)?;
+    }
+    policy.mapped = (0..super::MAX_MAPPED)
+        .map(|index| std::net::SocketAddr::from(([203, 0, 113, u8::try_from(index + 1).unwrap_or(1)], u16::MAX)))
+        .collect();
+    let encoded = serde_json::to_vec(&policy)?;
+    assert!(encoded.len() <= super::MAX_BYTES, "{}", encoded.len());
+    policy.mapped.clear();
+    save(&path, &policy)?;
+    assert_eq!(load(&path)?.exposures.len(), super::MAX_EXPOSURES);
     Ok(())
 }
 

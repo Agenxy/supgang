@@ -10,6 +10,10 @@ pub const FILE_NAME: &str = "tunnels.json";
 const MAX_BYTES: usize = 4_096;
 pub const MAX_PER_PEER: usize = 64;
 pub const MAX_TOTAL: usize = 128;
+/// Named loopback exposures one member may offer. The real safety bound is
+/// `per_peer`/`total`; this only bounds the owner-only policy document.
+pub const MAX_EXPOSURES: usize = 16;
+const MAX_MAPPED: usize = 4;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -110,8 +114,8 @@ impl TunnelPolicy {
             || !(1..=MAX_PER_PEER).contains(&self.per_peer)
             || !(1..=MAX_TOTAL).contains(&self.total)
             || !(60..=86_400).contains(&self.idle_seconds)
-            || self.exposures.len() > 4
-            || self.mapped.len() > 4
+            || self.exposures.len() > MAX_EXPOSURES
+            || self.mapped.len() > MAX_MAPPED
         {
             return Err("tunnel policy exceeds its version or safety bounds");
         }
