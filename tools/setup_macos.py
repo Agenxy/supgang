@@ -5,7 +5,7 @@
 # ///
 """Review and apply Supgang boot startup and exact-runtime firewall approval.
 
-Apache-2.0. Run without --apply to inspect the plan. This is local automation,
+GPL-3.0-or-later. Run without --apply to inspect the plan. This is local automation,
 not part of the network service; no password or private key is read or stored.
 """
 

@@ -818,4 +818,10 @@ beyond a trusted network.
 - [Sovereign peer-update validation](docs/validation/2026-08-25-sovereign-peer-updates.md)
 - [Security policy](SECURITY.md)
 
-Supgang is an [Agenxy](https://github.com/Agenxy) project and is licensed under Apache-2.0.
+## Licence
+
+Supgang is an [Agenxy](https://github.com/Agenxy) project, licensed under the
+[GNU General Public License v3.0 or later](LICENSE) (GPL-3.0-or-later).
+Agenxy also offers a separate commercial licence for use in closed products; see
+[COMMERCIAL-LICENSING.md](COMMERCIAL-LICENSING.md). Releases up to and including 0.1.0 remain
+available under Apache-2.0, and that permission is not withdrawn. See [NOTICE](NOTICE).

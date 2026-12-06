@@ -21,7 +21,7 @@
     <key>SupgangReleaseVersion</key>
     <string>@RELEASE_VERSION@</string>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright Agenxy contributors. Licensed under Apache-2.0.</string>
+    <string>Copyright 2026 Agenxy. Licensed under GPL-3.0-or-later; a commercial licence is available from Agenxy.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Supgang connects to your paired computers to keep their addresses up to date.</string>
 </dict>

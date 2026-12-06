@@ -3,7 +3,7 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Adversarial, non-privileged tests for the one-time macOS setup boundary. Apache-2.0."""
+"""Adversarial, non-privileged tests for the one-time macOS setup boundary. GPL-3.0-or-later."""
 
 import importlib.util
 import os

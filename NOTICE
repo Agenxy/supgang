@@ -1,0 +1,29 @@
+Supgang
+Copyright 2026 Agenxy
+
+Agenxy-authored portions of Supgang are licensed under the GNU General Public
+License, version 3 or (at your option) any later version (GPL-3.0-or-later).
+The full GPL-3.0 text is in LICENSE. Agenxy also offers
+a separate commercial licence for rights it can grant; see
+COMMERCIAL-LICENSING.md.
+
+Releases up to and including 0.1.0, together with any source distributed
+under Apache-2.0 before this change, remain available under Apache-2.0. This
+change does not withdraw those historical permissions. GPL-3.0-or-later
+applies from the 0.2.0 pre-releases onward.
+
+Every commit in this repository's history before the licence change was
+authored by Agenxy, so no outside contribution is relicensed by it.
+
+Third-party material
+====================
+
+third_party/portmapper and third_party/netwatch are the published portmapper
+0.20.2 and netwatch 0.20.2 crates from n0-computer/net-tools, republished
+under Supgang-owned package names with the changes recorded in each
+directory's PATCH.md. They remain under their original "MIT OR Apache-2.0"
+licence, retained in each directory's LICENSE-MIT and LICENSE-APACHE, and are
+not relicensed under Supgang's GPL or commercial terms.
+
+Rust dependencies keep their own licences. Cargo.lock pins their versions and
+checksums, and deny.toml lists the licences Supgang accepts from them.

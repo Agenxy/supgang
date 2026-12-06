@@ -3,6 +3,15 @@
 Supgang accepts security-sensitive network and filesystem input. A change is complete only when its
 failure behavior, resource bounds, documentation, and tests are complete too.
 
+## Contribution licensing
+
+Supgang is licensed under GPL-3.0-or-later, and Agenxy offers a separate commercial licence
+(see [COMMERCIAL-LICENSING.md](COMMERCIAL-LICENSING.md)). Before an outside contribution can be
+merged, its contributor must sign a contributor licence agreement (CLA) or a copyright assignment
+that lets Agenxy distribute the contribution under both GPL-3.0-or-later and commercial terms.
+Agenxy will send the agreement on request. Third-party code keeps its own licence and must be
+recorded in [NOTICE](NOTICE).
+
 ## Before changing code
 
 Read `AGENTS.md`, the architecture decision, and the repository-backed threat model. For protocol,

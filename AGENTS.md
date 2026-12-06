@@ -5,7 +5,8 @@ Read the Agenxy [values](https://github.com/Agenxy/.github/blob/main/VALUES.md) 
 
 ## Non-negotiable properties
 
-- Apache-2.0 licensing.
+- GPL-3.0-or-later licensing, with a separate commercial licence from Agenxy (see COMMERCIAL-LICENSING.md).
+  Releases up to and including 0.1.0 stay Apache-2.0.
 - No telemetry, analytics, account, public discovery service, vendor relay, forced update, or remote kill switch.
 - Strict mode must make no unexpected public connection.
 - No unauthenticated input may change durable membership, revocation, sequence, generation, or endpoint state.

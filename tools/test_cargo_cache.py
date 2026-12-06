@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Selection controls for Supgang's shared Cargo output. Apache-2.0."""
+"""Selection controls for Supgang's shared Cargo output. GPL-3.0-or-later."""
 
 import tempfile
 from pathlib import Path

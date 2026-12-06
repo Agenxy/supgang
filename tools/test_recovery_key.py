@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Offline recovery-key tests against RFC 8032 and the sign-v1 vector. Apache-2.0."""
+"""Offline recovery-key tests against RFC 8032 and the sign-v1 vector. GPL-3.0-or-later."""
 
 import contextlib
 import errno

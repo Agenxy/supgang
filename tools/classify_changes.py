@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Classify changed repository paths for CI gating. Apache-2.0.
+"""Classify changed repository paths for CI gating. GPL-3.0-or-later.
 
 A pull request is docs-only only when every changed path is a top-level
 Markdown file or a non-vector documentation asset under `docs/`. Test

@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Offline, owner-held Ed25519 recovery key for supgang-sign/v1 anchors. Apache-2.0.
+"""Offline, owner-held Ed25519 recovery key for supgang-sign/v1 anchors. GPL-3.0-or-later.
 
 A recovery key is the break-glass partner of a non-exportable vault signing key:
 a verifier trusts both, so losing the Mac that holds the vault key does not stop

@@ -272,9 +272,9 @@ fn policy(root: &Path) -> Result<(), String> {
     }
     let license = fs::read_to_string(root.join("LICENSE")).map_err(|read_error| read_error.to_string())?;
     if !license.starts_with(
-        "                                 Apache License\n                           Version 2.0, January 2004",
+        "                    GNU GENERAL PUBLIC LICENSE\n                       Version 3, 29 June 2007",
     ) {
-        return Err("LICENSE is not the canonical Apache License 2.0 text".to_owned());
+        return Err("LICENSE is not the canonical GNU General Public License 3 text".to_owned());
     }
     inspect_tree(root, root)?;
     inspect_workspace_dependencies(root)?;

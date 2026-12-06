@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Offline two-way SLIP-39 cross-check against hash-pinned shamir-mnemonic 0.3.0. Apache-2.0."""
+"""Offline two-way SLIP-39 cross-check against hash-pinned shamir-mnemonic 0.3.0. GPL-3.0-or-later."""
 
 from __future__ import annotations
 

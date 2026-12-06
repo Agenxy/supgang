@@ -3,7 +3,7 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Offline regression tests for fleet setup failures. Apache-2.0."""
+"""Offline regression tests for fleet setup failures. GPL-3.0-or-later."""
 
 import contextlib
 import importlib.util

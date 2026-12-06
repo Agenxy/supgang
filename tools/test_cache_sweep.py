@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Bounded cache-sweep safety tests. Apache-2.0."""
+"""Bounded cache-sweep safety tests. GPL-3.0-or-later."""
 
 import fcntl
 import os
