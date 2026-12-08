@@ -4,6 +4,8 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Move `serde_json` from 1.0.151 to 1.0.157 for RUSTSEC-2026-0649 (RawValue from Map skipped validation) and
+  RUSTSEC-2026-0650 (stack overflow parsing a deeply nested Value).
 - Allow up to 16 named loopback exposures per member (was 4), so a bench host can serve several product
   sites; `per_peer` and `total` still bound concurrent tunnels.
 - Move `pin-project-lite` from the yanked 0.2.17 to 0.2.19, which `cargo audit --deny warnings` requires.

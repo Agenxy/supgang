@@ -36,7 +36,7 @@ portmapper = { package = "supgang-portmapper", path = "third_party/portmapper", 
 plist = { version = "=1.10.0", default-features = false, features = ["serde"] }
 postcard = { version = "=1.1.3", default-features = false, features = ["alloc"] }
 serde = { version = "=1.0.229", default-features = false, features = ["derive", "std"] }
-serde_json = { version = "=1.0.151", default-features = false, features = ["std"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
 sha2 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 scrypt = { version = "=0.12.0", default-features = false }
 semver = { version = "=1.0.28", default-features = false, features = ["std"] }
