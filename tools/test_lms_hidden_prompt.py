@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""The escrow prompt must appear only after terminal echo is disabled. Apache-2.0."""
+"""The escrow prompt must appear only after terminal echo is disabled. GPL-3.0-or-later."""
 
 import errno
 import os

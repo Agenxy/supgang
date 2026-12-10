@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Offline checks for the read-only, address-redacting gateway probe. Apache-2.0."""
+"""Offline checks for the read-only, address-redacting gateway probe. GPL-3.0-or-later."""
 
 import unittest
 

@@ -3,7 +3,7 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Run the reviewed owner setup on this Mac and one explicitly selected SSH peer. Apache-2.0."""
+"""Run the reviewed owner setup on this Mac and one explicitly selected SSH peer. GPL-3.0-or-later."""
 
 from __future__ import annotations
 

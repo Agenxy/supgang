@@ -8,7 +8,7 @@ version = "0.2.0-alpha.21"
 edition = "2024"
 rust-version = "1.100.0"
 authors = ["Agenxy contributors"]
-license = "Apache-2.0"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/Agenxy/supgang"
 homepage = "https://agenxy.org/projects/supgang"
 

@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Unit and git-repository tests for tools/classify_changes.py. Apache-2.0."""
+"""Unit and git-repository tests for tools/classify_changes.py. GPL-3.0-or-later."""
 
 from __future__ import annotations
 

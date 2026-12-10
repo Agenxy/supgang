@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Read-only PCP/NAT-PMP check of the OS-selected local gateway. Apache-2.0.
+"""Read-only PCP/NAT-PMP check of the OS-selected local gateway. GPL-3.0-or-later.
 
 Sends one query per protocol. Never creates or removes a port mapping, follows
 a discovery URL, contacts a public reflector, or prints any network address.

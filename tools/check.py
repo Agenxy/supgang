@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Run the non-privileged installer and network helper regressions. Apache-2.0."""
+"""Run the non-privileged installer and network helper regressions. GPL-3.0-or-later."""
 
 from pathlib import Path
 import unittest

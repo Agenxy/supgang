@@ -29,7 +29,12 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.93
-exceptions = []
+exceptions = [
+    { allow = ["GPL-3.0-or-later"], crate = "supgang" },
+    { allow = ["GPL-3.0-or-later"], crate = "supgang-acl" },
+    { allow = ["GPL-3.0-or-later"], crate = "supgang-core" },
+    { allow = ["GPL-3.0-or-later"], crate = "supgang-quality" },
+]
 
 [licenses.private]
 ignore = false
