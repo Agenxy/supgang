@@ -645,3 +645,49 @@ where
     }
     Ok(responses)
 }
+
+/// Every key a fully populated fleet connection serializes must be declared in
+/// the published output schema, which forbids additional properties. A field
+/// added to the Rust type without the schema makes MCP clients reject `fleet`.
+#[test]
+fn fleet_connection_fields_are_all_declared_in_the_output_schema() -> Result<(), Box<dyn Error>> {
+    use crate::cli_peer_types::{PathStatistics, PeerConnection};
+
+    let tools: Value = serde_json::from_str(include_str!("../../assets/mcp-tools.json"))?;
+    let fleet = tools
+        .as_array()
+        .and_then(|tools| tools.iter().find(|tool| tool.get("name") == Some(&json!("fleet"))))
+        .ok_or("missing fleet tool")?;
+    let connection = serde_json::to_value(PeerConnection {
+        remote_address: "192.0.2.1:44330".to_owned(),
+        received_datagrams: 1,
+        sent_datagrams: 1,
+        path: Some(PathStatistics {
+            rtt_ms: 1,
+            congestion_window_bytes: 1,
+            congestion_events: 0,
+            sent_packets: 1,
+            lost_packets: 0,
+            current_mtu: 1200,
+            black_holes_detected: 0,
+        }),
+        active_tunnels: Some(0),
+        tunnel_limit: Some(1),
+    })?;
+    for (definition, value) in [
+        ("PeerConnection", &connection),
+        ("PathStatistics", connection.get("path").ok_or("missing path")?),
+    ] {
+        let declared = fleet
+            .pointer(&format!("/outputSchema/$defs/{definition}/properties"))
+            .and_then(Value::as_object)
+            .ok_or("missing schema definition")?;
+        for key in value.as_object().ok_or("not an object")?.keys() {
+            assert!(
+                declared.contains_key(key),
+                "{definition}.{key} is not in the fleet output schema"
+            );
+        }
+    }
+    Ok(())
+}

@@ -4,6 +4,9 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Declare `active_tunnels` and `tunnel_limit` in the MCP `fleet` output schema. Since they were added to
+  peer connections, MCP clients rejected every `fleet` reply from a computer with live peers; a test now
+  fails when a connection field is missing from the schema.
 - Relicense Supgang from Apache-2.0 to GPL-3.0-or-later, with a separate commercial licence from Agenxy for closed use (COMMERCIAL-LICENSING.md, NOTICE). Releases up to and including 0.1.0 remain Apache-2.0.
 - Move `serde`, `serde_core` and `serde_derive` from the yanked 1.0.229 to 1.0.230, and `ecdsa` from the yanked
   0.17.0 to 0.17.1, which `cargo audit --deny warnings` requires.
