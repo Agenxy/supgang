@@ -10,7 +10,10 @@ use crate::{
     release::{self, PeerReleaseObservation, ReleaseIdentity, ReleaseNoticeLog, UpdateNotice},
 };
 
-use super::{active::ActiveConnection, local_control::connection_event_is_current};
+use super::{
+    active::{ActiveConnection, ConnectionView},
+    local_control::connection_event_is_current,
+};
 
 /// Rate limit for periodic release-identity datagram refreshes on a live session.
 pub(super) const RELEASE_GOSSIP_INTERVAL: Duration = Duration::from_mins(5);
@@ -68,13 +71,13 @@ pub(super) fn record_peer_release(
 /// authorized, connected gang peers.
 pub(super) fn current_update_notice(
     local: &ReleaseIdentity,
-    active: &BTreeMap<NodeId, ActiveConnection>,
+    connections: &BTreeMap<NodeId, ConnectionView>,
     directory: &PeerDirectory,
     now: u64,
 ) -> Option<UpdateNotice> {
-    let rows: Vec<(NodeId, String, &ReleaseIdentity)> = active
+    let rows: Vec<(NodeId, String, &ReleaseIdentity)> = connections
         .iter()
-        .filter(|(_, connection)| connection.close_reason().is_none() && connection.authorization().is_current(now))
+        .filter(|(_, connection)| connection.is_live(now))
         .filter_map(|(peer, connection)| {
             connection
                 .peer_release()

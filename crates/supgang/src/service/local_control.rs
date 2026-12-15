@@ -3,7 +3,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
-    str::FromStr,
     time::Duration,
 };
 
@@ -15,9 +14,8 @@ use super::{
     gossip_page, rendezvous, unix_time,
 };
 use crate::{
-    cli_peer,
     contact::PeerContact,
-    control::{self, ControlListener, ControlReply, ControlRequest, ControlStatus},
+    control::{self, ControlReply, ControlRequest},
     ids::NodeId,
     peer_directory::PeerDirectory,
     router_mapping::RouterMappingStatus,
@@ -25,8 +23,12 @@ use crate::{
     sync::{MAX_SYNC_CONTACTS, SyncPage},
 };
 
+mod acceptor;
 mod agent_keygen_control;
 mod agent_sign_control;
+mod snapshot;
+pub(super) use acceptor::{CONTROL_FORWARD_QUEUE, ControlAcceptor, ForwardedControl};
+pub(super) use snapshot::{ControlPublisher, ControlSnapshot, SnapshotSource};
 mod reachability;
 mod update_control;
 use update_control::queue_update;
@@ -210,6 +212,30 @@ pub(super) struct ControlView<'a> {
     pub tunnel_tasks: &'a mut tokio::task::JoinSet<()>,
     pub sign_tasks: &'a mut tokio::task::JoinSet<()>,
     pub recent_connections: Vec<crate::control::ConnectionEvent>,
+    pub publisher: &'a ControlPublisher,
+}
+
+impl ControlView<'_> {
+    fn publish(
+        &self,
+        local_state: &LocalState,
+        directory: &PeerDirectory,
+        active: &BTreeMap<NodeId, ActiveConnection>,
+    ) -> std::sync::Arc<ControlSnapshot> {
+        self.publisher.publish(SnapshotSource {
+            local_state,
+            directory,
+            active,
+            local_contact: self.local_contact,
+            release_identity: &self.config.release_identity,
+            instance_id: self.instance_id,
+            listen: self.listen,
+            anchor_mode: self.anchor_mode,
+            router_mapping: self.router_mapping,
+            exposures: self.tunnels.exposure_view(),
+            recent_connections: self.recent_connections.clone(),
+        })
+    }
 }
 
 pub(super) enum ControlActivity<T> {
@@ -217,8 +243,10 @@ pub(super) enum ControlActivity<T> {
     Incoming(T),
 }
 
+/// Publishes the loop's current state for read-only replies, then waits for
+/// a forwarded request, an inbound QUIC attempt, or the wait deadline.
 pub(super) async fn poll_control_or_incoming<T>(
-    listener: &ControlListener,
+    forwarded: &mut tokio::sync::mpsc::Receiver<ForwardedControl>,
     incoming: impl std::future::Future<Output = T>,
     wait: Duration,
     local_state: &mut LocalState,
@@ -226,281 +254,171 @@ pub(super) async fn poll_control_or_incoming<T>(
     active: &mut BTreeMap<NodeId, ActiveConnection>,
     view: ControlView<'_>,
 ) -> Result<ControlActivity<T>, ServiceError> {
-    // Only socket acceptance is cancellation-safe. Once accepted, the bounded
-    // request/reply transaction must finish even if an inbound QUIC attempt
-    // arrives. Otherwise that traffic can drop commands, including a reply to
-    // an owner mutation that has already been committed.
-    let accepted = tokio::select! {
-        accepted = tokio::time::timeout(wait, listener.accept()) => accepted,
+    let _published = view.publish(local_state, directory, active);
+    // Only taking a forwarded request is cancellation-safe: a request left in
+    // the queue is taken on a later turn. Once taken, the request/reply
+    // transaction must finish even if an inbound QUIC attempt arrives.
+    // Otherwise that traffic can drop commands, including a reply to an owner
+    // mutation that has already been committed.
+    let received = tokio::select! {
+        received = tokio::time::timeout(wait, forwarded.recv()) => received,
         value = incoming => return Ok(ControlActivity::Incoming(value)),
     };
-    let Ok(accepted) = accepted else {
-        return Ok(ControlActivity::Control(false));
-    };
-    if let Ok(stream) = accepted {
-        let changed = handle_control(stream, local_state, directory, active, view).await?;
-        return Ok(ControlActivity::Control(changed));
+    match received {
+        Err(_elapsed) => Ok(ControlActivity::Control(false)),
+        Ok(None) => Err(control::ControlError::Io(std::io::Error::other("local control acceptor stopped")).into()),
+        Ok(Some(ForwardedControl { stream, request })) => {
+            let Ok(stream) = tokio::net::UnixStream::from_std(stream) else {
+                return Ok(ControlActivity::Control(false));
+            };
+            let changed = handle_control(stream, request, local_state, directory, active, view).await?;
+            Ok(ControlActivity::Control(changed))
+        }
     }
-    Ok(ControlActivity::Control(false))
 }
 
 async fn handle_control(
     mut stream: tokio::net::UnixStream,
+    request: ControlRequest,
     local_state: &mut LocalState,
     directory: &mut PeerDirectory,
     active: &mut BTreeMap<NodeId, ActiveConnection>,
     view: ControlView<'_>,
 ) -> Result<bool, ServiceError> {
-    let ControlView {
-        draining,
-        instance_id,
-        restart_requested,
-        state_directory,
-        update_delivery,
-        listen,
-        local_contact,
-        config,
-        transport_identity,
-        router_mapping,
-        anchor_mode,
-        tunnels,
-        relay_grants,
-        tunnel_tasks,
-        sign_tasks,
-        recent_connections,
-    } = view;
-    let request = tokio::time::timeout(Duration::from_secs(2), control::read_request(&mut stream)).await;
-    if let Ok(Ok(ControlRequest::Connect { target, name })) = &request {
-        tunnel_control::connect(stream, *target, *name, local_state, active, tunnels, tunnel_tasks).await;
-        return Ok(false);
-    }
-    if let Ok(Ok(ControlRequest::AgentSign {
-        target,
-        request: payload,
-        length,
-    })) = &request
-    {
-        agent_sign_control::handle(
-            stream,
-            *target,
-            payload.clone(),
-            *length,
-            local_state,
-            active,
-            sign_tasks,
-        )
-        .await;
-        return Ok(false);
-    }
-    if let Ok(Ok(ControlRequest::AgentKeygen {
-        target,
-        request: payload,
-        length,
-    })) = &request
-    {
-        agent_keygen_control::handle(
-            stream,
-            *target,
-            payload.clone(),
-            *length,
-            local_state,
-            active,
-            sign_tasks,
-        )
-        .await;
-        return Ok(false);
-    }
-    let (reply, changed) = match request {
-        Ok(Ok(ControlRequest::AddMapped { address })) => {
-            let result = tunnel_control::add_mapped_endpoint(
-                tunnels,
-                state_directory,
-                address.into(),
-                config,
+    match &request {
+        ControlRequest::Connect { target, name } => {
+            tunnel_control::connect(
+                stream,
+                *target,
+                *name,
                 local_state,
-                transport_identity,
-                local_contact,
+                active,
+                view.tunnels,
+                view.tunnel_tasks,
+            )
+            .await;
+            return Ok(false);
+        }
+        ControlRequest::AgentSign {
+            target,
+            request: payload,
+            length,
+        } => {
+            agent_sign_control::handle(
+                stream,
+                *target,
+                payload.clone(),
+                *length,
+                local_state,
+                active,
+                view.sign_tasks,
+            )
+            .await;
+            return Ok(false);
+        }
+        ControlRequest::AgentKeygen {
+            target,
+            request: payload,
+            length,
+        } => {
+            agent_keygen_control::handle(
+                stream,
+                *target,
+                payload.clone(),
+                *length,
+                local_state,
+                active,
+                view.sign_tasks,
+            )
+            .await;
+            return Ok(false);
+        }
+        _ => {}
+    }
+    let (reply, changed) = match &request {
+        ControlRequest::AddMapped { address } => {
+            let result = tunnel_control::add_mapped_endpoint(
+                view.tunnels,
+                view.state_directory,
+                (*address).into(),
+                view.config,
+                local_state,
+                view.transport_identity,
+                view.local_contact,
             );
             match result {
-                Ok(changed) => (ControlReply::EndpointChanged, changed),
-                Err(tunnel_control::PublicationError::Policy(message)) => (ControlReply::error(message), false),
+                Ok(changed) => (Some(ControlReply::EndpointChanged), changed),
+                Err(tunnel_control::PublicationError::Policy(message)) => (Some(ControlReply::error(message)), false),
                 Err(tunnel_control::PublicationError::Authority(error)) => return Err(error),
             }
         }
-        Ok(Ok(ControlRequest::TunnelLimits {
+        ControlRequest::TunnelLimits {
             per_peer,
             total,
             idle_seconds,
-        })) => match tunnels.save_limits(
-            state_directory,
-            usize::from(per_peer),
-            usize::from(total),
-            u64::from(idle_seconds),
-        ) {
-            Ok(()) => ControlReply::LimitsSaved,
-            Err(message) => ControlReply::error(message),
-        }
-        .into_unchanged(),
-        Ok(Ok(ControlRequest::Expose { name, port })) => {
-            let (reply, removes_grant) = tunnel_control::expose(tunnels, state_directory, name, port, active);
-            if removes_grant {
-                draining.invalidate_all(b"local tunnel policy changed");
-            }
-            reply.into_unchanged()
-        }
-        Ok(Ok(ControlRequest::Exposures)) => tunnels.exposure_reply().into_unchanged(),
-        Ok(Ok(
-            ControlRequest::Connect { .. } | ControlRequest::AgentSign { .. } | ControlRequest::AgentKeygen { .. },
-        )) => unreachable_connect_reply().into_unchanged(),
-        Ok(Ok(ControlRequest::Restart)) => {
-            restart_reply(instance_id, restart_requested, is_supervised()).into_unchanged()
-        }
-        Ok(Ok(ControlRequest::Status)) => {
-            let now = unix_time().unwrap_or(0);
-            ControlReply::Status {
-                value: ControlStatus {
-                    version: config.release_identity.version().to_owned(),
-                    commit: config.release_identity.commit_str().to_owned(),
-                    process_id: std::process::id(),
-                    startup_id: crate::control::startup_id(),
-                    instance_id: instance_id.to_owned(),
-                    restart_supported: is_supervised(),
-                    name: local_contact
-                        .endpoint
-                        .record
-                        .display_name
-                        .as_ref()
-                        .map_or_else(|| "computer".to_owned(), ToString::to_string),
-                    hive_id: local_state.identity().hive_id.to_string(),
-                    node_id: local_state.identity().device.node_id().to_string(),
-                    listen: listen.to_string(),
-                    active_peers: active.len(),
-                    known_peers: directory.entries().len(),
-                    router_mapping: router_mapping.name().to_owned(),
-                    internet_reachability: internet_reachability(
-                        local_contact,
-                        router_mapping,
-                        directory,
-                        local_state.identity().device.node_id(),
-                        now,
-                    )
-                    .to_owned(),
-                    connection_recovery: "automatic-multi-path".to_owned(),
-                    mode: if anchor_mode { "anchor" } else { "device" }.to_owned(),
-                    member_count: local_state.member_count(),
-                    event_count: local_state.event_count(),
-                    recent_connections,
-                    update_notice: super::release_awareness::current_update_notice(
-                        &config.release_identity,
-                        active,
-                        directory,
-                        now,
-                    ),
-                },
-            }
-        }
-        .into_unchanged(),
-        Ok(Ok(ControlRequest::Peers)) => match unix_time() {
-            Ok(now) => {
-                let mut value = cli_peer::peers_from_directory(
-                    directory,
-                    &local_state.identity().root_verifying_key,
-                    now,
-                    cli_peer::running_local_row(local_contact, directory, now),
-                );
-                if let Some(this_computer) = value.this_computer.as_mut() {
-                    this_computer.release = Some(crate::release::ReleaseInfo::from(&config.release_identity));
-                }
-                for peer in &mut value.peers {
-                    let connection = NodeId::from_str(&peer.node_id)
-                        .ok()
-                        .and_then(|node| active.get(&node))
-                        .filter(|connection| {
-                            connection.close_reason().is_none() && connection.authorization().is_current(now)
-                        });
-                    peer.connected = Some(connection.is_some());
-                    peer.release = connection
-                        .and_then(ActiveConnection::peer_release)
-                        .map(crate::release::ReleaseInfo::from);
-                    peer.connection = connection.map(|connection| {
-                        let statistics = connection.stats();
-                        crate::cli_peer_types::PeerConnection {
-                            remote_address: crate::candidate::canonical_socket_address(connection.remote_address())
-                                .to_string(),
-                            received_datagrams: statistics.udp_rx.datagrams,
-                            sent_datagrams: statistics.udp_tx.datagrams,
-                            path: Some((&statistics.path).into()),
-                            active_tunnels: Some(connection.active_tunnels()),
-                            tunnel_limit: Some(tunnels.policy.borrow().per_peer),
-                        }
-                    });
-                }
-                value.update_notice =
-                    super::release_awareness::current_update_notice(&config.release_identity, active, directory, now);
-                ControlReply::Peers { value }
-            }
-            Err(error) => ControlReply::Error {
-                code: None,
-                message: error.to_string(),
+        } => Some(
+            match view.tunnels.save_limits(
+                view.state_directory,
+                usize::from(*per_peer),
+                usize::from(*total),
+                u64::from(*idle_seconds),
+            ) {
+                Ok(()) => ControlReply::LimitsSaved,
+                Err(message) => ControlReply::error(message),
             },
-        }
+        )
         .into_unchanged(),
-        // This computer answers for itself from the record it signs, as any member
-        // would answer for it: checked now against the root, its membership, the
-        // record's validity and the revocations known here, so a record this
-        // service holds but could no longer prove is refused, not served.
-        Ok(Ok(ControlRequest::Resolve(node_id))) if node_id == local_state.identity().device.node_id() => {
-            match unix_time() {
-                Err(error) => ControlReply::Error {
-                    code: None,
-                    message: error.to_string(),
-                },
-                Ok(_) if directory.is_revoked(&node_id) => ControlReply::Error {
-                    code: None,
-                    message: "this computer's identity is revoked".to_owned(),
-                },
-                Ok(now) => match local_contact.verify(&local_state.identity().root_verifying_key, now) {
-                    Ok(()) => ControlReply::Resolve {
-                        value: cli_peer::resolve_local_live(local_contact, directory, now),
-                    },
-                    Err(error) => ControlReply::Error {
-                        code: None,
-                        message: format!("this computer's signed record is not currently valid: {error}"),
-                    },
-                },
+        ControlRequest::Expose { name, port } => {
+            let (reply, removes_grant) =
+                tunnel_control::expose(view.tunnels, view.state_directory, *name, *port, active);
+            if removes_grant {
+                view.draining.invalidate_all(b"local tunnel policy changed");
             }
-            .into_unchanged()
+            Some(reply).into_unchanged()
         }
-        Ok(Ok(ControlRequest::Resolve(node_id))) => unix_time()
-            .map_or_else(
-                |error| ControlReply::Error {
-                    code: None,
-                    message: error.to_string(),
-                },
-                |now| {
-                    cli_peer::resolve_from_directory(directory, node_id, now)
-                        .map_or_else(ControlReply::error, |value| ControlReply::Resolve { value })
-                },
-            )
-            .into_unchanged(),
-        Ok(Ok(ControlRequest::Revoke(node_id))) => {
-            revoke_from_control(local_state, directory, active, draining, node_id)?
+        ControlRequest::Restart => {
+            Some(restart_reply(view.instance_id, view.restart_requested, is_supervised())).into_unchanged()
         }
-        Ok(Ok(ControlRequest::Relay(change))) => unix_time()
-            .map_or_else(
-                |error| ControlReply::error(error.to_string()),
-                |now| relay_grants.change_from_control(state_directory, local_state, change.into_change(now), now),
-            )
-            .into_unchanged(),
-        Ok(Ok(ControlRequest::Update { target, digest })) => {
-            queue_update(state_directory, update_delivery, local_state, target, digest)
+        ControlRequest::Revoke(node_id) => {
+            let (reply, changed) = revoke_from_control(local_state, directory, active, view.draining, *node_id)?;
+            (Some(reply), changed)
         }
-        Ok(Err(_)) | Err(_) => ControlReply::Error {
-            code: None,
-            message: "local control request is invalid".to_owned(),
-        }
+        // A grant change is an owner mutation of signed relay state, so it
+        // runs on the service loop like any other change.
+        ControlRequest::Relay(change) => Some(unix_time().map_or_else(
+            |error| ControlReply::error(error.to_string()),
+            |now| {
+                view.relay_grants
+                    .change_from_control(view.state_directory, local_state, change.into_change(now), now)
+            },
+        ))
         .into_unchanged(),
+        ControlRequest::Update { target, digest } => {
+            let (reply, changed) = queue_update(
+                view.state_directory,
+                view.update_delivery,
+                local_state,
+                *target,
+                *digest,
+            );
+            (Some(reply), changed)
+        }
+        // Read-only requests reach the loop only before its first snapshot;
+        // they are answered from the snapshot published below.
+        ControlRequest::Status
+        | ControlRequest::Peers
+        | ControlRequest::Resolve(_)
+        | ControlRequest::Exposures
+        | ControlRequest::Connect { .. }
+        | ControlRequest::AgentSign { .. }
+        | ControlRequest::AgentKeygen { .. } => None.into_unchanged(),
     };
+    // Publish before replying, so no reader sees state older than a change
+    // this reply acknowledges.
+    let snapshot = view.publish(local_state, directory, active);
+    let reply = reply
+        .or_else(|| snapshot.answer(&request))
+        .unwrap_or_else(unreachable_connect_reply);
     let _write = tokio::time::timeout(Duration::from_secs(2), control::write_reply(&mut stream, &reply)).await;
     Ok(changed)
 }
@@ -530,11 +448,11 @@ fn restart_reply(instance_id: &str, requested: &mut bool, supervised: bool) -> C
 }
 
 trait UnchangedReply {
-    fn into_unchanged(self) -> (ControlReply, bool);
+    fn into_unchanged(self) -> (Option<ControlReply>, bool);
 }
 
-impl UnchangedReply for ControlReply {
-    fn into_unchanged(self) -> (ControlReply, bool) {
+impl UnchangedReply for Option<ControlReply> {
+    fn into_unchanged(self) -> (Option<ControlReply>, bool) {
         (self, false)
     }
 }

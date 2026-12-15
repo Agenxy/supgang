@@ -186,6 +186,12 @@ The local control socket uses fixed bounded requests and a 64 KiB JSON response 
 peer UID must equal the service UID. This protects against other local users but not malware already
 running as the owner.
 
+One dedicated thread owns the socket. It answers read-only requests (status, peers, resolve,
+exposures) from an immutable snapshot that the single state owner publishes before it waits for work
+and before it replies to a change; record expiry is re-checked when answering. Every other request is
+handed with its stream to the state owner over a bounded queue and is refused at once when that queue
+is full, so a busy service loop delays changes but never a read.
+
 ## Failure model
 
 Supgang can converge only while some usable edge crosses every relevant partition. The current tree
