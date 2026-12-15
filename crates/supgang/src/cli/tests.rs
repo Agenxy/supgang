@@ -51,7 +51,7 @@ fn capabilities_are_static_and_work_without_state() -> Result<(), Box<dyn std::e
         serde_json::json!({
             "schema": "supgang.capabilities/v1",
             "version": crate::VERSION,
-            "capabilities": ["connect-exit-codes-v1"],
+            "capabilities": ["connect-exit-codes-v1", "caller-identity-preamble-v1"],
         })
     );
     assert!(!std::path::Path::new(missing).exists());
@@ -78,6 +78,13 @@ fn exposures_lists_saved_policy_without_mapped_addresses() -> Result<(), Box<dyn
     let mut policy = crate::tunnel_policy::TunnelPolicy::default();
     policy.set(crate::record::ServiceName::new("ssh")?, 22)?;
     policy.set(crate::record::ServiceName::new("preview")?, 14331)?;
+    let socket = temporary.path().join("remap.sock");
+    let socket = socket.to_str().ok_or("non-UTF8 test socket")?;
+    policy.upsert(crate::tunnel_policy::Exposure {
+        name: crate::record::ServiceName::new("remap")?,
+        target: crate::tunnel_policy::ExposureTarget::Unix(crate::tunnel_policy::UnixTarget::new(socket)?),
+        identity_preamble: Some(crate::caller_preamble::PreambleVersion::V1),
+    })?;
     // The policy file contains an address; the CLI summary must never copy it.
     policy.mapped.push("8.8.8.8:4433".parse()?);
     crate::tunnel_policy::save(&state_path, &policy)?;
@@ -88,8 +95,9 @@ fn exposures_lists_saved_policy_without_mapped_addresses() -> Result<(), Box<dyn
     assert_eq!(
         output.get("exposures"),
         Some(&serde_json::json!([
-            {"name": "preview", "loopback_port": 14331},
-            {"name": "ssh", "loopback_port": 22}
+            {"name": "preview", "loopback_port": 14331, "identity_preamble": "off"},
+            {"name": "remap", "unix_socket": socket, "identity_preamble": "v1"},
+            {"name": "ssh", "loopback_port": 22, "identity_preamble": "off"}
         ]))
     );
     assert_eq!(
@@ -107,7 +115,8 @@ fn exposures_lists_saved_policy_without_mapped_addresses() -> Result<(), Box<dyn
         std::process::ExitCode::SUCCESS
     );
     let human = String::from_utf8(human)?;
-    assert!(human.contains("preview: 127.0.0.1:14331"));
+    assert!(human.contains("preview: 127.0.0.1:14331, identity preamble off"));
+    assert!(human.contains(&format!("remap: unix {socket}, identity preamble v1")));
     assert!(human.contains("4 per peer, 16 total, 7200 seconds idle"));
     assert!(!human.contains("8.8.8.8"));
     assert!(error.is_empty(), "{error:?}");

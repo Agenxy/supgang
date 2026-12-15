@@ -1,4 +1,4 @@
-//! Session-authorized, bounded transport to explicit loopback services.
+//! Session-authorized, bounded transport to explicit local services.
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -9,9 +9,10 @@ use tokio::{
 };
 
 use crate::{
+    caller_preamble::{self, CallerIdentity},
     peer_stream::{self, StreamKind},
     record::ServiceName,
-    tunnel_policy::{self, ExposureSnapshot, TunnelPolicy},
+    tunnel_policy::{self, Exposure, ExposureChange, ExposureSnapshot, ExposureTarget, TunnelPolicy},
 };
 
 use super::{
@@ -78,20 +79,28 @@ impl TunnelRuntime {
         Ok(())
     }
 
-    pub(super) fn expose(&self, directory: &Path, name: ServiceName, port: u16) -> Result<(), String> {
+    pub(super) fn expose(&self, directory: &Path, change: ExposureChange) -> Result<(), String> {
         let mut policy = self.policy.borrow().clone();
-        policy.set(name, port)?;
+        change.apply(&mut policy)?;
         tunnel_policy::save(directory, &policy)?;
         self.policy.send_replace(policy);
         Ok(())
     }
 }
 
+/// The authenticated session an incoming service stream arrived on.
+#[derive(Clone)]
+pub(super) struct IncomingSession {
+    pub(super) authorization: SessionAuthorization,
+    /// Taken from the session's authentication, never from stream bytes.
+    pub(super) caller: CallerIdentity,
+}
+
 pub(super) fn dispatch_incoming(
     send: SendStream,
     receive: RecvStream,
     runtime: TunnelRuntime,
-    authorization: SessionAuthorization,
+    session: IncomingSession,
     peer_admission: &Arc<Semaphore>,
     tunnels: &mut tokio::task::JoinSet<()>,
     refusals: &mut tokio::task::JoinSet<()>,
@@ -114,9 +123,9 @@ pub(super) fn dispatch_incoming(
         })
         .flatten();
     if let Some((global, peer)) = permits {
-        tunnels.spawn(incoming(send, receive, runtime, authorization, global, peer));
+        tunnels.spawn(incoming(send, receive, runtime, session, global, peer));
     } else if refusals.len() < MAX_CAPACITY_REFUSALS {
-        refusals.spawn(refuse_at_capacity(send, receive, authorization));
+        refusals.spawn(refuse_at_capacity(send, receive, session.authorization));
     }
 }
 
@@ -134,15 +143,65 @@ async fn refuse_at_capacity(mut send: SendStream, mut receive: RecvStream, autho
     }
 }
 
+/// A connected local server of either target kind.
+enum LocalStream {
+    Tcp(tokio::net::TcpStream),
+    Unix(tokio::net::UnixStream),
+}
+
+impl LocalStream {
+    async fn connect(target: &ExposureTarget) -> std::io::Result<Self> {
+        match target {
+            ExposureTarget::Loopback(port) => tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, *port))
+                .await
+                .map(Self::Tcp),
+            ExposureTarget::Unix(path) => path.connect().await.map(Self::Unix),
+        }
+    }
+
+    async fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Tcp(stream) => stream.write_all(bytes).await,
+            Self::Unix(stream) => stream.write_all(bytes).await,
+        }
+    }
+
+    async fn relay(self, send: SendStream, receive: RecvStream, idle: Duration) -> std::io::Result<()> {
+        match self {
+            Self::Tcp(stream) => {
+                let (read, write) = stream.into_split();
+                bridge(read, write, send, receive, idle).await
+            }
+            Self::Unix(stream) => {
+                let (read, write) = stream.into_split();
+                bridge(read, write, send, receive, idle).await
+            }
+        }
+    }
+}
+
+/// Connects the exposure's local server and, when the exposure asks for it,
+/// writes the caller-identity preamble before any caller byte can follow.
+async fn connect_local(exposure: &Exposure, caller: &CallerIdentity) -> std::io::Result<LocalStream> {
+    let mut local = LocalStream::connect(&exposure.target).await?;
+    if let Some(version) = exposure.identity_preamble {
+        local
+            .write_all(caller_preamble::encode(version, caller).as_bytes())
+            .await?;
+    }
+    Ok(local)
+}
+
 async fn incoming(
     mut send: SendStream,
     mut receive: RecvStream,
     runtime: TunnelRuntime,
-    authorization: SessionAuthorization,
+    session: IncomingSession,
     global: tokio::sync::OwnedSemaphorePermit,
     peer: tokio::sync::OwnedSemaphorePermit,
 ) {
     let _admission = (global, peer);
+    let IncomingSession { authorization, caller } = session;
     let mut policy = runtime.policy.subscribe();
     let setup = async {
         if !authorization.is_current(unix_time().map_err(|_| ())?) {
@@ -151,15 +210,15 @@ async fn incoming(
         let mut bytes = [0; 16];
         receive.read_exact(&mut bytes).await.map_err(|_| ())?;
         let name = tunnel_policy::decoded_name(bytes).map_err(|_| ())?;
-        let port = policy.borrow().port(&name);
-        let Some(port) = port else {
+        let exposure = policy.borrow().exposure(&name).cloned();
+        let Some(exposure) = exposure else {
             let _refusal = send.write_all(&[REPLY_REFUSED]).await;
             return Err(());
         };
         if !authorization.is_current(unix_time().map_err(|_| ())?) {
             return Err(());
         }
-        let Ok(socket) = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await else {
+        let Ok(local) = connect_local(&exposure, &caller).await else {
             let _refusal = send.write_all(&[REPLY_UPSTREAM_UNAVAILABLE]).await;
             return Err(());
         };
@@ -167,20 +226,19 @@ async fn incoming(
             return Err(());
         }
         send.write_all(&[REPLY_ACCEPTED]).await.map_err(|_| ())?;
-        Ok((socket, name, port))
+        Ok((local, exposure))
     };
     let setup = tokio::select! {
         result = tokio::time::timeout(SETUP_TIMEOUT, setup) => result,
         () = authorization.wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => return,
     };
-    let Ok(Ok((socket, name, port))) = setup else {
+    let Ok(Ok((local, exposure))) = setup else {
         return;
     };
     let idle = Duration::from_secs(policy.borrow().idle_seconds);
-    let (read, write) = socket.into_split();
-    let transfer = bridge(read, write, send, receive, idle);
+    let transfer = local.relay(send, receive, idle);
     let cancellation = async {
-        while policy.borrow().port(&name) == Some(port) {
+        while policy.borrow().exposure(&exposure.name) == Some(&exposure) {
             if policy.changed().await.is_err() {
                 break;
             }

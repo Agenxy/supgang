@@ -5,6 +5,7 @@ use crate::{
     control::{self, ControlReply},
     ids::NodeId,
     state::LocalState,
+    tunnel_policy::ExposureChange,
 };
 use std::{collections::BTreeMap, net::SocketAddr};
 
@@ -118,28 +119,40 @@ pub(super) fn admit(
     Ok((connection.clone(), global, peer))
 }
 
+/// The allowlist change an `Expose` or `ExposeTarget` request asks for.
+fn exposure_change(request: control::ControlRequest) -> Result<ExposureChange, String> {
+    match request {
+        control::ControlRequest::Expose { name, port } => {
+            let name = crate::tunnel_policy::decoded_name(name).map_err(str::to_owned)?;
+            Ok(if port == 0 {
+                ExposureChange::Remove(name)
+            } else {
+                ExposureChange::Set(crate::tunnel_policy::Exposure::loopback(name, port))
+            })
+        }
+        control::ControlRequest::ExposeTarget { exposure } => Ok(ExposureChange::Set(exposure)),
+        _ => Err("the request does not change an exposure".to_owned()),
+    }
+}
+
 pub(super) fn expose(
     tunnels: &TunnelRuntime,
     state_directory: &std::path::Path,
-    name: [u8; 16],
-    port: u16,
+    request: control::ControlRequest,
     active: &BTreeMap<NodeId, ActiveConnection>,
 ) -> (ControlReply, bool) {
-    let result = crate::tunnel_policy::decoded_name(name)
-        .map_err(str::to_owned)
-        .and_then(|name| {
-            let removes_grant = tunnels
-                .policy
-                .borrow()
-                .port(&name)
-                .is_some_and(|old_port| old_port != port);
-            tunnels.expose(state_directory, name, port).map(|()| removes_grant)
-        });
+    let result = exposure_change(request).and_then(|change| {
+        // The service is the process that will connect, so it checks the
+        // socket target as itself before saving.
+        change.check_configurable()?;
+        let removes_grant = change.ends_grant(&tunnels.policy.borrow());
+        tunnels.expose(state_directory, change).map(|()| removes_grant)
+    });
     match result {
         Ok(removes_grant) => {
             // End existing session authority before acknowledging a policy
-            // removal or retarget. A newly added grant does not invalidate
-            // an unrelated live tunnel or require a new peer handshake.
+            // removal, retarget or preamble change. A newly added grant does
+            // not invalidate an unrelated live tunnel or require a new peer handshake.
             if removes_grant {
                 for connection in active.values() {
                     connection.invalidate(b"local tunnel policy changed");

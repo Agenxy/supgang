@@ -4,6 +4,14 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Add an opt-in caller-identity preamble per exposure (ADR 0015): with
+  `supgang expose NAME PORT --identity-preamble v1`, the target writes one fixed `SGID` frame naming the
+  authenticated caller's node ID and signed name before any caller byte, so a local server such as Remap
+  can log and authorize by member. Exposures can now target a Unix socket with `--unix PATH`, owned by
+  Supgang's user and not world-writable, with the server's credentials checked on every connect; it is the
+  recommended target because any local process can forge a preamble on loopback TCP. `supgang exposures`
+  shows each target and preamble setting, older `tunnels.json` files read as loopback with the preamble off,
+  and `supgang --json capabilities` reports `caller-identity-preamble-v1`.
 - Declare `active_tunnels` and `tunnel_limit` in the MCP `fleet` output schema. Since they were added to
   peer connections, MCP clients rejected every `fleet` reply from a computer with live peers; a test now
   fails when a connection field is missing from the schema.
