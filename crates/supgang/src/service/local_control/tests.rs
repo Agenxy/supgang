@@ -63,14 +63,25 @@ impl LoopState {
         incoming: impl std::future::Future<Output = T>,
         publisher: &super::ControlPublisher,
     ) -> Result<super::ControlActivity<T>, super::ServiceError> {
-        let mut active = std::collections::BTreeMap::new();
+        self.poll_active(forwarded, incoming, publisher, &mut std::collections::BTreeMap::new())
+            .await
+    }
+
+    /// As [`Self::poll`], with the loop's active connections.
+    async fn poll_active<T>(
+        &mut self,
+        forwarded: &mut tokio::sync::mpsc::Receiver<super::ForwardedControl>,
+        incoming: impl std::future::Future<Output = T>,
+        publisher: &super::ControlPublisher,
+        active: &mut std::collections::BTreeMap<crate::ids::NodeId, super::ActiveConnection>,
+    ) -> Result<super::ControlActivity<T>, super::ServiceError> {
         super::poll_control_or_incoming(
             forwarded,
             incoming,
             std::time::Duration::from_secs(1),
             &mut self.local_state,
             &mut self.directory,
-            &mut active,
+            active,
             super::ControlView {
                 draining: &mut self.draining,
                 instance_id: "test",
@@ -332,6 +343,151 @@ fn owner_revocation_requests_gossip_only_when_state_changes() -> Result<(), Box<
     assert!(!changed);
     assert!(matches!(reply, ControlReply::Revoked { changed: false, .. }));
     Ok(())
+}
+
+/// Whether the published snapshot reports `peer` connected right now.
+fn snapshot_reports_connected(
+    snapshots: &super::snapshot::SnapshotReceiver,
+    peer: crate::ids::NodeId,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let snapshot = snapshots.borrow().clone().ok_or("no snapshot was published")?;
+    let Some(ControlReply::Peers { value }) = snapshot.answer(&crate::control::ControlRequest::Peers) else {
+        return Err("snapshot did not answer peers".into());
+    };
+    let peer = peer.to_string();
+    let row = value
+        .peers
+        .iter()
+        .find(|row| row.node_id == peer)
+        .ok_or("peer row missing")?;
+    Ok(row.connected == Some(true) && row.connection.is_some())
+}
+
+/// A peer whose fallback connection is replaced by the preferred one holds a
+/// working connection throughout. A read from the acceptor between the
+/// replacement and the loop's next publication must still see it connected:
+/// the snapshot reads liveness from the connections it lists, so closing the
+/// replaced one before publishing its successor reported the peer
+/// disconnected, and a travel check took that as the departed path retiring.
+#[test]
+fn a_replaced_fallback_is_never_read_as_a_disconnection() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        collections::{BTreeMap, BTreeSet, VecDeque},
+        time::Duration,
+    };
+
+    use crate::service::{
+        ConnectionOrigin,
+        peer_actor::{PeerActorRegistry, register_connection},
+    };
+    crate::transport::build_runtime()?.block_on(async {
+        let temporary = crate::storage::test_tempdir()?;
+        let mut service = LoopState::new(&temporary.path().join("state"))?;
+        let local = service.local_state.identity().device.node_id();
+        let peer = service.peer.node_id();
+        let server_identity = crate::transport::TransportIdentity::generate()?;
+        let server = quinn::Endpoint::server(server_identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let client_identity = crate::transport::TransportIdentity::generate()?;
+        let client = quinn::Endpoint::server(client_identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let accepting = server.clone();
+        let accepted = tokio::spawn(async move {
+            let mut held = Vec::new();
+            for _ in 0..2 {
+                let incoming = accepting.accept().await.ok_or("server endpoint closed")?;
+                held.push(incoming.await.map_err(|error| error.to_string())?);
+            }
+            Ok::<_, String>(held)
+        });
+        let connect = || -> Result<_, Box<dyn std::error::Error>> {
+            Ok(client.connect_with(
+                crate::transport::pinned_client_config(server_identity.key_id())?,
+                server.local_addr()?,
+                "supgang.invalid",
+            )?)
+        };
+        let fallback = tokio::time::timeout(Duration::from_secs(5), connect()?).await??;
+        let preferred = tokio::time::timeout(Duration::from_secs(5), connect()?).await??;
+        let _server_side = accepted.await??;
+
+        let now = super::unix_time()?;
+        let root = crate::identity::RootIdentity::generate()?;
+        let (pages, _page_receiver) = tokio::sync::watch::channel(crate::sync::SyncPage {
+            contacts: Vec::new(),
+            reachability: Vec::new(),
+            revocations: crate::revocation::SignedRevocationList::empty(&root, 1)?,
+        });
+        let (events, _event_receiver) = tokio::sync::mpsc::channel(4);
+        let mut active = BTreeMap::new();
+        let mut fallbacks = BTreeSet::new();
+        let mut tasks = tokio::task::JoinSet::new();
+        // The fallback direction is the one this pair ranks lower.
+        let (fallback_origin, preferred_origin) = if local < peer {
+            (ConnectionOrigin::Inbound, ConnectionOrigin::Outbound)
+        } else {
+            (ConnectionOrigin::Outbound, ConnectionOrigin::Inbound)
+        };
+        let mut register = |connection: quinn::Connection, origin, active: &mut BTreeMap<_, _>| {
+            let authorization = super::super::active::SessionAuthorization::new(now.saturating_add(60), now)
+                .ok_or("fresh test authorization missing")?;
+            Ok::<_, Box<dyn std::error::Error>>(register_connection(
+                connection,
+                authorization,
+                Capabilities::NONE,
+                crate::caller_preamble::CallerIdentity::member(peer, None),
+                origin,
+                VecDeque::new(),
+                &mut PeerActorRegistry {
+                    local,
+                    active,
+                    noncanonical_outbound: &mut fallbacks,
+                    known_networks: &[],
+                    pages: &pages,
+                    events: &events,
+                    tasks: &mut tasks,
+                    interval: Duration::from_secs(30),
+                    max_active_peers: 8,
+                    update: None,
+                    local_release: crate::release::ReleaseIdentity::local(),
+                },
+            ))
+        };
+
+        let (publisher, snapshots) = super::ControlPublisher::new();
+        let (_sender, mut forwarded) = tokio::sync::mpsc::channel(1);
+        assert!(register(fallback.clone(), fallback_origin, &mut active)?.is_none());
+        let _idle = service
+            .poll_active(&mut forwarded, std::future::ready(()), &publisher, &mut active)
+            .await?;
+        assert!(snapshot_reports_connected(&snapshots, peer)?);
+
+        // The preferred connection replaces the fallback in the loop's state.
+        let replaced = register(preferred.clone(), preferred_origin, &mut active)?
+            .ok_or("the preferred connection did not replace the fallback")?;
+        assert_eq!(replaced.stable_id(), fallback.stable_id());
+        service
+            .draining
+            .supersede(peer, replaced, b"preferred connection replaced fallback");
+        // Not yet published: a read now still finds the peer connected.
+        assert!(
+            snapshot_reports_connected(&snapshots, peer)?,
+            "a read between the replacement and its publication saw no connection"
+        );
+        assert!(fallback.close_reason().is_none());
+
+        // The next publication lists the successor, and only then is the
+        // replaced connection closed.
+        let _idle = service
+            .poll_active(&mut forwarded, std::future::ready(()), &publisher, &mut active)
+            .await?;
+        assert!(fallback.close_reason().is_some(), "the replaced fallback was left open");
+        assert!(preferred.close_reason().is_none());
+        assert!(snapshot_reports_connected(&snapshots, peer)?);
+
+        tasks.shutdown().await;
+        server.close(0_u8.into(), b"test complete");
+        client.close(0_u8.into(), b"test complete");
+        Ok(())
+    })
 }
 
 use super::{import_received, queue_update, reachability::internet_reachability_from_candidates};
