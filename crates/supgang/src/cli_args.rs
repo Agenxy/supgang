@@ -109,6 +109,18 @@ pub enum Command {
         #[arg(long = "receipt", value_name = "FILE")]
         receipt: Option<PathBuf>,
     },
+    /// Check one unattended-ceremony medium with its own age identity against the ceremony receipt.
+    LmsShareCheckMedium {
+        /// Directory of the medium to check.
+        #[arg(long = "medium", value_name = "DIR")]
+        medium: PathBuf,
+        /// This custody host's age X25519 identity file (`age-keygen` output, mode 0600).
+        #[arg(long = "age-identity", value_name = "FILE")]
+        age_identity: PathBuf,
+        /// The ceremony's canonical JSON receipt.
+        #[arg(long = "receipt", value_name = "FILE")]
+        receipt: PathBuf,
+    },
     /// Recombine two age-encrypted SLIP-39 share files read-only and verify the derived NC0 LMS public key.
     LmsShareVerify {
         /// NC0 product root role (`primary` or `recovery`).

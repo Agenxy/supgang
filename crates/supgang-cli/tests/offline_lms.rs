@@ -417,3 +417,76 @@ fn share_verify_without_a_terminal_refuses_wrong_and_permissive_identities() -> 
     assert!(!refusal.contains("AGE-SECRET-KEY"));
     Ok(())
 }
+
+fn medium_check_kit(directory: &TestDirectory) -> Result<[PathBuf; 3], Box<dyn std::error::Error>> {
+    use std::{io::Write as _, os::unix::fs::OpenOptionsExt};
+    let medium = ceremony_media(directory)?[0].clone();
+    let items = [
+        (
+            medium.join("nc0-product-primary.share.age"),
+            unhex(include_str!("fixtures/unattended-medium-a-primary.hex"))?,
+        ),
+        (
+            medium.join("nc0-product-recovery.share.age"),
+            unhex(include_str!("fixtures/unattended-medium-a-recovery.hex"))?,
+        ),
+        (
+            directory.0.join("a.agekey"),
+            unhex(include_str!("fixtures/unattended-identity-a.hex"))?,
+        ),
+        (
+            directory.0.join("receipt.json"),
+            include_bytes!("fixtures/unattended-receipt.json").to_vec(),
+        ),
+    ];
+    for (path, bytes) in &items {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)?;
+    }
+    Ok([medium, directory.0.join("a.agekey"), directory.0.join("receipt.json")])
+}
+
+fn check_medium(kit: &[PathBuf; 3]) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    let [medium, identity, receipt] = kit;
+    Ok(Command::new(env!("CARGO_BIN_EXE_supgang"))
+        .args(["--json", "lms-share-check-medium", "--medium"])
+        .arg(medium)
+        .arg("--age-identity")
+        .arg(identity)
+        .arg("--receipt")
+        .arg(receipt)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?)
+}
+
+/// A custody host checks its own medium with only its own identity and no terminal.
+#[test]
+fn medium_check_runs_without_a_terminal_and_refuses_a_tampered_share() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = TestDirectory::new()?;
+    let kit = medium_check_kit(&directory)?;
+    let output = check_medium(&kit)?;
+    let stdout = String::from_utf8(output.stdout)?;
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("\"schema\":\"supgang.nc0-lms-share-medium-check/v1\""),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"medium\":\"A\""));
+    assert!(stdout.contains("\"status\":\"ok\""));
+    assert!(!stdout.contains("AGE-SECRET-KEY"));
+
+    let share = kit[0].join("nc0-product-recovery.share.age");
+    let mut bytes = std::fs::read(&share)?;
+    *bytes.last_mut().ok_or("empty share")? ^= 1;
+    std::fs::write(&share, bytes)?;
+    let output = check_medium(&kit)?;
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8(output.stdout)?.contains("SHA-256 does not match the receipt"));
+    Ok(())
+}

@@ -1,6 +1,7 @@
 //! Owner-present, network-free NC0 SLIP-39 2-of-3 product-root share ceremony.
 
 pub mod media;
+pub mod medium_check;
 #[cfg(test)]
 mod tests;
 pub mod unattended;

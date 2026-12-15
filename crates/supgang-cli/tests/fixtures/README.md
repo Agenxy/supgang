@@ -13,3 +13,11 @@ no key-shaped text. Decode with `xxd -r -p`. Both shares were checked to open wi
 age v1.2.1 and only with their own identity. Together they recombine to the TEST
 master, whose primary-root fingerprint is the KDF-SPEC known answer
 `e150742e94bff4a7ae2c6b41e8367c19162127e166a76cc3e4985984cd202932`.
+
+## Medium check fixtures
+
+- `unattended-receipt.json` is the canonical receipt of one throwaway unattended
+  ceremony run at test height H5 (its roots are not H20 roots); medium paths are
+  rewritten to `/mnt/medium-*`.
+- `unattended-medium-a-primary.hex` and `-recovery.hex` are that run's Medium A
+  share files, and `unattended-identity-a.hex` is Medium A's throwaway identity.

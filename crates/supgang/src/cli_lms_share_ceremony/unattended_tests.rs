@@ -395,3 +395,136 @@ fn unattended_source_never_signs_and_derives_through_one_production_call() {
     }
     assert_eq!(source.matches("vault::derive_lms_public(").count(), 1);
 }
+
+fn write_identity(dir: &Path, name: &str, identity: &Identity) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    use std::{io::Write as _, os::unix::fs::OpenOptionsExt};
+    let path = dir.join(name);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    file.write_all(identity.to_file_text()?.as_bytes())?;
+    Ok(path)
+}
+
+fn check_medium(medium: &Path, identity: &Path, receipt: &Path) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    super::medium_check::run_check(medium, identity, receipt, true, &mut output)?;
+    Ok(output)
+}
+
+/// A finished ceremony plus each custody host's identity file.
+fn ceremony_with_identity_files() -> Result<(Bench, PathBuf, [PathBuf; 3]), Box<dyn std::error::Error>> {
+    let bench = Bench::new()?;
+    let receipt = bench.receipt();
+    run(&bench.inputs(bench.all(), Some(&receipt)), true)?;
+    let keys = bench.receipt_dir.join("keys");
+    fs::create_dir(&keys)?;
+    let files = [
+        write_identity(&keys, "a.agekey", &bench.identities[0])?,
+        write_identity(&keys, "b.agekey", &bench.identities[1])?,
+        write_identity(&keys, "c.agekey", &bench.identities[2])?,
+    ];
+    Ok((bench, receipt, files))
+}
+
+#[test]
+fn each_medium_opens_with_its_own_identity_and_matches_the_receipt() -> TestResult {
+    let (bench, receipt, keys) = ceremony_with_identity_files()?;
+    let receipt_value: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+    for (index, ((medium, key), label)) in bench.media.iter().zip(&keys).zip(["A", "B", "C"]).enumerate() {
+        let output = check_medium(medium, key, &receipt)?;
+        let parsed: Value = serde_json::from_slice(&output)?;
+        assert_eq!(at(&parsed, "/schema")?, super::medium_check::CHECK_SCHEMA);
+        assert_eq!(at(&parsed, "/status")?, "ok");
+        assert_eq!(at(&parsed, "/medium")?, label);
+        assert_eq!(
+            at(&parsed, "/recipient")?,
+            bench.recipients.get(index).ok_or("recipient")?
+        );
+        for role_idx in 0..2 {
+            let receipt_share = at(&receipt_value, &format!("/media/{index}/shares/{role_idx}"))?;
+            let checked = at(&parsed, &format!("/shares/{role_idx}"))?;
+            assert_eq!(at(checked, "/sha256")?, at(receipt_share, "/sha256")?);
+            assert_eq!(
+                at(checked, "/slip39_identifier")?,
+                at(receipt_share, "/slip39_identifier")?
+            );
+            assert_eq!(at(checked, "/member_index")?, index);
+        }
+        // Public data only: no word of either decrypted share appears.
+        let mnemonics = open_media(&bench)?;
+        for mnemonic in mnemonics.iter().flatten() {
+            let probe = mnemonic.split(' ').skip(4).take(4).collect::<Vec<_>>().join(" ");
+            assert!(!contains(&output, probe.as_bytes()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wrong_identity_is_refused_by_the_medium_check() -> TestResult {
+    let (bench, receipt, keys) = ceremony_with_identity_files()?;
+    let medium_a = bench.media.first().ok_or("medium")?;
+    let stranger = Identity::generate()?;
+    let stranger_file = write_identity(&bench.receipt_dir, "stranger.agekey", &stranger)?;
+    let problem = check_medium(medium_a, &stranger_file, &receipt)
+        .err()
+        .ok_or("expected refusal")?;
+    assert!(problem.contains("not listed in the receipt"), "{problem}");
+    let problem = check_medium(medium_a, keys.get(1).ok_or("key")?, &receipt)
+        .err()
+        .ok_or("expected refusal")?;
+    assert!(problem.contains("does not match the receipt"), "{problem}");
+
+    // A receipt that names the stranger for medium A reaches decryption, which refuses.
+    let text = fs::read_to_string(&receipt)?;
+    let forged = bench.receipt_dir.join("forged.json");
+    fs::write(
+        &forged,
+        text.replace(&bench.recipients[0], stranger.recipient()?.as_str()),
+    )?;
+    let problem = check_medium(medium_a, &stranger_file, &forged)
+        .err()
+        .ok_or("expected refusal")?;
+    assert!(problem.contains("age identity does not match this file"), "{problem}");
+    Ok(())
+}
+
+#[test]
+fn a_tampered_share_or_another_ceremony_s_receipt_is_refused() -> TestResult {
+    let (bench, receipt, keys) = ceremony_with_identity_files()?;
+    let medium_b = bench.media.get(1).ok_or("medium")?;
+    let key_b = keys.get(1).ok_or("key")?;
+    let target = medium_b.join(RECOVERY_SHARE_FILE);
+    let mut bytes = fs::read(&target)?;
+    *bytes.last_mut().ok_or("empty")? ^= 1;
+    fs::write(&target, &bytes)?;
+    let problem = check_medium(medium_b, key_b, &receipt)
+        .err()
+        .ok_or("expected refusal")?;
+    assert!(problem.contains("SHA-256 does not match the receipt"), "{problem}");
+
+    // Another ceremony's receipt and media for the same custody keys do not match these media.
+    let (other, other_receipt, _) = ceremony_with_identity_files()?;
+    let medium_c = bench.media.get(2).ok_or("medium")?;
+    let other_key_c = write_identity(&other.receipt_dir, "own-c.agekey", &bench.identities[2])?;
+    let problem = check_medium(medium_c, &other_key_c, &other_receipt)
+        .err()
+        .ok_or("expected refusal")?;
+    assert!(problem.contains("not listed in the receipt"), "{problem}");
+    let problem = check_medium(other.media.get(2).ok_or("medium")?, keys.get(2).ok_or("key")?, &receipt)
+        .err()
+        .ok_or("expected refusal")?;
+    assert!(problem.contains("does not match the receipt"), "{problem}");
+
+    // A receipt that is not an unattended ceremony receipt is refused.
+    let wrong_schema = bench.receipt_dir.join("wrong.json");
+    fs::write(
+        &wrong_schema,
+        fs::read_to_string(&receipt)?.replace(RECEIPT_SCHEMA, "other/v1"),
+    )?;
+    assert!(check_medium(medium_c, keys.get(2).ok_or("key")?, &wrong_schema).is_err());
+    Ok(())
+}

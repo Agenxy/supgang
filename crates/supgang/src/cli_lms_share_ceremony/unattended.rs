@@ -78,6 +78,8 @@ struct ShareEntry {
     root: &'static str,
     file: &'static str,
     sha256: String,
+    slip39_identifier: u16,
+    member_index: u8,
 }
 
 #[derive(Serialize)]
@@ -100,10 +102,12 @@ struct Receipt {
     media: Vec<MediumReceipt>,
 }
 
-/// Public keys plus the six ciphertexts, indexed `[medium][role]`.
+/// Public keys, the six ciphertexts, and each share's public SLIP-39 metadata,
+/// both indexed `[medium][role]`.
 pub(super) struct Generated {
     pub(super) roots: [LmsPublic; 2],
     pub(super) blobs: MediaBlobs,
+    pub(super) metadata: [[slip39::ShareMetadata; 2]; 3],
 }
 
 pub(super) fn parse_recipients(texts: [Option<&str>; 3]) -> Result<[Recipient; 3], String> {
@@ -258,10 +262,13 @@ where
     );
 
     let mut blobs: Vec<[Zeroizing<Vec<u8>>; 2]> = Vec::with_capacity(3);
+    let mut metadata = Vec::with_capacity(3);
     for (medium_idx, recipient) in recipients.iter().enumerate() {
         let mut pair = Vec::with_capacity(2);
+        let mut pair_metadata = Vec::with_capacity(2);
         for role_shares in &shares {
             let share = role_shares.get(medium_idx).ok_or("missing share")?;
+            pair_metadata.push(slip39::share_metadata(share.as_str()).map_err(|err| err.to_string())?);
             // Sized up front so the share text is never copied by a reallocation.
             let mut text = Zeroizing::new(String::with_capacity(share.len() + 1));
             text.push_str(share.as_str());
@@ -269,10 +276,14 @@ where
             pair.push(encrypt(text.as_bytes(), recipient).map_err(str::to_owned)?);
         }
         blobs.push(pair.try_into().map_err(|_| "internal blob count error")?);
+        let pair_metadata: [slip39::ShareMetadata; 2] =
+            pair_metadata.try_into().map_err(|_| "internal metadata count error")?;
+        metadata.push(pair_metadata);
     }
     drop(shares);
     let blobs: MediaBlobs = blobs.try_into().map_err(|_| "internal blob count error")?;
-    Ok(Generated { roots, blobs })
+    let metadata = metadata.try_into().map_err(|_| "internal metadata count error")?;
+    Ok(Generated { roots, blobs, metadata })
 }
 
 fn build_receipt(
@@ -285,20 +296,24 @@ fn build_receipt(
         roots.push(build_root_receipt(*role, root)?);
     }
     let mut media_receipts = Vec::with_capacity(3);
-    for (((dir, label), recipient), pair) in media_dirs
+    for ((((dir, label), recipient), pair), pair_metadata) in media_dirs
         .iter()
         .zip(MEDIA_LABELS)
         .zip(recipients)
         .zip(&generated.blobs)
+        .zip(&generated.metadata)
     {
         let shares = ROLES
             .iter()
             .zip(pair)
-            .map(|(role, blob)| ShareEntry {
+            .zip(pair_metadata)
+            .map(|((role, blob), meta)| ShareEntry {
                 role: role.as_str(),
                 root: role.root_name(),
                 file: share_file_name(*role),
                 sha256: hex::encode(Sha256::digest(blob.as_slice())),
+                slip39_identifier: meta.identifier,
+                member_index: meta.member_index,
             })
             .collect();
         media_receipts.push(MediumReceipt {
@@ -379,7 +394,11 @@ fn render_text(receipt: &Receipt) -> String {
             medium.medium, medium.directory, medium.recipient
         );
         for share in &medium.shares {
-            let _ = writeln!(text, "Share {} SHA-256: {}  {}", share.role, share.sha256, share.file);
+            let _ = writeln!(
+                text,
+                "Share {} SHA-256: {}  {} (SLIP-39 identifier {}, member index {})",
+                share.role, share.sha256, share.file, share.slip39_identifier, share.member_index
+            );
         }
     }
     text

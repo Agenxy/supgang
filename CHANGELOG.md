@@ -20,8 +20,13 @@ All notable project changes are recorded here.
   share is decrypted in zeroizing memory and never reaches disk, so restore needs no `age -d | age -p`
   pipeline. Identity files must be owner-only regular files holding exactly one `AGE-SECRET-KEY-1...` line;
   a group- or world-accessible, symlinked, malformed or mismatched identity is refused. Identity mode prompts
-  for nothing and so runs without a terminal, for verification inside the ceremony VM; the passphrase mode
-  still requires one.
+  for nothing and so runs without a terminal; the passphrase mode still requires one.
+- `supgang lms-share-check-medium --medium DIR --age-identity FILE --receipt FILE.json` lets each custody host
+  check its own unattended-ceremony medium with only its own identity and no terminal: both share files must
+  match the receipt's SHA-256, open with that identity in memory, and parse as SLIP-39 shares with the
+  receipt's identifier, this medium's member index and the 2-of-3 parameters. No share content is printed.
+  The unattended receipt now records each share's public SLIP-39 identifier and member index. Identity
+  backups never enter the ceremony VM.
 
 - Never report a peer disconnected while its connection is being replaced. A read-only `peers` or `status`
   reply from the control snapshot could fall between the service closing a superseded connection and

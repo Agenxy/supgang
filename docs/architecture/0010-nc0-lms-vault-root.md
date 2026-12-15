@@ -264,8 +264,7 @@ share is decrypted. Each share is decrypted in zeroizing memory only; the
 plaintext share never reaches disk, a pipe, or output. A share that its
 identity does not open is refused. The identity appears in argv only as a
 path, and errors never echo identity content. Because this mode prompts for
-nothing, it needs no terminal and runs unattended (for example inside the
-ceremony VM); core dumps are still disabled. The passphrase mode still
+nothing, it needs no terminal and runs unattended; core dumps are still disabled. The passphrase mode still
 requires an interactive terminal.
 
 ### Unattended ceremony (age X25519 recipients)
@@ -328,16 +327,37 @@ Differences from the interactive mode:
   version and source commit, the KDF and SLIP-39 parameters, both roots
   (`public_key`, `lms_identifier`, `root_t1`, `fingerprint`, `signatures_made: 0`,
   verified subsets), and for each medium its label, directory, recipient, and
-  the file name and SHA-256 of each share. It never contains a master, share,
+  for each share its file name, SHA-256, SLIP-39 identifier and member index
+  (public metadata that every share carries in clear). It never contains a master, share,
   mnemonic word or file key. Standard output repeats the text receipt, or the
   canonical JSON with `--json`; standard error carries only progress.
+
+Each custody host then checks its own medium with only its own identity:
+
+```text
+supgang lms-share-check-medium --medium DIR --age-identity FILE --receipt FILE.json [--json]
+```
+
+No terminal is needed and core dumps are disabled. The command reads the
+receipt (bounded, schema and SLIP-39 parameters checked, each root's identifier
+consistent across media and member indices 0, 1, 2), finds the medium whose
+recipient is this identity's, and for both share files checks the SHA-256
+against the receipt, decrypts in memory, and parses the SLIP-39 share: the
+identifier and member index must match the receipt, with one group, group
+threshold 1, member threshold 2, the extendable flag, iteration exponent 1 and
+a 32-byte value. The plaintext is zeroized and only public data is printed.
+This needs no second identity: the ceremony already proved every 2-of-3 subset
+before wrapping, and age's AEAD makes a share that decrypts byte-identical to
+the one wrapped, so what remains per medium is that this file opens with its
+host's key and is the share the receipt describes. A wrong identity, a
+tampered file, another ceremony's medium or receipt, and a medium checked
+against the wrong receipt are refused.
 
 #### Runbook for the unattended ceremony
 
 Custody map. Each medium belongs to one custody host and is wrapped to that
-host's key. An identity leaves its host only on its one offline backup (see
-"Custody keys"), which is attached read-only to the network-less VM for the
-in-VM verification in step 4 and for a restore.
+host's key. No identity or identity backup ever enters the ceremony VM; the VM
+holds only public recipients.
 
 | Medium | Custody host | Flag |
 | --- | --- | --- |
@@ -391,44 +411,27 @@ in-VM verification in step 4 and for a restore.
    place, so if the command errors after writing, check the receipt before
    rerunning, and never rerun onto media that already hold shares.
 
-   Verify inside the same VM straight away, before it powers off. Attach the
-   three custody identities read-only (each from its own offline backup), at
-   for example `/mnt/key-a/solis.agekey`, `/mnt/key-b/pro.agekey` and
-   `/mnt/key-c/mini.agekey`, each owner-only (`umask=077` mounts) or `supgang`
-   refuses it. No terminal is needed. Every pair of media must recombine with
-   each medium opened by its own identity, for both roots, against the
-   receipt's fingerprints:
+   Still inside the VM, check only the receipt and the file hashes, then power
+   off:
 
    ```text
    R=/mnt/receipt/nc0-ceremony.json
-   S=/mnt/input/supgang
-   A="/mnt/medium-a /mnt/key-a/solis.agekey"
-   B="/mnt/medium-b /mnt/key-b/pro.agekey"
-   C="/mnt/medium-c /mnt/key-c/mini.agekey"
-   for role in primary recovery; do
-     index=0; [ "$role" = recovery ] && index=1
-     fp=$(jq -r ".roots[$index].fingerprint" "$R")
-     for pair in "$A|$B" "$A|$C" "$B|$C"; do
-       set -- ${pair%|*} ${pair#*|}
-       "$S" lms-share-verify "$role" \
-         --share "$1/nc0-product-$role.share.age" --age-identity "$2" \
-         --share "$3/nc0-product-$role.share.age" --age-identity "$4" \
-         --expect-fingerprint "$fp" || echo "FAILED $role $pair"
-     done
+   jq -r '.status, (.roots[] | .name + " " + .fingerprint)' "$R"
+   for i in 0 1 2; do
+     dir=$(jq -r ".media[$i].directory" "$R")
+     jq -r ".media[$i].shares[] | .sha256 + \"  $dir/\" + .file" "$R" | sha256sum -c -
    done
    ```
 
-   All six runs must exit 0 and no `FAILED` line may appear. They decrypt in memory only and print public
-   data. Six runs together check that every medium opens with its own key and
-   that every 2-of-3 subset of every root rebuilds the published key. Detach
-   the identity images (they never hold a copy made in the VM), then `sync`,
-   unmount all images, and power the VM off. Deliver image A to Solis, B to
-   pro, C to mini. The receipt image is public.
+   All six lines must say `OK`. Then `sync`, unmount all images, and power the
+   VM off. Deliver image A to Solis, B to pro, C to mini. The receipt image is
+   public; give each custody host a copy.
 
    Dry run first. Run steps 3 and 4 once end to end with three throwaway
-   identities made by `age-keygen` inside the VM and throwaway output images,
-   then destroy those images and identities. Only after the dry run passes
-   repeat steps 3 and 4 with the real recipients and the real backups.
+   recipients and throwaway output images, then run the step 5 medium check on
+   each throwaway medium with its throwaway identity, outside the VM, and
+   destroy the images and throwaway identities. Only after the dry run passes
+   repeat steps 3 and 4 with the real recipients.
 
 5. Verify the receipt, on any machine:
 
@@ -444,18 +447,21 @@ in-VM verification in step 4 and for a restore.
    must be the release commit whose binary was on the input image, each
    computed SHA-256 must equal that root's `fingerprint`, and
    `signatures_made` must be 0. Record both fingerprints and public keys.
-   On each custody host, with its medium mounted (index 0, 1, 2 for A, B, C):
+   After delivery, each custody host checks its own medium with its own
+   identity; no terminal prompt appears:
 
    ```text
-   jq -r '.media[0].recipient' nc0-ceremony.json                 # equals age-keygen -y of this host's key
-   jq -r '.media[0].shares[] | .sha256 + "  " + .file' nc0-ceremony.json
-   shasum -a 256 /Volumes/NC0-A/nc0-product-primary.share.age /Volumes/NC0-A/nc0-product-recovery.share.age
-   age -d -i ~/.config/agenxy/nc0-custody/solis.agekey /Volumes/NC0-A/nc0-product-primary.share.age > /dev/null && echo opens
-   age -d -i ~/.config/agenxy/nc0-custody/solis.agekey /Volumes/NC0-A/nc0-product-recovery.share.age > /dev/null && echo opens
+   supgang lms-share-check-medium --medium /Volumes/NC0-A \
+     --age-identity ~/.config/agenxy/nc0-custody/solis.agekey \
+     --receipt nc0-ceremony.json                                  # on Solis
    ```
 
-   The decrypt-to-`/dev/null` check proves the host's key opens its medium
-   without writing the share anywhere.
+   (pro uses `/Volumes/NC0-B` and `pro.agekey`, mini `/Volumes/NC0-C` and
+   `mini.agekey`.) Exit status 0 and `Medium A ... matches the receipt` mean
+   the medium's recipient is this host's, both files match the receipt's
+   SHA-256, open with this host's key, and hold well-formed shares of the
+   receipt's split with this medium's member index. Nothing is written and no
+   share content is printed. Report the result to lab-tech.
 
 6. Restore. Any two media suffice. Restore runs on one network-off machine
    that holds both media and both matching identities, for example Solis with
@@ -490,10 +496,10 @@ with the identity that opens it; no single place may hold two of those, or it
 holds a whole root. With one backup per identity, losing a whole host (its key
 and medium) still leaves the other two media and keys, and 2-of-3 tolerates
 that loss. Lab-tech owns the
-physical placement. The deliberate exceptions are the in-VM verification right
-after the ceremony and a restore: for their duration only, the backups are
-attached read-only to the network-less RAM-only VM or restore machine, which
-already holds (or is about to rebuild) the root, and no copy is made.
+physical placement. Identity backups never travel to the ceremony VM; checking
+a medium needs only its own host's identity. The one time two identities meet
+is a real restore, which already brings two shares, and so a whole root,
+together on purpose.
 
 For any future import or restore of an escrowed or SLIP-39-split NC0 product
 root into a signing vault, the following q-state rules are mandatory (and

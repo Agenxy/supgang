@@ -49,6 +49,7 @@ const RESERVED_TAGS: &[&str] = &[
     "lms-keygen",
     "lms-escrow-verify",
     "lms-share-ceremony",
+    "lms-share-check-medium",
     "lms-share-verify",
     "mcp",
     "name",

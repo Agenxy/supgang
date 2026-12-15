@@ -312,7 +312,9 @@ impl Identity {
     }
 
     /// The matching recipient.
-    #[cfg(test)]
+    ///
+    /// # Errors
+    /// Fails only if the derived key cannot be encoded, which a valid identity never causes.
     pub fn recipient(&self) -> Result<Recipient, &'static str> {
         let key = x25519_base(&self.secret);
         Recipient::parse(&bech32::encode(RECIPIENT_HRP, &key)?)
