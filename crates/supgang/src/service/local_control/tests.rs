@@ -118,20 +118,22 @@ async fn forwarded_mutation_survives_incoming_network_activity_and_replies() -> 
     let (sender, mut forwarded) = tokio::sync::mpsc::channel(1);
     let (request, mut client) = forwarded_pair(crate::control::ControlRequest::Revoke(target))?;
     sender.try_send(request).map_err(|_| "forward queue refused")?;
-    // Network activity is ready at the same time. Whichever branch wins, the
-    // queued mutation is never dropped: it is taken on this turn or the next.
-    let mut network = std::future::ready(());
-    let mut applied = false;
-    for _turn in 0..2 {
-        if matches!(
-            service.poll(&mut forwarded, &mut network, &publisher).await?,
-            super::ControlActivity::Control(true)
-        ) {
-            applied = true;
-            break;
+    // Network activity is ready on the same turn, and the loop may pick
+    // either branch. If the network wins, taking the request was cancelled
+    // before it began, so the request must still be queued, not dropped.
+    let applied = match service.poll(&mut forwarded, std::future::ready(()), &publisher).await? {
+        super::ControlActivity::Control(changed) => changed,
+        super::ControlActivity::Incoming(()) => {
+            assert_eq!(forwarded.len(), 1, "network activity dropped the queued mutation");
+            // Once the network is quiet, the next turn must take and apply it.
+            matches!(
+                service
+                    .poll(&mut forwarded, std::future::pending::<()>(), &publisher)
+                    .await?,
+                super::ControlActivity::Control(true)
+            )
         }
-        network = std::future::ready(());
-    }
+    };
     assert!(applied, "the forwarded revocation was not applied");
     assert!(service.directory.is_revoked(&target));
     assert!(matches!(
