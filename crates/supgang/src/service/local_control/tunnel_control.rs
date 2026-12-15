@@ -120,17 +120,17 @@ pub(super) fn admit(
 }
 
 /// The allowlist change an `Expose` or `ExposeTarget` request asks for.
-fn exposure_change(request: control::ControlRequest) -> Result<ExposureChange, String> {
+fn exposure_change(request: &control::ControlRequest) -> Result<ExposureChange, String> {
     match request {
         control::ControlRequest::Expose { name, port } => {
-            let name = crate::tunnel_policy::decoded_name(name).map_err(str::to_owned)?;
-            Ok(if port == 0 {
+            let name = crate::tunnel_policy::decoded_name(*name).map_err(str::to_owned)?;
+            Ok(if *port == 0 {
                 ExposureChange::Remove(name)
             } else {
-                ExposureChange::Set(crate::tunnel_policy::Exposure::loopback(name, port))
+                ExposureChange::Set(crate::tunnel_policy::Exposure::loopback(name, *port))
             })
         }
-        control::ControlRequest::ExposeTarget { exposure } => Ok(ExposureChange::Set(exposure)),
+        control::ControlRequest::ExposeTarget { exposure } => Ok(ExposureChange::Set(exposure.clone())),
         _ => Err("the request does not change an exposure".to_owned()),
     }
 }
@@ -138,7 +138,7 @@ fn exposure_change(request: control::ControlRequest) -> Result<ExposureChange, S
 pub(super) fn expose(
     tunnels: &TunnelRuntime,
     state_directory: &std::path::Path,
-    request: control::ControlRequest,
+    request: &control::ControlRequest,
     active: &BTreeMap<NodeId, ActiveConnection>,
 ) -> (ControlReply, bool) {
     let result = exposure_change(request).and_then(|change| {

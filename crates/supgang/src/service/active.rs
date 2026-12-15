@@ -205,6 +205,50 @@ impl ActiveConnection {
     }
 }
 
+/// What a read-only control reply needs from one live connection. It holds no
+/// drain sender, so a published copy never keeps a peer actor alive; the QUIC
+/// handle reports live close state and path statistics at answer time.
+#[derive(Clone)]
+pub(super) struct ConnectionView {
+    connection: Connection,
+    authorization: SessionAuthorization,
+    tunnel_admission: Arc<tokio::sync::Semaphore>,
+    tunnel_limit: usize,
+    peer_release: Option<crate::release::ReleaseIdentity>,
+}
+
+impl ConnectionView {
+    /// Whether the connection is open and its authorization is current at `now`.
+    pub(super) fn is_live(&self, now: u64) -> bool {
+        self.connection.close_reason().is_none() && self.authorization.is_current(now)
+    }
+
+    pub(super) const fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    pub(super) const fn peer_release(&self) -> Option<&crate::release::ReleaseIdentity> {
+        self.peer_release.as_ref()
+    }
+
+    pub(super) fn active_tunnels(&self) -> usize {
+        self.tunnel_limit
+            .saturating_sub(self.tunnel_admission.available_permits())
+    }
+}
+
+impl ActiveConnection {
+    pub(super) fn control_view(&self) -> ConnectionView {
+        ConnectionView {
+            connection: self.connection.clone(),
+            authorization: self.authorization.clone(),
+            tunnel_admission: Arc::clone(&self.tunnel_admission),
+            tunnel_limit: self.tunnel_limit,
+            peer_release: self.peer_release.clone(),
+        }
+    }
+}
+
 impl Deref for ActiveConnection {
     type Target = Connection;
 

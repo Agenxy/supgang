@@ -12,6 +12,10 @@ All notable project changes are recorded here.
   recommended target because any local process can forge a preamble on loopback TCP. `supgang exposures`
   shows each target and preamble setting, older `tunnels.json` files read as loopback with the preamble off,
   and `supgang --json capabilities` reports `caller-identity-preamble-v1`.
+- Answer read-only local-control requests (`status`, `peers`, `resolve`, `exposures`) from a snapshot on a
+  dedicated control thread, so they reply in milliseconds even while the service loop is busy with a
+  network reset or a journal write. Remap's 5 s `resolve` intermittently failed with "Supgang did not
+  answer for the peer in time". Changes still go through the service loop, over a bounded queue.
 - Declare `active_tunnels` and `tunnel_limit` in the MCP `fleet` output schema. Since they were added to
   peer connections, MCP clients rejected every `fleet` reply from a computer with live peers; a test now
   fails when a connection field is missing from the schema.
