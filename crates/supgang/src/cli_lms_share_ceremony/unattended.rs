@@ -27,6 +27,7 @@ use crate::{
     age_scrypt,
     age_x25519::{self, Recipient},
     cli::render_error,
+    cli_lms_escrow::disable_core_dumps,
     slip39,
     vault::{self, LmsPublic, MASTER_LEN, RootRole},
 };
@@ -467,17 +468,6 @@ where
         .map_err(|_| "could not write receipt")?;
     }
     Ok(())
-}
-
-fn disable_core_dumps() -> Result<(), String> {
-    rustix::process::setrlimit(
-        rustix::process::Resource::Core,
-        rustix::process::Rlimit {
-            current: Some(0),
-            maximum: Some(0),
-        },
-    )
-    .map_err(|_| "could not disable core dumps".to_owned())
 }
 
 fn production_derive(master: &[u8], role: RootRole, step: &str, error: &mut dyn Write) -> Result<LmsPublic, String> {

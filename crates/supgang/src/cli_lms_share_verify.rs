@@ -16,7 +16,7 @@ use crate::{
     age_scrypt,
     age_x25519::Identity,
     cli::render_error,
-    cli_lms_escrow::{hidden_passphrase, prepare_owner_terminal},
+    cli_lms_escrow::{disable_core_dumps, hidden_passphrase, prepare_owner_terminal},
     cli_lms_share_ceremony::media,
     slip39,
     vault::{self, LmsPublic, MASTER_LEN, RootRole},
@@ -251,7 +251,13 @@ fn verify(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> Result<(), String> {
-    prepare_owner_terminal()?;
+    // Identity mode prompts for nothing, so it runs unattended (for example in the
+    // ceremony VM); only the passphrase mode needs an owner at a terminal.
+    if identity_paths.is_empty() {
+        prepare_owner_terminal()?;
+    } else {
+        disable_core_dumps()?;
+    }
     let role = RootRole::parse(role_arg).map_err(|problem| problem.to_string())?;
     let expected = expect_fingerprint.map(validate_expected_fingerprint).transpose()?;
     let (first_path, second_path) = validate_share_paths(role, share_paths)?;

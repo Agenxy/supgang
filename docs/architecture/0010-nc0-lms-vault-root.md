@@ -263,7 +263,10 @@ hold exactly one `AGE-SECRET-KEY-1...` line plus `#` comments, as
 share is decrypted. Each share is decrypted in zeroizing memory only; the
 plaintext share never reaches disk, a pipe, or output. A share that its
 identity does not open is refused. The identity appears in argv only as a
-path, and errors never echo identity content.
+path, and errors never echo identity content. Because this mode prompts for
+nothing, it needs no terminal and runs unattended (for example inside the
+ceremony VM); core dumps are still disabled. The passphrase mode still
+requires an interactive terminal.
 
 ### Unattended ceremony (age X25519 recipients)
 
@@ -332,7 +335,9 @@ Differences from the interactive mode:
 #### Runbook for the unattended ceremony
 
 Custody map. Each medium belongs to one custody host and is wrapped to that
-host's key; the identity never leaves its host.
+host's key. An identity leaves its host only on its one offline backup (see
+"Custody keys"), which is attached read-only to the network-less VM for the
+in-VM verification in step 4 and for a restore.
 
 | Medium | Custody host | Flag |
 | --- | --- | --- |
@@ -384,9 +389,46 @@ host's key; the identity never leaves its host.
    if writing the result to standard output fails after the files were
    committed, the command exits non-zero with the shares and receipts in
    place, so if the command errors after writing, check the receipt before
-   rerunning, and never rerun onto media that already hold shares. Then `sync`,
-   unmount all four images, and power the VM off. Deliver image A to Solis,
-   B to pro, C to mini. The receipt image is public.
+   rerunning, and never rerun onto media that already hold shares.
+
+   Verify inside the same VM straight away, before it powers off. Attach the
+   three custody identities read-only (each from its own offline backup), at
+   for example `/mnt/key-a/solis.agekey`, `/mnt/key-b/pro.agekey` and
+   `/mnt/key-c/mini.agekey`, each owner-only (`umask=077` mounts) or `supgang`
+   refuses it. No terminal is needed. Every pair of media must recombine with
+   each medium opened by its own identity, for both roots, against the
+   receipt's fingerprints:
+
+   ```text
+   R=/mnt/receipt/nc0-ceremony.json
+   S=/mnt/input/supgang
+   A="/mnt/medium-a /mnt/key-a/solis.agekey"
+   B="/mnt/medium-b /mnt/key-b/pro.agekey"
+   C="/mnt/medium-c /mnt/key-c/mini.agekey"
+   for role in primary recovery; do
+     index=0; [ "$role" = recovery ] && index=1
+     fp=$(jq -r ".roots[$index].fingerprint" "$R")
+     for pair in "$A|$B" "$A|$C" "$B|$C"; do
+       set -- ${pair%|*} ${pair#*|}
+       "$S" lms-share-verify "$role" \
+         --share "$1/nc0-product-$role.share.age" --age-identity "$2" \
+         --share "$3/nc0-product-$role.share.age" --age-identity "$4" \
+         --expect-fingerprint "$fp" || echo "FAILED $role $pair"
+     done
+   done
+   ```
+
+   All six runs must exit 0 and no `FAILED` line may appear. They decrypt in memory only and print public
+   data. Six runs together check that every medium opens with its own key and
+   that every 2-of-3 subset of every root rebuilds the published key. Detach
+   the identity images (they never hold a copy made in the VM), then `sync`,
+   unmount all images, and power the VM off. Deliver image A to Solis, B to
+   pro, C to mini. The receipt image is public.
+
+   Dry run first. Run steps 3 and 4 once end to end with three throwaway
+   identities made by `age-keygen` inside the VM and throwaway output images,
+   then destroy those images and identities. Only after the dry run passes
+   repeat steps 3 and 4 with the real recipients and the real backups.
 
 5. Verify the receipt, on any machine:
 
@@ -448,8 +490,10 @@ with the identity that opens it; no single place may hold two of those, or it
 holds a whole root. With one backup per identity, losing a whole host (its key
 and medium) still leaves the other two media and keys, and 2-of-3 tolerates
 that loss. Lab-tech owns the
-physical placement. During a restore, a borrowed identity is the only
-deliberate exception, for the duration of the restore.
+physical placement. The deliberate exceptions are the in-VM verification right
+after the ceremony and a restore: for their duration only, the backups are
+attached read-only to the network-less RAM-only VM or restore machine, which
+already holds (or is about to rebuild) the root, and no copy is made.
 
 For any future import or restore of an escrowed or SLIP-39-split NC0 product
 root into a signing vault, the following q-state rules are mandatory (and

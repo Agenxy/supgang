@@ -153,6 +153,11 @@ pub fn prepare_owner_terminal() -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
         return Err("offline LMS escrow requires an interactive owner terminal".to_owned());
     }
+    disable_core_dumps()
+}
+
+/// Set `RLIMIT_CORE` to zero so no secret can reach a core file.
+pub fn disable_core_dumps() -> Result<(), String> {
     rustix::process::setrlimit(
         rustix::process::Resource::Core,
         rustix::process::Rlimit {

@@ -307,3 +307,113 @@ fn unattended_share_ceremony_refuses_malformed_duplicate_and_missing_inputs() ->
     assert!(!directory.0.join("receipt.json").exists());
     Ok(())
 }
+
+/// Labs KDF-SPEC rev 2 known answer: SHA-256 of the TEST master's primary public key.
+const TEST_PRIMARY_FINGERPRINT: &str = "e150742e94bff4a7ae2c6b41e8367c19162127e166a76cc3e4985984cd202932";
+
+fn unhex(text: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let digits = text.trim().as_bytes();
+    if !digits.len().is_multiple_of(2) {
+        return Err("odd hex length".into());
+    }
+    digits
+        .chunks(2)
+        .map(|pair| Ok(u8::from_str_radix(std::str::from_utf8(pair)?, 16)?))
+        .collect()
+}
+
+/// Write the TEST shares and identities; identity files get `mode`.
+fn identity_restore_kit(directory: &TestDirectory, mode: u32) -> Result<[PathBuf; 4], Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let items = [
+        (
+            "a.share.age",
+            include_str!("fixtures/nc0-test-master-primary-share-a.hex"),
+            0o600,
+        ),
+        (
+            "b.share.age",
+            include_str!("fixtures/nc0-test-master-primary-share-b.hex"),
+            0o600,
+        ),
+        ("a.agekey", include_str!("fixtures/nc0-test-identity-a.hex"), mode),
+        ("b.agekey", include_str!("fixtures/nc0-test-identity-b.hex"), mode),
+    ];
+    let mut paths = Vec::new();
+    for (name, hex, file_mode) in items {
+        let path = directory.0.join(name);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.write_all(&unhex(hex)?)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(file_mode))?;
+        paths.push(path);
+    }
+    paths.try_into().map_err(|_| "kit".into())
+}
+
+fn verify_with_identities(
+    kit: &[PathBuf; 4],
+    identities: [usize; 2],
+) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    let [share_a, share_b, ..] = kit;
+    let identity = |index: usize| kit.get(index).ok_or("identity");
+    Ok(Command::new(env!("CARGO_BIN_EXE_supgang"))
+        .arg("--json")
+        .args(["lms-share-verify", "primary", "--share"])
+        .arg(share_a)
+        .arg("--age-identity")
+        .arg(identity(identities[0])?)
+        .arg("--share")
+        .arg(share_b)
+        .arg("--age-identity")
+        .arg(identity(identities[1])?)
+        .args(["--expect-fingerprint", TEST_PRIMARY_FINGERPRINT])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?)
+}
+
+/// Identity mode prompts for nothing, so it must run with no terminal at all, as in the ceremony VM.
+#[test]
+fn share_verify_with_age_identities_runs_without_a_terminal() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = TestDirectory::new()?;
+    let kit = identity_restore_kit(&directory, 0o600)?;
+    let output = verify_with_identities(&kit, [2, 3])?;
+    let stdout = String::from_utf8(output.stdout)?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        stdout.contains(&format!("\"fingerprint\":\"{TEST_PRIMARY_FINGERPRINT}\"")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"schema\":\"supgang.nc0-lms-share-verify/v1\""));
+    for text in [&stdout, &stderr] {
+        assert!(!text.contains("AGE-SECRET-KEY"));
+        assert!(!text.contains("000102030405060708090a0b0c0d0e0f"));
+    }
+    Ok(())
+}
+
+#[test]
+fn share_verify_without_a_terminal_refuses_wrong_and_permissive_identities() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = TestDirectory::new()?;
+    let kit = identity_restore_kit(&directory, 0o600)?;
+    let output = verify_with_identities(&kit, [3, 2])?;
+    assert_eq!(output.status.code(), Some(3));
+    // With --json the refusal is a JSON error on standard output.
+    assert!(String::from_utf8(output.stdout)?.contains("age identity does not match this file"));
+
+    let permissive = TestDirectory::new()?;
+    let kit = identity_restore_kit(&permissive, 0o644)?;
+    let output = verify_with_identities(&kit, [2, 3])?;
+    assert_eq!(output.status.code(), Some(3));
+    let refusal = String::from_utf8([output.stdout, output.stderr].concat())?;
+    assert!(refusal.contains("group or others"), "{refusal}");
+    assert!(!refusal.contains("AGE-SECRET-KEY"));
+    Ok(())
+}
