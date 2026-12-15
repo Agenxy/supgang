@@ -3,6 +3,11 @@
 Status: implemented for Dibs request 52763, 6 October 2026; installed physical LAN acceptance passed.
 Separate-network acceptance remains open. See the [LAN acceptance record](../validation/2026-10-06-service-tunnel-lan-acceptance.md).
 
+Amended 15 December 2026 by [ADR 0015](0015-caller-identity-preamble.md): an exposure can
+target an owner-chosen Unix socket instead of a loopback port, and can opt in to a fixed
+caller-identity preamble written to the local server before any caller byte. The remote
+request still names only the service.
+
 ## Scope
 
 Add `supgang connect PEER SERVICE` as a byte-only stdin/stdout transport suitable for SSH ProxyCommand.

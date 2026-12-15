@@ -374,9 +374,8 @@ async fn handle_control(
             },
         )
         .into_unchanged(),
-        ControlRequest::Expose { name, port } => {
-            let (reply, removes_grant) =
-                tunnel_control::expose(view.tunnels, view.state_directory, *name, *port, active);
+        ControlRequest::Expose { .. } | ControlRequest::ExposeTarget { .. } => {
+            let (reply, removes_grant) = tunnel_control::expose(view.tunnels, view.state_directory, &request, active);
             if removes_grant {
                 view.draining.invalidate_all(b"local tunnel policy changed");
             }

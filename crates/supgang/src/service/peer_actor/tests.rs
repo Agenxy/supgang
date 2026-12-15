@@ -144,7 +144,7 @@ fn both_ends_retain_a_live_reverse_direction_connection() -> Result<(), Box<dyn 
             server_connection.clone(),
             authorization()?,
             Capabilities::NONE,
-            higher,
+            crate::caller_preamble::CallerIdentity::member(higher, None),
             ConnectionOrigin::Inbound,
             VecDeque::new(),
             &mut PeerActorRegistry {
@@ -165,7 +165,7 @@ fn both_ends_retain_a_live_reverse_direction_connection() -> Result<(), Box<dyn 
             client_connection.clone(),
             authorization()?,
             Capabilities::NONE,
-            lower,
+            crate::caller_preamble::CallerIdentity::member(lower, None),
             ConnectionOrigin::Outbound,
             VecDeque::new(),
             &mut PeerActorRegistry {
@@ -239,7 +239,7 @@ fn reconciliation_failure_closes_the_transport_and_all_sibling_listeners() -> Re
         let mut actor_tasks = tokio::task::JoinSet::new();
         actor_tasks.spawn(supervise_connection(PeerActorContext {
             connection: server_connection,
-            peer,
+            caller: crate::caller_preamble::CallerIdentity::member(peer, None),
             initiator: false,
             pages: page_receiver,
             events: event_sender,

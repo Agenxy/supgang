@@ -46,7 +46,8 @@ pub(super) struct PeerActorRegistry<'a> {
 
 struct PeerActorContext {
     connection: Connection,
-    peer: NodeId,
+    /// The authenticated peer, which incoming service streams name as caller.
+    caller: crate::caller_preamble::CallerIdentity,
     initiator: bool,
     pages: tokio::sync::watch::Receiver<SyncPage>,
     events: tokio::sync::mpsc::Sender<PeerEvent>,
@@ -99,11 +100,12 @@ pub(super) fn register_connection(
     connection: Connection,
     authorization: SessionAuthorization,
     capabilities: crate::record::Capabilities,
-    peer: NodeId,
+    caller: crate::caller_preamble::CallerIdentity,
     origin: ConnectionOrigin,
     deferred: VecDeque<DeferredStream>,
     registry: &mut PeerActorRegistry<'_>,
 ) {
+    let peer = caller.node();
     let offered = offered_connection(registry.local, peer, origin);
     let preferred = offered == OfferedConnection::Preferred;
     let current = if !registry.active.contains_key(&peer) {
@@ -152,7 +154,7 @@ pub(super) fn register_connection(
     }
     registry.tasks.spawn(supervise_connection(PeerActorContext {
         connection,
-        peer,
+        caller,
         initiator: registry.local < peer,
         pages: registry.pages.subscribe(),
         events: registry.events.clone(),
@@ -199,7 +201,7 @@ fn reap_finished<T, S>(
 async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
     let PeerActorContext {
         connection,
-        peer,
+        caller,
         initiator,
         pages,
         events,
@@ -213,6 +215,7 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
         local_release: _,
         relay_capable: _,
     } = context;
+    let peer = caller.node();
     let connection_id = connection.stable_id();
     let mut tunnels = tokio::task::JoinSet::new();
     let mut tunnel_refusals = tokio::task::JoinSet::new();
@@ -269,7 +272,7 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
                             send,
                             receive,
                             runtime,
-                            authorization.clone(),
+                            super::tunnel::IncomingSession { authorization: authorization.clone(), caller: caller.clone() },
                             &tunnel_admission,
                             &mut tunnels,
                             &mut tunnel_refusals,
@@ -379,7 +382,7 @@ async fn send_contacts(
 
 async fn supervise_connection(context: PeerActorContext) {
     let connection = context.connection.clone();
-    let peer = context.peer;
+    let peer = context.caller.node();
     let events = context.events.clone();
     let authorization = context.authorization.clone();
     let connection_id = connection.stable_id();

@@ -313,11 +313,19 @@ impl LiveSessionState<'_> {
             .last()
             .filter(|contact| contact.endpoint.record.node_id == exchange.peer)
             .cloned();
+        // Only members authenticate here; the name is the one the peer's
+        // device signed into the contact this session verified.
+        let caller = crate::caller_preamble::CallerIdentity::member(
+            exchange.peer,
+            authenticated_contact
+                .as_ref()
+                .and_then(|contact| contact.endpoint.record.display_name.clone()),
+        );
         register_connection(
             connection,
             authorization,
             exchange.capabilities,
-            exchange.peer,
+            caller,
             origin,
             deferred,
             &mut PeerActorRegistry {

@@ -7,6 +7,7 @@ pub mod agent_keygen_protocol;
 pub mod agent_sign_protocol;
 pub mod artifact;
 pub mod authority;
+pub mod caller_preamble;
 pub mod candidate;
 pub mod cli;
 pub(crate) mod cli_args;
