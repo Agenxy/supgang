@@ -153,6 +153,52 @@ async fn forwarded_mutation_survives_incoming_network_activity_and_replies() -> 
 }
 
 #[tokio::test]
+async fn a_socket_and_preamble_exposure_is_a_forwarded_mutation_the_snapshot_then_lists()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        caller_preamble::PreambleVersion,
+        record::ServiceName,
+        tunnel_policy::{Exposure, ExposureTarget, UnixTarget},
+    };
+    let temporary = crate::storage::test_tempdir()?;
+    let mut service = LoopState::new(&temporary.path().join("state"))?;
+    let socket = temporary.path().join("remap.sock");
+    let socket = socket.to_str().ok_or("non-UTF8 test socket")?;
+    let request = crate::control::ControlRequest::ExposeTarget {
+        exposure: Exposure {
+            name: ServiceName::new("remap")?,
+            target: ExposureTarget::Unix(UnixTarget::new(socket)?),
+            identity_preamble: Some(PreambleVersion::V1),
+        },
+    };
+    let (publisher, snapshots) = super::ControlPublisher::new();
+    let (sender, mut forwarded) = tokio::sync::mpsc::channel(1);
+    let _idle = service
+        .poll(&mut forwarded, std::future::pending::<()>(), &publisher)
+        .await;
+    let before = snapshots.borrow().clone().ok_or("no snapshot was published")?;
+    // A snapshot never answers it, so the acceptor forwards it to the loop.
+    assert!(before.answer(&request).is_none());
+    let (queued, mut client) = forwarded_pair(request)?;
+    sender.try_send(queued).map_err(|_| "forward queue refused")?;
+    let _applied = service
+        .poll(&mut forwarded, std::future::pending::<()>(), &publisher)
+        .await?;
+    assert!(matches!(read_reply(&mut client).await?, ControlReply::ExposureChanged));
+    // Published before the reply, the snapshot already lists the new target.
+    let snapshot = snapshots.borrow().clone().ok_or("no snapshot was published")?;
+    let Some(ControlReply::Exposures { value }) = snapshot.answer(&crate::control::ControlRequest::Exposures) else {
+        return Err("snapshot did not answer exposures".into());
+    };
+    let listed = value.exposures.first().ok_or("exposure not listed")?;
+    assert_eq!(listed.name, "remap");
+    assert_eq!(listed.unix_socket.as_deref(), Some(socket));
+    assert_eq!(listed.loopback_port, None);
+    assert_eq!(listed.identity_preamble, Some(PreambleVersion::V1));
+    Ok(())
+}
+
+#[tokio::test]
 async fn acceptor_answers_reads_and_rejects_bad_requests_without_the_loop() -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::AsyncWriteExt;
     let temporary = crate::storage::test_tempdir()?;

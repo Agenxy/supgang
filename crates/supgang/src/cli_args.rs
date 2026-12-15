@@ -124,13 +124,24 @@ pub enum Command {
         /// Target-owner service name exposed on that peer.
         service: String,
     },
-    /// Expose a named IPv4 loopback TCP port to authenticated hive members.
+    /// Expose a named loopback TCP port or Unix socket to authenticated hive members.
+    ///
+    /// With `--identity-preamble v1`, each connection to the local server
+    /// first receives one fixed frame naming the authenticated caller. Any
+    /// local process can connect to a loopback TCP port and forge that frame;
+    /// a server that authorizes by it should listen on a Unix socket.
     Expose {
         /// Restricted service name, 1 through 16 ASCII bytes.
         name: String,
         /// Nonzero TCP port on 127.0.0.1; SSH uses 22.
-        #[arg(value_parser = clap::value_parser!(u16).range(1..))]
-        port: u16,
+        #[arg(value_parser = clap::value_parser!(u16).range(1..), required_unless_present = "unix", conflicts_with = "unix")]
+        port: Option<u16>,
+        /// Absolute path of a Unix stream socket owned by this user and not world-writable.
+        #[arg(long, value_name = "PATH")]
+        unix: Option<PathBuf>,
+        /// Write a caller-identity frame of this version before any caller byte.
+        #[arg(long, value_name = "VERSION", value_parser = ["v1"])]
+        identity_preamble: Option<String>,
     },
     /// Remove a service exposure and end existing sessions under that policy.
     Unexpose { name: String },

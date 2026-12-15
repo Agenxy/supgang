@@ -93,6 +93,46 @@ fn relay_grant_requests_round_trip_and_refuse_out_of_range_limits() -> Result<()
 }
 
 #[test]
+fn expose_target_requests_round_trip_and_reject_ambiguous_targets() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        caller_preamble::PreambleVersion,
+        record::ServiceName,
+        tunnel_policy::{Exposure, ExposureTarget, UnixTarget},
+    };
+    let unix = Exposure {
+        name: ServiceName::new("remap")?,
+        target: ExposureTarget::Unix(UnixTarget::new("/Users/owner/Library/Remap/write.sock")?),
+        identity_preamble: Some(PreambleVersion::V1),
+    };
+    let loopback = Exposure {
+        identity_preamble: None,
+        ..Exposure::loopback(ServiceName::new("ssh")?, 22)
+    };
+    for exposure in [unix.clone(), loopback] {
+        let request = ControlRequest::ExposeTarget { exposure };
+        assert_eq!(decode_request(&encode_request(request.clone()))?, request);
+    }
+    let good = encode_request(ControlRequest::ExposeTarget { exposure: unix });
+    let altered = |offset: usize, value: u8| {
+        let mut bytes = good.clone();
+        if let Some(byte) = bytes.get_mut(offset) {
+            *byte = value;
+        }
+        decode_request(&bytes)
+    };
+    // After the 9-byte header: name 16, kind, preamble, port 2, path length.
+    assert!(matches!(altered(25, 3), Err(ControlError::InvalidRequest)));
+    assert!(matches!(altered(26, 2), Err(ControlError::InvalidRequest)));
+    assert!(matches!(altered(28, 1), Err(ControlError::InvalidRequest)));
+    assert!(matches!(altered(29, 1), Err(ControlError::InvalidRequest)));
+    assert!(matches!(altered(30, b'.'), Err(ControlError::InvalidRequest)));
+    let mut trailing = good;
+    trailing.push(b'x');
+    assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
+    Ok(())
+}
+
+#[test]
 fn member_sign_control_request_rejects_trailing_or_changed_length() -> Result<(), Box<dyn std::error::Error>> {
     let request = crate::agent_sign_protocol::SignRequest {
         nonce: [1; 32],

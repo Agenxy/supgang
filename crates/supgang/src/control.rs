@@ -56,8 +56,9 @@ const REQUEST_TUNNEL_LIMITS: u8 = 10;
 const REQUEST_EXPOSURES: u8 = 11;
 const REQUEST_AGENT_SIGN: u8 = 12;
 const REQUEST_AGENT_KEYGEN: u8 = 13;
-const REQUEST_RELAY_GRANT: u8 = 14;
-const REQUEST_RELAY_REVOKE: u8 = 15;
+const REQUEST_EXPOSE_TARGET: u8 = 14;
+const REQUEST_RELAY_GRANT: u8 = 15;
+const REQUEST_RELAY_REVOKE: u8 = 16;
 const MAX_REQUEST_BYTES: usize = 4700;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -85,6 +86,9 @@ pub enum ControlRequest {
     },
     /// Change an owner-approved loopback service; port zero removes exposure.
     Expose { name: [u8; 16], port: u16 },
+    /// Add or replace an exposure with any target and preamble setting.
+    /// Plain loopback exposures keep using `Expose`, which older services read.
+    ExposeTarget { exposure: crate::tunnel_policy::Exposure },
     /// Save tunnel admission and idle limits for the next start of the
     /// service, which the running service owns and would otherwise overwrite.
     TunnelLimits {
@@ -524,6 +528,11 @@ fn validate_existing_socket_metadata(metadata: &fs::Metadata) -> Result<(), Cont
         return Err(ControlError::InsecurePermissions);
     }
     Ok(())
+}
+
+/// Refuses a local server socket whose process runs as another user.
+pub fn validate_server(stream: &UnixStream) -> Result<(), ControlError> {
+    validate_peer(stream)
 }
 
 #[cfg(target_os = "linux")]
