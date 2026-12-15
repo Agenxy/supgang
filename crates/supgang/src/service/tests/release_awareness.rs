@@ -227,10 +227,12 @@ fn malformed_and_oversized_release_reports_are_ignored_without_dropping_session(
 
         let peer = NodeId::from_bytes([7; 32]);
         let (event_sender, mut event_receiver) = tokio::sync::mpsc::channel(8);
+        let (announcements, _announced) = tokio::sync::mpsc::channel(1);
         let listener = tokio::spawn(service_rendezvous::listener(
             server_connection.clone(),
             peer,
             event_sender,
+            announcements,
         ));
 
         // 1. Oversized datagram above MAX_RENDEZVOUS_FRAME_BYTES.

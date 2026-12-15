@@ -289,6 +289,9 @@ where
                 }
             }
         }
+        Some(Command::Relay { command }) => {
+            crate::cli_relay::relay(&state_directory, &command, cli.json, output, error)
+        }
         Some(Command::Update { command }) => cli_update::update(&state_directory, &command, cli.json, output, error),
         Some(Command::Service { command }) => {
             cli_background::service(&state_directory, &command, cli.json, output, error)

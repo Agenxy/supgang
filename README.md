@@ -68,6 +68,13 @@ gossips this declaration. `supgang doctor --peer solis` reports signed public en
 expiry without claiming WAN reachability. See the [service tunnel design](docs/architecture/0003-opt-in-service-tunnels.md)
 for limits, router prerequisites and acceptance still required.
 
+`supgang relay grant pro` lets one named member relay traffic for other members, for `--days`
+(default 30) with `--max-flows` and `--max-mbit` caps; `supgang relay revoke pro` removes it and
+`supgang relay status` shows every grant and whether it is current. Only the hive root holder can
+grant or revoke. No member relays without a grant. The root-signed grant list spreads to every
+member over authenticated sessions. This release carries the grant only: the relay data path is
+part 2 of the [member relay design](docs/architecture/0016-member-relay.md).
+
 - One self-certifying hive root and stable Ed25519 identity per computer.
 - Recipient-generated, proof-of-possession join requests. A private device key never leaves the
   computer that created it.

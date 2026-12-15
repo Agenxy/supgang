@@ -44,6 +44,7 @@ pub(crate) mod liveness;
 mod local_control;
 mod path_quality;
 mod peer_actor;
+mod relay_grants;
 mod release_awareness;
 mod rendezvous;
 mod replacement_proof;
@@ -314,6 +315,9 @@ async fn service_loop(
     let mut update_context = PeerUpdateContext::new(state_directory, local_state.identity());
     let tunnels = tunnel::TunnelRuntime::new(state_directory).map_err(|_| ServiceError::InvalidConfiguration)?;
     update_context.tunnels = Some(tunnels.clone());
+    let relay_grants =
+        relay_grants::RelayGrantRuntime::load(state_directory, &local_state.identity().root_verifying_key);
+    update_context.relay_grants = Some(relay_grants.subscribe());
     let mut tunnel_tasks = tokio::task::JoinSet::new();
     let mut sign_tasks = tokio::task::JoinSet::new();
     let mut update_delivery = UpdateDeliveryQueue::open(state_directory, unix_time()?)?;
@@ -416,6 +420,7 @@ async fn service_loop(
                 sync_budget: &mut sync_mutation_budget,
                 local_release: &config.release_identity,
                 release_log: &mut release_log,
+                relay_grants: &relay_grants,
             },
         )?;
         reap_ready_tasks(&mut actor_tasks)?;
@@ -579,6 +584,7 @@ async fn service_loop(
                     .map_or(RouterMappingStatus::Disabled, RouterMapping::status),
                 anchor_mode,
                 tunnels: &tunnels,
+                relay_grants: &relay_grants,
                 tunnel_tasks: &mut tunnel_tasks,
                 sign_tasks: &mut sign_tasks,
                 recent_connections: history.events(),

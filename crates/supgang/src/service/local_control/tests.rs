@@ -14,6 +14,7 @@ struct LoopState {
     draining: super::super::draining::DrainingConnections,
     updates: UpdateDeliveryQueue,
     tunnels: super::super::tunnel::TunnelRuntime,
+    relay_grants: super::super::relay_grants::RelayGrantRuntime,
     config: super::super::ServiceConfig,
     transport_identity: crate::transport::TransportIdentity,
     tunnel_tasks: tokio::task::JoinSet<()>,
@@ -35,6 +36,8 @@ impl LoopState {
             local_state.revocations(),
         )?;
         directory.import(peer_contact, 50)?;
+        let relay_grants =
+            super::super::relay_grants::RelayGrantRuntime::load(path, &local_state.identity().root_verifying_key);
         Ok(Self {
             path: path.to_path_buf(),
             local_state,
@@ -44,6 +47,7 @@ impl LoopState {
             draining: super::super::draining::DrainingConnections::default(),
             updates: UpdateDeliveryQueue::open(path, 50)?,
             tunnels: super::super::tunnel::TunnelRuntime::new(path)?,
+            relay_grants,
             config: super::super::ServiceConfig::new(
                 PeerName::new("Test")?,
                 "127.0.0.1:44330".parse()?,
@@ -93,6 +97,7 @@ impl LoopState {
                 router_mapping: RouterMappingStatus::Disabled,
                 anchor_mode: false,
                 tunnels: &self.tunnels,
+                relay_grants: &self.relay_grants,
                 tunnel_tasks: &mut self.tunnel_tasks,
                 sign_tasks: &mut self.sign_tasks,
                 recent_connections: Vec::new(),

@@ -327,6 +327,11 @@ pub enum Command {
     /// MCP 2026-07-28 is stateless; 2025-11-25 uses initialize. These entry paths
     /// are not interchangeable.
     Mcp,
+    /// Grant, revoke, or show the owner-granted member-relay role.
+    Relay {
+        #[command(subcommand)]
+        command: RelayCommand,
+    },
     /// Verify, stage, activate, or deliver signed Supgang releases.
     Update {
         #[command(subcommand)]
@@ -380,6 +385,34 @@ pub enum Command {
         #[arg(long, conflicts_with = "endpoints")]
         router_mapping: bool,
     },
+}
+
+/// Owner control of which members may relay traffic for other members.
+#[derive(Debug, Subcommand)]
+pub enum RelayCommand {
+    /// Let one member relay for other members; needs the hive root.
+    Grant {
+        /// Computer name, local tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+        /// Days until the grant lapses, 1 through 366.
+        #[arg(long, default_value_t = crate::relay_grant::DEFAULT_GRANT_DAYS)]
+        days: u16,
+        /// Concurrent relayed flows the member may carry, 1 through 32.
+        #[arg(long, default_value_t = crate::relay_grant::DEFAULT_GRANT_FLOWS)]
+        max_flows: u16,
+        /// Relayed byte-rate cap in megabits per second, 1 through 1000.
+        #[arg(long, default_value_t = crate::relay_grant::DEFAULT_GRANT_MBIT)]
+        max_mbit: u16,
+    },
+    /// Remove one member's relay role; needs the hive root.
+    Revoke {
+        /// Computer name, local tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+    },
+    /// Show which members hold the relay role and whether each grant is current.
+    Status,
 }
 
 #[derive(Debug, Subcommand)]

@@ -4,6 +4,12 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Add the root-signed member-relay grant (ADR 0016, part 1): `supgang relay grant PEER`,
+  `supgang relay revoke PEER` and `supgang relay status`. A grant names one member, expires (30
+  days by default, at most 366) and carries its own flow and byte-rate caps; no member relays
+  without one. Members announce the grant serial in a datagram older runtimes ignore and pull a
+  newer list on a new stream kind opened only toward announcing peers. The relay data path is
+  specified in the ADR and not yet built.
 - Never report a peer disconnected while its connection is being replaced. A read-only `peers` or `status`
   reply from the control snapshot could fall between the service closing a superseded connection and
   publishing its successor, and so showed no connection; the superseded connection now closes only after

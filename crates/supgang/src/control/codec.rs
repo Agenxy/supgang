@@ -3,11 +3,12 @@
 use super::{
     ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_AGENT_KEYGEN, REQUEST_AGENT_SIGN,
     REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSE_TARGET, REQUEST_EXPOSURES, REQUEST_MAGIC, REQUEST_PEERS,
-    REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS, REQUEST_TUNNEL_LIMITS, REQUEST_UPDATE,
+    REQUEST_RELAY_GRANT, REQUEST_RELAY_REVOKE, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS,
+    REQUEST_TUNNEL_LIMITS, REQUEST_UPDATE,
 };
-
 use crate::{
     caller_preamble::PreambleVersion,
+    relay_grant::GrantRequest,
     tunnel_policy::{Exposure, ExposureTarget, UnixTarget},
 };
 
@@ -74,6 +75,22 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
         }
         ControlRequest::Revoke(node_id) => {
             bytes.push(REQUEST_REVOKE);
+            bytes.extend_from_slice(node_id.as_bytes());
+        }
+        ControlRequest::Relay(GrantRequest::Grant {
+            node_id,
+            days,
+            max_flows,
+            max_mbit,
+        }) => {
+            bytes.push(REQUEST_RELAY_GRANT);
+            bytes.extend_from_slice(node_id.as_bytes());
+            bytes.extend_from_slice(&days.to_be_bytes());
+            bytes.extend_from_slice(&max_flows.to_be_bytes());
+            bytes.extend_from_slice(&max_mbit.to_be_bytes());
+        }
+        ControlRequest::Relay(GrantRequest::Revoke(node_id)) => {
+            bytes.push(REQUEST_RELAY_REVOKE);
             bytes.extend_from_slice(node_id.as_bytes());
         }
         ControlRequest::Update { target, digest } => {
@@ -244,6 +261,31 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
                 .try_into()
                 .map_err(|_| ControlError::InvalidRequest)?;
             Ok(ControlRequest::Revoke(NodeId::from_bytes(raw)))
+        }
+        REQUEST_RELAY_GRANT if bytes.len() == REQUEST_MAGIC.len() + 1 + 38 => {
+            let field = |range: std::ops::Range<usize>| bytes.get(range).ok_or(ControlError::InvalidRequest);
+            let node = field(9..41)?.try_into().map_err(|_| ControlError::InvalidRequest)?;
+            let short = |range| -> Result<u16, ControlError> {
+                Ok(u16::from_be_bytes(
+                    field(range)?.try_into().map_err(|_| ControlError::InvalidRequest)?,
+                ))
+            };
+            let request = GrantRequest::Grant {
+                node_id: NodeId::from_bytes(node),
+                days: short(41..43)?,
+                max_flows: short(43..45)?,
+                max_mbit: short(45..47)?,
+            };
+            request.validate().map_err(|_| ControlError::InvalidRequest)?;
+            Ok(ControlRequest::Relay(request))
+        }
+        REQUEST_RELAY_REVOKE if bytes.len() == REQUEST_MAGIC.len() + 1 + 32 => {
+            let raw = bytes
+                .get(REQUEST_MAGIC.len() + 1..)
+                .ok_or(ControlError::InvalidRequest)?
+                .try_into()
+                .map_err(|_| ControlError::InvalidRequest)?;
+            Ok(ControlRequest::Relay(GrantRequest::Revoke(NodeId::from_bytes(raw))))
         }
         REQUEST_UPDATE if bytes.len() == REQUEST_MAGIC.len() + 1 + 64 => {
             let target = bytes

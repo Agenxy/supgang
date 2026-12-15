@@ -229,7 +229,7 @@ fn resolve_node(
     }
 }
 
-fn peers_snapshot(state_directory: &Path) -> Result<cli_peer::PeersOutput, String> {
+pub fn peers_snapshot(state_directory: &Path) -> Result<cli_peer::PeersOutput, String> {
     let mut result = match control::request(state_directory, ControlRequest::Peers) {
         Ok(Some(ControlReply::Peers { value })) => value,
         Ok(Some(ControlReply::Error { message, .. })) => return Err(message),

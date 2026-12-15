@@ -208,6 +208,7 @@ pub(super) struct ControlView<'a> {
     pub router_mapping: RouterMappingStatus,
     pub anchor_mode: bool,
     pub tunnels: &'a super::tunnel::TunnelRuntime,
+    pub relay_grants: &'a super::relay_grants::RelayGrantRuntime,
     pub tunnel_tasks: &'a mut tokio::task::JoinSet<()>,
     pub sign_tasks: &'a mut tokio::task::JoinSet<()>,
     pub recent_connections: Vec<crate::control::ConnectionEvent>,
@@ -386,6 +387,16 @@ async fn handle_control(
             let (reply, changed) = revoke_from_control(local_state, directory, active, view.draining, *node_id)?;
             (Some(reply), changed)
         }
+        // A grant change is an owner mutation of signed relay state, so it
+        // runs on the service loop like any other change.
+        ControlRequest::Relay(change) => Some(unix_time().map_or_else(
+            |error| ControlReply::error(error.to_string()),
+            |now| {
+                view.relay_grants
+                    .change_from_control(view.state_directory, local_state, change.into_change(now), now)
+            },
+        ))
+        .into_unchanged(),
         ControlRequest::Update { target, digest } => {
             let (reply, changed) = queue_update(
                 view.state_directory,
