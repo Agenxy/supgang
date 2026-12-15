@@ -221,13 +221,16 @@ pub(super) struct ControlView<'a> {
 }
 
 impl ControlView<'_> {
+    /// Publishes the current state, then closes the connections it no longer
+    /// lists. Until this publication, readers still see a superseded
+    /// connection open, so no read finds a peer between two connections.
     fn publish(
-        &self,
+        &mut self,
         local_state: &LocalState,
         directory: &PeerDirectory,
         active: &BTreeMap<NodeId, ActiveConnection>,
     ) -> std::sync::Arc<ControlSnapshot> {
-        self.publisher.publish(SnapshotSource {
+        let snapshot = self.publisher.publish(SnapshotSource {
             local_state,
             directory,
             active,
@@ -240,7 +243,9 @@ impl ControlView<'_> {
             exposures: self.tunnels.exposure_view(),
             recent_connections: self.recent_connections.clone(),
             relay_path: self.relay_path,
-        })
+        });
+        self.draining.close_superseded();
+        snapshot
     }
 }
 
@@ -258,7 +263,7 @@ pub(super) async fn poll_control_or_incoming<T>(
     local_state: &mut LocalState,
     directory: &mut PeerDirectory,
     active: &mut BTreeMap<NodeId, ActiveConnection>,
-    view: ControlView<'_>,
+    mut view: ControlView<'_>,
 ) -> Result<ControlActivity<T>, ServiceError> {
     let _published = view.publish(local_state, directory, active);
     // Only taking a forwarded request is cancellation-safe: a request left in
@@ -289,7 +294,7 @@ async fn handle_control(
     local_state: &mut LocalState,
     directory: &mut PeerDirectory,
     active: &mut BTreeMap<NodeId, ActiveConnection>,
-    view: ControlView<'_>,
+    mut view: ControlView<'_>,
 ) -> Result<bool, ServiceError> {
     match &request {
         ControlRequest::Connect { target, name } => {

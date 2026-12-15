@@ -571,6 +571,9 @@ async fn service_loop(
             next_refresh,
             config.automatic_interface_refresh.then_some(next_interface_refresh),
         ));
+        // Nothing above awaits after a session is admitted or replaced, so the
+        // snapshot published first thing in this call is the next state any
+        // reader sees; connections superseded this turn close only after it.
         let activity = poll_control_or_incoming(
             &mut forwarded_control,
             relay_path::accept_any(&endpoint, Some(&relay_path)),

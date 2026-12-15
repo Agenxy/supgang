@@ -140,7 +140,7 @@ fn both_ends_retain_a_live_reverse_direction_connection() -> Result<(), Box<dyn 
         let mut lower_tasks = tokio::task::JoinSet::new();
         let mut higher_tasks = tokio::task::JoinSet::new();
 
-        register_connection(
+        let _none = register_connection(
             server_connection.clone(),
             authorization()?,
             Capabilities::NONE,
@@ -161,7 +161,7 @@ fn both_ends_retain_a_live_reverse_direction_connection() -> Result<(), Box<dyn 
                 local_release: crate::release::ReleaseIdentity::local(),
             },
         );
-        register_connection(
+        let _none = register_connection(
             client_connection.clone(),
             authorization()?,
             Capabilities::NONE,

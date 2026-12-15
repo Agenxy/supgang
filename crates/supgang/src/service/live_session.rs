@@ -321,7 +321,7 @@ impl LiveSessionState<'_> {
                 .as_ref()
                 .and_then(|contact| contact.endpoint.record.display_name.clone()),
         );
-        register_connection(
+        let replaced_fallback = register_connection(
             connection,
             authorization,
             exchange.capabilities,
@@ -342,6 +342,10 @@ impl LiveSessionState<'_> {
                 local_release: self.config.release_identity.clone(),
             },
         );
+        if let Some(replaced) = replaced_fallback {
+            self.draining
+                .supersede(exchange.peer, replaced, b"preferred connection replaced fallback");
+        }
         let admitted = self
             .active
             .get(&exchange.peer)

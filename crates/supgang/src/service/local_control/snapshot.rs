@@ -2,7 +2,10 @@
 //!
 //! The service loop is the only writer. It publishes a snapshot before it
 //! waits for work and before it replies to a mutation, so a reply never shows
-//! state older than an acknowledged change. Every answer re-checks record
+//! state older than an acknowledged change. A connection the loop replaces
+//! closes only after the snapshot listing its successor is published: a
+//! snapshot reads connection liveness live, so closing it earlier would show
+//! the peer disconnected while it holds a working connection. Every answer re-checks record
 //! expiry against the clock at answer time, so a snapshot can never serve a
 //! signed record past its expiry.
 
