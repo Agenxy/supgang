@@ -10,6 +10,7 @@ use crate::{candidate::CandidateKind, ids::NodeId};
 
 mod agent_sign;
 mod forward;
+mod live_root;
 mod lossy_path;
 mod production;
 mod release_awareness;

@@ -4,6 +4,16 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Run `invite`, `publish`, `import`, `name set`, `advertise` and `unadvertise` through the running
+  service instead of failing with "exclusive local state ownership failed" (ADR 0017, P1). The CLI
+  validates and reads its owner-only files, the service re-validates and commits as state owner, and
+  a join bundle or contact comes back in the bounded reply for the CLI to write owner-only, never over
+  an existing path. One root operation runs at a time; a second is refused with the stable code
+  `root_operation_busy`. With no service running, the exclusive-lock path is unchanged; an older
+  service gets an "update the service" error. Fix #85: a peer that becomes known or authorized while
+  the service runs is dialled at the next shared retry boundary instead of waiting its turn behind
+  every switched-off member, and `connect` calls a peer never connected since start "not yet
+  connected" rather than "reconnecting".
 - Answer read-only local-control requests (`status`, `peers`, `resolve`, `exposures`) from a snapshot on a
   dedicated control thread, so they reply in milliseconds even while the service loop is busy with a
   network reset or a journal write. Remap's 5 s `resolve` intermittently failed with "Supgang did not

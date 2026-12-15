@@ -1,10 +1,131 @@
 //! Fixed-size owner-socket request codec.
 
 use super::{
-    ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_AGENT_KEYGEN, REQUEST_AGENT_SIGN,
-    REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSURES, REQUEST_MAGIC, REQUEST_PEERS, REQUEST_RESOLVE, REQUEST_RESTART,
-    REQUEST_REVOKE, REQUEST_STATUS, REQUEST_TUNNEL_LIMITS, REQUEST_UPDATE,
+    ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_ADVERTISE, REQUEST_AGENT_KEYGEN,
+    REQUEST_AGENT_SIGN, REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSURES, REQUEST_IMPORT, REQUEST_INVITE,
+    REQUEST_MAGIC, REQUEST_NAME_SET, REQUEST_PEERS, REQUEST_PUBLISH, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE,
+    REQUEST_STATUS, REQUEST_TUNNEL_LIMITS, REQUEST_UNADVERTISE, REQUEST_UPDATE,
 };
+use crate::{
+    contact::MAX_CONTACT_BYTES,
+    invitation::MAX_JOIN_REQUEST_BYTES,
+    profile::PeerName,
+    record::{ServiceAdvert, ServiceName},
+};
+
+const INVITE_INTRODUCER: u8 = 1;
+const HEADER: usize = REQUEST_MAGIC.len() + 1;
+
+/// Appends a length-prefixed field; callers bound `value` below `u16::MAX`.
+fn push_bytes(bytes: &mut Vec<u8>, value: &[u8]) {
+    let length = u16::try_from(value.len()).unwrap_or(u16::MAX);
+    bytes.extend_from_slice(&length.to_be_bytes());
+    bytes.extend_from_slice(value.get(..usize::from(length)).unwrap_or(&[]));
+}
+
+/// Reads fields front to back; every read is bounded by the frame.
+struct Fields<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Fields<'a> {
+    const fn take(&mut self, count: usize) -> Result<&'a [u8], ControlError> {
+        if self.rest.len() < count {
+            return Err(ControlError::InvalidRequest);
+        }
+        let (head, tail) = self.rest.split_at(count);
+        self.rest = tail;
+        Ok(head)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], ControlError> {
+        self.take(N)?.try_into().map_err(|_| ControlError::InvalidRequest)
+    }
+
+    fn u16(&mut self) -> Result<u16, ControlError> {
+        Ok(u16::from_be_bytes(self.array()?))
+    }
+
+    fn bytes(&mut self, maximum: usize) -> Result<&'a [u8], ControlError> {
+        let length = usize::from(self.u16()?);
+        if length == 0 || length > maximum {
+            return Err(ControlError::InvalidRequest);
+        }
+        self.take(length)
+    }
+
+    fn text(&mut self, maximum: usize) -> Result<&'a str, ControlError> {
+        std::str::from_utf8(self.bytes(maximum)?).map_err(|_| ControlError::InvalidRequest)
+    }
+
+    fn finish<T>(&self, value: T) -> Result<T, ControlError> {
+        if self.rest.is_empty() {
+            Ok(value)
+        } else {
+            Err(ControlError::InvalidRequest)
+        }
+    }
+}
+
+fn invalid<E>(_error: E) -> ControlError {
+    ControlError::InvalidRequest
+}
+
+/// Decodes the root operations, whose bodies are length-prefixed and
+/// re-validated here so the service never acts on a malformed field.
+fn decode_root(command: u8, body: &[u8]) -> Result<ControlRequest, ControlError> {
+    let mut fields = Fields { rest: body };
+    let request = match command {
+        REQUEST_INVITE => {
+            let expected_node = NodeId::from_bytes(fields.array()?);
+            let days = fields.u16()?;
+            let flags = fields.array::<1>()?[0];
+            if flags & !INVITE_INTRODUCER != 0 || !(1..=3_650).contains(&days) {
+                return Err(ControlError::InvalidRequest);
+            }
+            let request = fields.bytes(MAX_JOIN_REQUEST_BYTES)?;
+            crate::invitation::decode_join_request(request).map_err(invalid)?;
+            ControlRequest::Invite {
+                expected_node,
+                days,
+                introducer: flags & INVITE_INTRODUCER != 0,
+                request: request.to_vec(),
+            }
+        }
+        REQUEST_PUBLISH => {
+            let hours = fields.u16()?;
+            let port = fields.u16()?;
+            if !(1..=168).contains(&hours) {
+                return Err(ControlError::InvalidRequest);
+            }
+            ControlRequest::Publish { hours, port }
+        }
+        REQUEST_IMPORT => {
+            let contact = fields.bytes(MAX_CONTACT_BYTES)?;
+            crate::contact::decode_contact(contact).map_err(invalid)?;
+            ControlRequest::Import {
+                contact: contact.to_vec(),
+            }
+        }
+        REQUEST_NAME_SET => {
+            let name = PeerName::new(fields.text(crate::profile::MAX_PEER_NAME_BYTES)?).map_err(invalid)?;
+            ControlRequest::NameSet { name }
+        }
+        REQUEST_ADVERTISE => {
+            let port = fields.u16()?;
+            let key_pin = fields.array::<32>()?;
+            let name = ServiceName::new(fields.text(crate::record::MAX_SERVICE_NAME_BYTES)?).map_err(invalid)?;
+            let advert = ServiceAdvert { name, port, key_pin };
+            advert.validate().map_err(invalid)?;
+            ControlRequest::Advertise { advert }
+        }
+        REQUEST_UNADVERTISE => ControlRequest::Unadvertise {
+            name: ServiceName::new(fields.text(crate::record::MAX_SERVICE_NAME_BYTES)?).map_err(invalid)?,
+        },
+        _ => return Err(ControlError::InvalidRequest),
+    };
+    fields.finish(request)
+}
 
 pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(REQUEST_MAGIC.len() + 1 + 32);
@@ -71,6 +192,41 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
             bytes.push(REQUEST_UPDATE);
             bytes.extend_from_slice(target.as_bytes());
             bytes.extend_from_slice(&digest);
+        }
+        ControlRequest::Invite {
+            expected_node,
+            days,
+            introducer,
+            request,
+        } => {
+            bytes.push(REQUEST_INVITE);
+            bytes.extend_from_slice(expected_node.as_bytes());
+            bytes.extend_from_slice(&days.to_be_bytes());
+            bytes.push(if introducer { INVITE_INTRODUCER } else { 0 });
+            push_bytes(&mut bytes, &request);
+        }
+        ControlRequest::Publish { hours, port } => {
+            bytes.push(REQUEST_PUBLISH);
+            bytes.extend_from_slice(&hours.to_be_bytes());
+            bytes.extend_from_slice(&port.to_be_bytes());
+        }
+        ControlRequest::Import { contact } => {
+            bytes.push(REQUEST_IMPORT);
+            push_bytes(&mut bytes, &contact);
+        }
+        ControlRequest::NameSet { name } => {
+            bytes.push(REQUEST_NAME_SET);
+            push_bytes(&mut bytes, name.as_str().as_bytes());
+        }
+        ControlRequest::Advertise { advert } => {
+            bytes.push(REQUEST_ADVERTISE);
+            bytes.extend_from_slice(&advert.port.to_be_bytes());
+            bytes.extend_from_slice(&advert.key_pin);
+            push_bytes(&mut bytes, advert.name.as_str().as_bytes());
+        }
+        ControlRequest::Unadvertise { name } => {
+            bytes.push(REQUEST_UNADVERTISE);
+            push_bytes(&mut bytes, name.as_str().as_bytes());
         }
     }
     bytes
@@ -245,6 +401,7 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
                 digest,
             })
         }
+        REQUEST_INVITE..=REQUEST_UNADVERTISE => decode_root(command, bytes.get(HEADER..).unwrap_or(&[])),
         _ => Err(ControlError::InvalidRequest),
     }
 }

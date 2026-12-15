@@ -317,7 +317,8 @@ but ambiguous CLI selection fails closed and asks for the fingerprint.
 
 Other software on a member can be found through the same signed record: a short service name,
 the port it listens on at this computer's addresses, and the SHA-256 of the TLS key it presents.
-Like `name set`, this is changed while the service is stopped and signed on the next start:
+Like `name set`, a running service signs the change into its record at once; with the service
+stopped it is saved and signed on the next start:
 
 ```text
 supgang advertise dibs 4777 --key-pin <64 hex digits>

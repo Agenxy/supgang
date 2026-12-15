@@ -65,6 +65,16 @@ pub fn publish(
     if !(1..=168).contains(&lifetime_hours) {
         return Err("contact lifetime must be from 1 through 168 hours".to_owned());
     }
+    match crate::cli_root::publish(
+        state_directory,
+        output_path,
+        endpoint_path.is_some(),
+        port,
+        lifetime_hours,
+    ) {
+        crate::cli_root::Live::Done(result) => return result,
+        crate::cli_root::Live::Stopped => {}
+    }
     let endpoints = endpoint_path.map_or_else(|| EndpointConfig::automatic(port), EndpointConfig::read)?;
     let mut candidates = Vec::with_capacity(endpoints.local().len().saturating_add(endpoints.direct().len()));
     for address in endpoints.local() {
@@ -127,6 +137,10 @@ pub fn publish(
 pub fn import(state_directory: &Path, input_path: &Path) -> Result<ImportOutput, String> {
     let bytes = artifact::read(input_path, MAX_CONTACT_BYTES).map_err(|error| error.to_string())?;
     let contact = decode_contact(&bytes).map_err(|error| error.to_string())?;
+    match crate::cli_root::import(state_directory, bytes) {
+        crate::cli_root::Live::Done(result) => return result,
+        crate::cli_root::Live::Stopped => {}
+    }
     let local_state = state::open(state_directory).map_err(|error| error.to_string())?;
     let node_id = contact.endpoint.record.node_id;
     let mut directory = PeerDirectory::open(
@@ -624,7 +638,7 @@ fn short_fingerprint(node_id: NodeId) -> String {
     node_id.to_string().chars().take(8).collect()
 }
 
-const fn decision_name(decision: ImportDecision) -> &'static str {
+pub const fn decision_name(decision: ImportDecision) -> &'static str {
     match decision {
         ImportDecision::AcceptedFirst => "accepted-first",
         ImportDecision::AcceptedNewer => "accepted-newer",

@@ -10,15 +10,20 @@ use std::{collections::BTreeMap, net::SocketAddr};
 
 pub(super) async fn connect(
     mut stream: tokio::net::UnixStream,
-    target: NodeId,
-    name: [u8; 16],
+    (target, name, connected_before): (NodeId, [u8; 16], bool),
     local_state: &LocalState,
     active: &BTreeMap<NodeId, ActiveConnection>,
     tunnels: &TunnelRuntime,
     tunnel_tasks: &mut tokio::task::JoinSet<()>,
 ) {
     while tunnel_tasks.try_join_next().is_some() {}
-    let admitted = admit(target, local_state, active, tunnels, tunnel_tasks);
+    let admitted = admit(target, local_state, active, tunnels, tunnel_tasks).map_err(|refusal| {
+        if refusal == Refusal::NotConnected && !connected_before {
+            Refusal::NotYetConnected
+        } else {
+            refusal
+        }
+    });
     let refusal = match (admitted, crate::tunnel_policy::decoded_name(name)) {
         (Ok((connection, global, peer)), Ok(name)) => {
             tunnel_tasks.spawn(super::super::tunnel::outgoing(
@@ -42,6 +47,8 @@ pub(super) async fn connect(
 pub(super) enum Refusal {
     Revoked,
     NotConnected,
+    /// Not connected, and never connected since this service started.
+    NotYetConnected,
     Unauthorized,
     RuntimeFull,
     PeerFull,
@@ -52,7 +59,7 @@ impl Refusal {
     pub(super) const fn code(self) -> control::ErrorCode {
         match self {
             Self::Revoked => control::ErrorCode::Revoked,
-            Self::NotConnected => control::ErrorCode::NotConnected,
+            Self::NotConnected | Self::NotYetConnected => control::ErrorCode::NotConnected,
             Self::Unauthorized => control::ErrorCode::AuthorizationLapsed,
             Self::RuntimeFull => control::ErrorCode::RuntimeFull,
             Self::PeerFull => control::ErrorCode::PeerFull,
@@ -64,6 +71,7 @@ impl Refusal {
         match self {
             Self::Revoked => "the peer is revoked; tunnels to it are refused",
             Self::NotConnected => control::PEER_NOT_CONNECTED,
+            Self::NotYetConnected => control::PEER_NOT_YET_CONNECTED,
             Self::Unauthorized => control::PEER_AUTHORIZATION_LAPSED,
             Self::RuntimeFull => {
                 "every tunnel this computer allows is in use; close idle sessions or raise the total with `supgang tunnel-limits`"

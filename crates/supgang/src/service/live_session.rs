@@ -441,6 +441,7 @@ pub(super) async fn cancel_pending_replacements(
 pub(super) fn schedule_remembered_peer(
     endpoint: &Endpoint,
     dial_cursor: &mut usize,
+    fresh: &mut super::fresh_peers::FreshPeers,
     device: &Arc<DeviceIdentity>,
     tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
     live: &mut LiveSessionState<'_>,
@@ -476,8 +477,14 @@ pub(super) fn schedule_remembered_peer(
     }
     let round = *dial_cursor;
     let peer_count = peers.len();
-    let (target, hints) = peers.iter().nth(round % peer_count.max(1))?;
-    let peer_cycle = round / peer_count.max(1);
+    // A peer that became known or authorized while running is dialled at
+    // this boundary, ahead of the round robin, and does not advance it.
+    let owed = fresh.take(&peers);
+    let (target, hints) = match owed {
+        Some(peer) => peers.get_key_value(&peer)?,
+        None => peers.iter().nth(round % peer_count.max(1))?,
+    };
+    let peer_cycle = if owed.is_some() { 0 } else { round / peer_count.max(1) };
     let bypass_record = live.directory.usable(target, unix_now).and_then(|contact| {
         let record = &contact.endpoint.record;
         let version = (record.generation, record.sequence);
@@ -503,7 +510,9 @@ pub(super) fn schedule_remembered_peer(
                 && (quality_replacement || networks.iter().any(|network| network.contains(ip)))
         });
     }
-    *dial_cursor = dial_cursor.wrapping_add(1);
+    if owed.is_none() {
+        *dial_cursor = dial_cursor.wrapping_add(1);
+    }
     if quality_replacement {
         live.quality.mark_attempt(*target, now);
     }

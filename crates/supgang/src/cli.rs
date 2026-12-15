@@ -459,6 +459,32 @@ fn invite(
         Ok(request) => request,
         Err(invitation_error) => return render_error(json, &invitation_error.to_string(), output, error),
     };
+    match crate::cli_root::invite(
+        state_directory,
+        request_bytes,
+        options.expected_node,
+        options.days,
+        options.introducer,
+        options.bundle_file,
+    ) {
+        crate::cli_root::Live::Stopped => {}
+        crate::cli_root::Live::Done(Err(message)) => return render_error(json, &message, output, error),
+        crate::cli_root::Live::Done(Ok(invited)) => {
+            let result = JoinOutput {
+                schema: "supgang.invite/v1",
+                status: "ok",
+                hive_id: Some(invited.hive_id),
+                node_id: invited.node_id,
+            };
+            return render_join_output(
+                &result,
+                "Join bundle created by the running service. Carry it back to the computer that made the request.",
+                json,
+                output,
+                error,
+            );
+        }
+    }
     let now = match unix_time() {
         Ok(now) => now,
         Err(message) => return render_error(json, message, output, error),

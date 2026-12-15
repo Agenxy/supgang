@@ -23,6 +23,10 @@ pub const CONTROL_SOCKET_FILE_NAME: &str = "control.sock";
 pub const STARTUP_ID_ENV: &str = "SUPGANG_STARTUP_ID";
 /// Tunnel refusals that end on their own once the service reconnects the peer.
 pub const PEER_NOT_CONNECTED: &str = "the peer is not connected right now; Supgang keeps reconnecting on its own. Retry shortly, or check `supgang peers`";
+/// A peer this service has not connected since it started: Supgang dials it
+/// at the next shared retry boundary.
+pub const PEER_NOT_YET_CONNECTED: &str =
+    "the peer is not yet connected; Supgang dials it at its next retry round. Retry shortly, or check `supgang peers`";
 pub const PEER_AUTHORIZATION_LAPSED: &str = "the peer's session authorization has lapsed; Supgang renews it on its next contact. Retry shortly, or check `supgang peers`";
 pub const PEER_SESSION_FAILED: &str = "the session to the peer failed during tunnel setup; Supgang reconnects on its own. Retry shortly, or check `supgang peers`";
 /// Immediate refusal when the remote peer has no free per-peer or total tunnel slot.
@@ -56,8 +60,26 @@ const REQUEST_TUNNEL_LIMITS: u8 = 10;
 const REQUEST_EXPOSURES: u8 = 11;
 const REQUEST_AGENT_SIGN: u8 = 12;
 const REQUEST_AGENT_KEYGEN: u8 = 13;
-const MAX_REQUEST_BYTES: usize = 4700;
+const REQUEST_INVITE: u8 = 14;
+const REQUEST_PUBLISH: u8 = 15;
+const REQUEST_IMPORT: u8 = 16;
+const REQUEST_NAME_SET: u8 = 17;
+const REQUEST_ADVERTISE: u8 = 18;
+const REQUEST_UNADVERTISE: u8 = 19;
+/// Largest request frame: a root operation carries at most a signed contact.
+pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// Largest join bundle or contact file a root-operation reply carries, before
+/// hex encoding; the encoded reply stays inside the response ceiling.
+pub const MAX_ROOT_REPLY_FILE_BYTES: usize = 16 * 1024;
+const _: () = assert!(crate::invitation::MAX_JOIN_BUNDLE_BYTES <= MAX_ROOT_REPLY_FILE_BYTES);
+const _: () = assert!(crate::contact::MAX_CONTACT_BYTES <= MAX_ROOT_REPLY_FILE_BYTES);
+const _: () = assert!(crate::contact::MAX_CONTACT_BYTES + 64 <= MAX_REQUEST_BYTES);
+const _: () = assert!(2 * MAX_ROOT_REPLY_FILE_BYTES + 1024 <= MAX_RESPONSE_BYTES);
+/// What an older service answers to a request it cannot decode.
+pub const INVALID_REQUEST_MESSAGE: &str = "local control request is invalid";
+/// What a newer client tells the owner when the running service is older.
+pub const SERVICE_TOO_OLD: &str = "the running Supgang service is older than this command and cannot do it while running; update the service with `supgang service refresh`, or stop it and retry";
 
 /// One bounded local request.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -102,6 +124,35 @@ pub enum ControlRequest {
     Resolve(NodeId),
     /// Root-revoke exactly one stable peer identity.
     Revoke(NodeId),
+    /// Root-authorize one verified join request; the reply carries the bundle.
+    Invite {
+        /// Exact joining-computer identity confirmed out of band.
+        expected_node: NodeId,
+        /// Membership lifetime, 1 through 3650 days.
+        days: u16,
+        /// Whether the member may introduce two authenticated peers.
+        introducer: bool,
+        /// Canonical join-request bytes, at most `MAX_JOIN_REQUEST_BYTES`.
+        request: Vec<u8>,
+    },
+    /// Sign this computer's contact from the running service's endpoints.
+    Publish {
+        /// Contact lifetime, 1 through 168 hours.
+        hours: u16,
+        /// The UDP port the owner expects the contact to name.
+        port: u16,
+    },
+    /// Verify and remember one signed peer contact.
+    Import {
+        /// Canonical contact bytes, at most `MAX_CONTACT_BYTES`.
+        contact: Vec<u8>,
+    },
+    /// Change this computer's signed display name.
+    NameSet { name: crate::profile::PeerName },
+    /// Add or replace one advertised service.
+    Advertise { advert: crate::record::ServiceAdvert },
+    /// Remove one advertised service by name.
+    Unadvertise { name: crate::record::ServiceName },
     /// Root-authorize delivery of one exact prepared update bundle to one peer.
     Update {
         /// Exact authenticated receiver.
@@ -109,6 +160,23 @@ pub enum ControlRequest {
         /// SHA-256 identity of the protected local bundle.
         digest: [u8; 32],
     },
+}
+
+impl ControlRequest {
+    /// Whether this request changes root-authorized or signed local state and
+    /// is therefore one of the root operations a service runs one at a time.
+    #[must_use]
+    pub const fn is_root_operation(&self) -> bool {
+        matches!(
+            self,
+            Self::Invite { .. }
+                | Self::Publish { .. }
+                | Self::Import { .. }
+                | Self::NameSet { .. }
+                | Self::Advertise { .. }
+                | Self::Unadvertise { .. }
+        )
+    }
 }
 
 /// Non-secret status returned by a running service.
@@ -245,6 +313,34 @@ pub enum ControlReply {
         /// Whether this request advanced the root snapshot.
         changed: bool,
     },
+    /// A join request was root-authorized; the bundle is for the CLI to write.
+    Invited {
+        /// Hive the bundle joins.
+        hive_id: String,
+        /// Authorized member identity.
+        node_id: String,
+        /// Canonical join-bundle bytes, lowercase hex.
+        bundle: String,
+    },
+    /// This computer's contact was signed; the contact is for the CLI to write.
+    Published {
+        node_id: String,
+        sequence: u64,
+        expires_at: u64,
+        candidate_count: usize,
+        /// Canonical contact bytes, lowercase hex.
+        contact: String,
+    },
+    /// A signed peer contact was verified against the running directory.
+    Imported {
+        node_id: String,
+        /// `inserted`, `updated`, `unchanged` or the directory's own word.
+        decision: String,
+    },
+    /// The running service signed its new display name.
+    NameChanged { name: String },
+    /// The running service signed its new set of advertised services.
+    ServicesChanged { services: Vec<cli_peer::ServiceRow> },
     /// A root-authorized update delivery was durably queued for its peer.
     UpdateQueued {
         /// Exact receiver node identity.
@@ -307,6 +403,8 @@ pub enum ErrorCode {
     UpstreamUnavailable,
     /// The service name is invalid; final.
     InvalidName,
+    /// Another root or state-changing operation is in flight; retry once it ends.
+    RootOperationBusy,
     /// A class this client does not know, sent by a newer service.
     #[serde(other)]
     Unknown,
@@ -571,7 +669,11 @@ mod client;
 
 #[cfg(test)]
 use client::request_within;
-pub use client::{connect_service, connect_service_by, probe, request, request_keygen, request_observed, request_sign};
+pub use client::{
+    connect_service, connect_service_by, probe, request, request_keygen, request_observed, request_root, request_sign,
+};
 
+#[cfg(test)]
+mod root_tests;
 #[cfg(test)]
 mod tests;

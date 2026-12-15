@@ -58,13 +58,20 @@ pub(super) struct Computer {
 /// with each computer's signed contact carried to the others.
 pub(super) struct Fleet {
     pub network: Arc<Network>,
+    /// Delay between shared retry rounds; one second unless a test needs the
+    /// installed service's own interval.
+    pub retry_interval: Duration,
     pub computers: Vec<Computer>,
-    _temporary: tempfile::TempDir,
+    temporary: tempfile::TempDir,
 }
 
 /// Builds the configuration the installed service builds in automatic mode,
 /// from the interfaces the current thread's view reports.
 fn automatic_config() -> Result<ServiceConfig, Error> {
+    automatic_config_with_retry(Duration::from_secs(1))
+}
+
+fn automatic_config_with_retry(retry_interval: Duration) -> Result<ServiceConfig, Error> {
     let endpoints = EndpointConfig::automatic(PORT)?;
     Ok(ServiceConfig::new(
         PeerName::new("Simulated")?,
@@ -72,7 +79,7 @@ fn automatic_config() -> Result<ServiceConfig, Error> {
         endpoints.local(),
         endpoints.direct(),
     )?
-    .with_intervals(Duration::from_secs(1), Duration::from_hours(1))?
+    .with_intervals(retry_interval, Duration::from_hours(1))?
     .with_automatic_interface_refresh(true))
 }
 
@@ -141,9 +148,85 @@ impl Fleet {
         }
         Ok(Self {
             network,
+            retry_interval: Duration::from_secs(1),
             computers,
-            _temporary: temporary,
+            temporary,
         })
+    }
+
+    /// Creates a new computer on `host` with a join request, not yet a member.
+    pub(super) fn add_candidate(&mut self, host: HostId) -> Result<(usize, crate::invitation::JoinRequest), Error> {
+        let index = self.computers.len();
+        let path = self.temporary.path().join(format!("c{index}"));
+        let request = state::create_join_request(&path)?;
+        let node = NodeId::from_verifying_key(&request.device_verifying_key);
+        self.computers.push(Computer {
+            path,
+            host,
+            controls: Arc::new(super::super::test_controls::SimControls::default()),
+            release_identity: crate::release::ReleaseIdentity::local(),
+            node,
+            running: None,
+        });
+        Ok((index, request))
+    }
+
+    /// Invites a candidate through the running founder's control socket, as
+    /// `supgang invite` does while the root holder's service runs.
+    pub(super) fn live_invite(&self, request: &crate::invitation::JoinRequest) -> Result<JoinBundle, Error> {
+        let node = NodeId::from_verifying_key(&request.device_verifying_key);
+        let request = ControlRequest::Invite {
+            expected_node: node,
+            days: 30,
+            introducer: false,
+            request: crate::invitation::encode_join_request(request)?,
+        };
+        match control::request_root(&self.computer(0)?.path, request)? {
+            Some(ControlReply::Invited { bundle, .. }) => {
+                Ok(crate::invitation::decode_join_bundle(&hex::decode(bundle)?)?)
+            }
+            other => Err(format!("live invite refused: {other:?}").into()),
+        }
+    }
+
+    /// Signs a running computer's contact through its control socket, as
+    /// `supgang publish` does while its service runs.
+    pub(super) fn live_publish(&self, index: usize) -> Result<Vec<u8>, Error> {
+        match control::request_root(
+            &self.computer(index)?.path,
+            ControlRequest::Publish { hours: 24, port: PORT },
+        )? {
+            Some(ControlReply::Published { contact, .. }) => Ok(hex::decode(contact)?),
+            other => Err(format!("live publish refused: {other:?}").into()),
+        }
+    }
+
+    /// Imports a contact through a running computer's control socket, as
+    /// `supgang import` does while its service runs.
+    pub(super) fn live_import(&self, index: usize, contact: Vec<u8>) -> Result<String, Error> {
+        match control::request_root(&self.computer(index)?.path, ControlRequest::Import { contact })? {
+            Some(ControlReply::Imported { decision, .. }) => Ok(decision),
+            other => Err(format!("live import refused: {other:?}").into()),
+        }
+    }
+
+    /// Blocks one running computer's service loop for `stall` and returns
+    /// once the loop is inside the stall.
+    pub(super) fn stall(&self, index: usize, stall: Duration) -> Result<(), Error> {
+        let controls = &self.computer(index)?.controls;
+        controls
+            .stall_loop_millis
+            .store(u64::try_from(stall.as_millis())?, Ordering::Release);
+        eventually(Duration::from_secs(10), || {
+            Ok(controls.loop_stalled.load(Ordering::Acquire).then_some(()))
+        })?
+        .ok_or_else(|| "the service loop never reached the stall".into())
+    }
+
+    /// Installs a join bundle on a candidate.
+    pub(super) fn install(&self, index: usize, bundle: &JoinBundle, hive: crate::ids::HiveId) -> Result<(), Error> {
+        drop(state::install_join_bundle(&self.computer(index)?.path, bundle, hive)?);
+        Ok(())
     }
 
     pub(super) fn computer(&self, index: usize) -> Result<&Computer, Error> {
@@ -246,11 +329,19 @@ impl Fleet {
         let host = computer.host;
         let controls = Arc::clone(&computer.controls);
         let release_identity = computer.release_identity.clone();
+        let retry_interval = self.retry_interval;
         let thread = thread::Builder::new()
             .name(format!("simulated-{index}"))
             .spawn(move || {
-                run_computer(&network, host, &path, controls, release_identity, stopped, &ready)
-                    .map_err(|error| error.to_string())
+                run_computer(
+                    &network,
+                    host,
+                    &path,
+                    (controls, release_identity, retry_interval),
+                    stopped,
+                    &ready,
+                )
+                .map_err(|error| error.to_string())
             })?;
         if readiness.recv_timeout(START_TIMEOUT).is_ok() {
             computer.running = Some(Running { stop, thread });
@@ -301,14 +392,17 @@ fn run_computer(
     network: &Arc<Network>,
     host: HostId,
     path: &Path,
-    controls: Arc<super::super::test_controls::SimControls>,
-    release_identity: crate::release::ReleaseIdentity,
+    (controls, release_identity, retry_interval): (
+        Arc<super::super::test_controls::SimControls>,
+        crate::release::ReleaseIdentity,
+        Duration,
+    ),
     stopped: tokio::sync::oneshot::Receiver<()>,
     ready: &mpsc::Sender<()>,
 ) -> Result<(), Error> {
     let _view = simulated::install(Arc::new(HostView::new(Arc::clone(network), host)));
     let _controls = super::super::test_controls::install(controls);
-    let config = automatic_config()?.with_release_identity(release_identity);
+    let config = automatic_config_with_retry(retry_interval)?.with_release_identity(release_identity);
     let mut local = state::open(path)?;
     let identity = transport_storage::load_or_create(path)?;
     let mut directory = PeerDirectory::open_with_history_limit(
