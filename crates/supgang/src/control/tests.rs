@@ -47,6 +47,52 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
 }
 
 #[test]
+fn relay_grant_requests_round_trip_and_refuse_out_of_range_limits() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::relay_grant::GrantRequest;
+    let grant = GrantRequest::Grant {
+        node_id: NodeId::from_bytes([3_u8; 32]),
+        days: 30,
+        max_flows: 8,
+        max_mbit: 20,
+    };
+    for request in [
+        ControlRequest::Relay(grant),
+        ControlRequest::Relay(GrantRequest::Revoke(NodeId::from_bytes([4_u8; 32]))),
+    ] {
+        assert_eq!(decode_request(&encode_request(request.clone()))?, request);
+    }
+    for out_of_range in [
+        GrantRequest::Grant {
+            node_id: NodeId::from_bytes([3_u8; 32]),
+            days: 0,
+            max_flows: 8,
+            max_mbit: 20,
+        },
+        GrantRequest::Grant {
+            node_id: NodeId::from_bytes([3_u8; 32]),
+            days: 30,
+            max_flows: 33,
+            max_mbit: 20,
+        },
+        GrantRequest::Grant {
+            node_id: NodeId::from_bytes([3_u8; 32]),
+            days: 30,
+            max_flows: 8,
+            max_mbit: 1001,
+        },
+    ] {
+        assert!(matches!(
+            decode_request(&encode_request(ControlRequest::Relay(out_of_range))),
+            Err(ControlError::InvalidRequest)
+        ));
+    }
+    let mut trailing = encode_request(ControlRequest::Relay(grant));
+    trailing.push(0);
+    assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
+    Ok(())
+}
+
+#[test]
 fn member_sign_control_request_rejects_trailing_or_changed_length() -> Result<(), Box<dyn std::error::Error>> {
     let request = crate::agent_sign_protocol::SignRequest {
         nonce: [1; 32],

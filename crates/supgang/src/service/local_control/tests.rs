@@ -47,6 +47,8 @@ async fn exercise_control_dispatch(body: Option<&[u8]>, expect_status: bool) -> 
     let mut restart = false;
     let mut updates = UpdateDeliveryQueue::open(&path, 50)?;
     let tunnels = super::super::tunnel::TunnelRuntime::new(&path)?;
+    let relay_grants =
+        super::super::relay_grants::RelayGrantRuntime::load(&path, &local_state.identity().root_verifying_key);
     let mut tunnel_tasks = tokio::task::JoinSet::new();
     let mut sign_tasks = tokio::task::JoinSet::new();
     let transport_identity = crate::transport::TransportIdentity::generate()?;
@@ -75,6 +77,7 @@ async fn exercise_control_dispatch(body: Option<&[u8]>, expect_status: bool) -> 
                 router_mapping: RouterMappingStatus::Disabled,
                 anchor_mode: false,
                 tunnels: &tunnels,
+                relay_grants: &relay_grants,
                 tunnel_tasks: &mut tunnel_tasks,
                 sign_tasks: &mut sign_tasks,
                 recent_connections: Vec::new(),

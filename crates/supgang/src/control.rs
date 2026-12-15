@@ -56,6 +56,8 @@ const REQUEST_TUNNEL_LIMITS: u8 = 10;
 const REQUEST_EXPOSURES: u8 = 11;
 const REQUEST_AGENT_SIGN: u8 = 12;
 const REQUEST_AGENT_KEYGEN: u8 = 13;
+const REQUEST_RELAY_GRANT: u8 = 14;
+const REQUEST_RELAY_REVOKE: u8 = 15;
 const MAX_REQUEST_BYTES: usize = 4700;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -102,6 +104,8 @@ pub enum ControlRequest {
     Resolve(NodeId),
     /// Root-revoke exactly one stable peer identity.
     Revoke(NodeId),
+    /// Root-grant or remove one member's relay role (ADR 0016).
+    Relay(crate::relay_grant::GrantRequest),
     /// Root-authorize delivery of one exact prepared update bundle to one peer.
     Update {
         /// Exact authenticated receiver.
@@ -243,6 +247,13 @@ pub enum ControlReply {
         /// Current root revocation serial.
         serial: u64,
         /// Whether this request advanced the root snapshot.
+        changed: bool,
+    },
+    /// The relay-grant list after an owner change.
+    RelayGrants {
+        /// Serial of the held list; zero when none was ever issued.
+        serial: u64,
+        /// Whether this request issued a new serial.
         changed: bool,
     },
     /// A root-authorized update delivery was durably queued for its peer.

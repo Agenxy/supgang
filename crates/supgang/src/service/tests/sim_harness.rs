@@ -341,7 +341,7 @@ fn run_computer(
     })
 }
 
-fn request(path: &Path, request: ControlRequest) -> Result<Option<ControlReply>, Error> {
+pub(super) fn request(path: &Path, request: ControlRequest) -> Result<Option<ControlReply>, Error> {
     Ok(control::request(path, request)?)
 }
 

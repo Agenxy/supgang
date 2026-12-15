@@ -4,6 +4,12 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Add the root-signed member-relay grant (ADR 0016, part 1): `supgang relay grant PEER`,
+  `supgang relay revoke PEER` and `supgang relay status`. A grant names one member, expires (30
+  days by default, at most 366) and carries its own flow and byte-rate caps; no member relays
+  without one. Members announce the grant serial in a datagram older runtimes ignore and pull a
+  newer list on a new stream kind opened only toward announcing peers. The relay data path is
+  specified in the ADR and not yet built.
 - Declare `active_tunnels` and `tunnel_limit` in the MCP `fleet` output schema. Since they were added to
   peer connections, MCP clients rejected every `fleet` reply from a computer with live peers; a test now
   fails when a connection field is missing from the schema.

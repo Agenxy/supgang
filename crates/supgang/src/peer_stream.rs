@@ -13,6 +13,9 @@ pub enum StreamKind {
     Service = 3,
     AgentSign = 4,
     AgentKeygen = 5,
+    /// Pull of a newer root-signed relay-grant list (ADR 0016). Opened only
+    /// toward a peer that announced one, so older runtimes never receive it.
+    RelayGrants = 6,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -44,6 +47,7 @@ pub async fn accept(connection: &Connection) -> Result<(StreamKind, SendStream, 
         [0, 1, 3] => StreamKind::Service,
         [0, 1, 4] => StreamKind::AgentSign,
         [0, 1, 5] => StreamKind::AgentKeygen,
+        [0, 1, 6] => StreamKind::RelayGrants,
         _ => return Err(StreamError::Invalid),
     };
     Ok((kind, send, receive))
@@ -64,5 +68,6 @@ mod tests {
         assert_eq!(header(StreamKind::Update), [0, 1, 2]);
         assert_eq!(header(StreamKind::AgentSign), [0, 1, 4]);
         assert_eq!(header(StreamKind::AgentKeygen), [0, 1, 5]);
+        assert_eq!(header(StreamKind::RelayGrants), [0, 1, 6]);
     }
 }

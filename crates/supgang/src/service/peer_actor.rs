@@ -72,6 +72,7 @@ pub(super) struct PeerUpdateContext {
     pub(super) sign_admission: Arc<tokio::sync::Semaphore>,
     pub(super) authority_commit: Arc<std::sync::Mutex<()>>,
     pub(super) tunnels: Option<super::tunnel::TunnelRuntime>,
+    pub(super) relay_grants: Option<tokio::sync::watch::Receiver<super::relay_grants::HeldGrants>>,
 }
 
 impl PeerUpdateContext {
@@ -85,6 +86,7 @@ impl PeerUpdateContext {
             sign_admission: Arc::new(tokio::sync::Semaphore::new(4)),
             authority_commit: Arc::new(std::sync::Mutex::new(())),
             tunnels: None,
+            relay_grants: None,
         }
     }
 }
@@ -257,6 +259,14 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
                         super::agent_sign::spawn(&mut sign_tasks, update.as_ref(), &connection, send, receive, peer, &authorization);
                         continue;
                     }
+                    StreamKind::RelayGrants => {
+                        let held = update
+                            .as_ref()
+                            .and_then(|context| context.relay_grants.as_ref())
+                            .and_then(|held| held.borrow().clone());
+                        super::relay_grants::serve(send, receive, held).await;
+                        continue;
+                    }
                     StreamKind::AgentKeygen => {
                         super::agent_keygen::spawn(&mut sign_tasks, update.as_ref(), &connection, (send, receive), peer, &authorization, &events);
                         continue;
@@ -353,10 +363,13 @@ async fn supervise_connection(context: PeerActorContext) {
         .map_or(u64::MAX, |duration| duration.as_secs());
     let ended = Arc::clone(&context.ended);
     let local_release = context.local_release.clone();
+    let relay_held = context.update.as_ref().and_then(|update| update.relay_grants.clone());
+    let (announcements, announced) = tokio::sync::mpsc::channel(1);
     let reason: &'static [u8] = tokio::select! {
         reason = peer_actor(context) => reason,
         () = revocation_listener(connection.clone(), peer, events.clone()) => b"revocation stream ended",
-        () = rendezvous::listener(connection.clone(), peer, events.clone()) => b"rendezvous stream ended",
+        () = rendezvous::listener(connection.clone(), peer, events.clone(), announcements) => b"rendezvous stream ended",
+        () = super::relay_grants::sync_if_held(connection.clone(), peer, relay_held, announced, events.clone()) => b"relay grant sync ended",
         () = super::release_awareness::announce_loop(connection.clone(), local_release) => b"release gossip ended",
         () = authorization.wait_until_invalid(now) => b"session authorization lapsed",
     };
