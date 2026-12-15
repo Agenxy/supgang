@@ -2,8 +2,9 @@
 
 use super::{
     ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_AGENT_KEYGEN, REQUEST_AGENT_SIGN,
-    REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSURES, REQUEST_MAGIC, REQUEST_PEERS, REQUEST_RESOLVE, REQUEST_RESTART,
-    REQUEST_REVOKE, REQUEST_STATUS, REQUEST_TUNNEL_LIMITS, REQUEST_UPDATE,
+    REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSURES, REQUEST_GANG_NAME_REMOVE, REQUEST_GANG_NAME_SET, REQUEST_MAGIC,
+    REQUEST_PEERS, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS, REQUEST_TUNNEL_LIMITS,
+    REQUEST_UPDATE,
 };
 
 pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
@@ -66,6 +67,16 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
         ControlRequest::Revoke(node_id) => {
             bytes.push(REQUEST_REVOKE);
             bytes.extend_from_slice(node_id.as_bytes());
+        }
+        ControlRequest::GangNameSet { name, target, replace } => {
+            bytes.push(REQUEST_GANG_NAME_SET);
+            bytes.extend_from_slice(target.as_bytes());
+            bytes.push(u8::from(replace));
+            push_gang_name(&mut bytes, &name);
+        }
+        ControlRequest::GangNameRemove(name) => {
+            bytes.push(REQUEST_GANG_NAME_REMOVE);
+            push_gang_name(&mut bytes, &name);
         }
         ControlRequest::Update { target, digest } => {
             bytes.push(REQUEST_UPDATE);
@@ -245,6 +256,46 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
                 digest,
             })
         }
+        REQUEST_GANG_NAME_SET if bytes.len() > REQUEST_MAGIC.len() + 1 + 33 => {
+            let target = bytes
+                .get(9..41)
+                .ok_or(ControlError::InvalidRequest)?
+                .try_into()
+                .map_err(|_| ControlError::InvalidRequest)?;
+            let replace = match bytes.get(41) {
+                Some(0) => false,
+                Some(1) => true,
+                _ => return Err(ControlError::InvalidRequest),
+            };
+            Ok(ControlRequest::GangNameSet {
+                name: read_gang_name(bytes.get(42..).ok_or(ControlError::InvalidRequest)?)?,
+                target: NodeId::from_bytes(target),
+                replace,
+            })
+        }
+        REQUEST_GANG_NAME_REMOVE if bytes.len() > REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::GangNameRemove(
+            read_gang_name(bytes.get(9..).ok_or(ControlError::InvalidRequest)?)?,
+        )),
         _ => Err(ControlError::InvalidRequest),
     }
+}
+
+fn push_gang_name(bytes: &mut Vec<u8>, name: &crate::gang_name::GangName) {
+    let text = name.as_str().as_bytes();
+    bytes.push(u8::try_from(text.len()).unwrap_or(u8::MAX));
+    bytes.extend_from_slice(text);
+}
+
+/// Reads one length-prefixed canonical gang name that ends the request.
+fn read_gang_name(bytes: &[u8]) -> Result<crate::gang_name::GangName, ControlError> {
+    let (length, text) = bytes.split_first().ok_or(ControlError::InvalidRequest)?;
+    if usize::from(*length) != text.len() || text.len() > crate::gang_name::MAX_GANG_NAME_BYTES {
+        return Err(ControlError::InvalidRequest);
+    }
+    let text = core::str::from_utf8(text).map_err(|_| ControlError::InvalidRequest)?;
+    let name = crate::gang_name::GangName::parse(text).map_err(|_| ControlError::InvalidRequest)?;
+    if name.as_str() != text {
+        return Err(ControlError::InvalidRequest);
+    }
+    Ok(name)
 }

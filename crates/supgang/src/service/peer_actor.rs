@@ -72,6 +72,9 @@ pub(super) struct PeerUpdateContext {
     pub(super) sign_admission: Arc<tokio::sync::Semaphore>,
     pub(super) authority_commit: Arc<std::sync::Mutex<()>>,
     pub(super) tunnels: Option<super::tunnel::TunnelRuntime>,
+    /// This member's current root-signed gang-name map, announced and served
+    /// on every session.
+    pub(super) gang_names: Option<Arc<tokio::sync::watch::Sender<super::gang_names::GangNameShare>>>,
 }
 
 impl PeerUpdateContext {
@@ -85,6 +88,7 @@ impl PeerUpdateContext {
             sign_admission: Arc::new(tokio::sync::Semaphore::new(4)),
             authority_commit: Arc::new(std::sync::Mutex::new(())),
             tunnels: None,
+            gang_names: None,
         }
     }
 }
@@ -257,6 +261,10 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
                         super::agent_sign::spawn(&mut sign_tasks, update.as_ref(), &connection, send, receive, peer, &authorization);
                         continue;
                     }
+                    StreamKind::GangNames => {
+                        super::gang_names::spawn_serve(&mut sign_tasks, send, update.as_ref().and_then(|context| context.gang_names.as_deref()));
+                        continue;
+                    }
                     StreamKind::AgentKeygen => {
                         super::agent_keygen::spawn(&mut sign_tasks, update.as_ref(), &connection, (send, receive), peer, &authorization, &events);
                         continue;
@@ -353,11 +361,17 @@ async fn supervise_connection(context: PeerActorContext) {
         .map_or(u64::MAX, |duration| duration.as_secs());
     let ended = Arc::clone(&context.ended);
     let local_release = context.local_release.clone();
+    let gang_share = context
+        .update
+        .as_ref()
+        .and_then(|update| update.gang_names.as_ref())
+        .map(|share| share.subscribe());
     let reason: &'static [u8] = tokio::select! {
         reason = peer_actor(context) => reason,
         () = revocation_listener(connection.clone(), peer, events.clone()) => b"revocation stream ended",
         () = rendezvous::listener(connection.clone(), peer, events.clone()) => b"rendezvous stream ended",
         () = super::release_awareness::announce_loop(connection.clone(), local_release) => b"release gossip ended",
+        () = super::gang_names::announce_loop(connection.clone(), gang_share) => b"gang-name gossip ended",
         () = authorization.wait_until_invalid(now) => b"session authorization lapsed",
     };
     let _first = ended.set(reason);

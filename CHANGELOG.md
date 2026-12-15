@@ -4,6 +4,12 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Add owner-assigned gang names (ADR 0014): `supgang gang-name set|remove` root-signs a DNS-label name
+  for one member, `supgang gang-names` lists them, and the signed map reaches every running member over
+  authenticated sessions. An exact gang name wins in `resolve`, `connect`, `forward` and MCP `resolve`; a
+  removed name or one bound to a revoked computer is refused, never fuzzily matched elsewhere. Other
+  selectors resolve as before. `peers`, `resolve` and MCP gain `gang_name`; `peers` is
+  `supgang.peers/v7`. The MCP `resolve` peer may now be one character long.
 - Declare `active_tunnels` and `tunnel_limit` in the MCP `fleet` output schema. Since they were added to
   peer connections, MCP clients rejected every `fleet` reply from a computer with live peers; a test now
   fails when a connection field is missing from the schema.

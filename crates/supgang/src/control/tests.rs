@@ -28,6 +28,12 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
             total: 64,
             idle_seconds: 86_400,
         },
+        ControlRequest::GangNameSet {
+            name: crate::gang_name::GangName::parse("nas")?,
+            target: NodeId::from_bytes([11_u8; 32]),
+            replace: true,
+        },
+        ControlRequest::GangNameRemove(crate::gang_name::GangName::parse("office-mac")?),
     ] {
         let encoded = encode_request(request.clone());
         assert_eq!(decode_request(&encoded)?, request);
@@ -43,6 +49,13 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
     let mut trailing = encode_request(ControlRequest::Status);
     trailing.push(0);
     assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
+    // A gang name on the control socket must already be canonical.
+    let mut uppercase = encode_request(ControlRequest::GangNameRemove(crate::gang_name::GangName::parse(
+        "nas",
+    )?));
+    let last = uppercase.last_mut().ok_or("empty request")?;
+    *last = b'S';
+    assert!(matches!(decode_request(&uppercase), Err(ControlError::InvalidRequest)));
     Ok(())
 }
 

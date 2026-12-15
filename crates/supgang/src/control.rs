@@ -56,6 +56,8 @@ const REQUEST_TUNNEL_LIMITS: u8 = 10;
 const REQUEST_EXPOSURES: u8 = 11;
 const REQUEST_AGENT_SIGN: u8 = 12;
 const REQUEST_AGENT_KEYGEN: u8 = 13;
+const REQUEST_GANG_NAME_SET: u8 = 14;
+const REQUEST_GANG_NAME_REMOVE: u8 = 15;
 const MAX_REQUEST_BYTES: usize = 4700;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -102,6 +104,17 @@ pub enum ControlRequest {
     Resolve(NodeId),
     /// Root-revoke exactly one stable peer identity.
     Revoke(NodeId),
+    /// Root-sign a gang name for exactly one member.
+    GangNameSet {
+        /// Canonical gang name.
+        name: crate::gang_name::GangName,
+        /// Exact member to bind.
+        target: NodeId,
+        /// Allow moving the name or renaming the member.
+        replace: bool,
+    },
+    /// Root-sign the removal of one gang name.
+    GangNameRemove(crate::gang_name::GangName),
     /// Root-authorize delivery of one exact prepared update bundle to one peer.
     Update {
         /// Exact authenticated receiver.
@@ -243,6 +256,17 @@ pub enum ControlReply {
         /// Current root revocation serial.
         serial: u64,
         /// Whether this request advanced the root snapshot.
+        changed: bool,
+    },
+    /// Root gang-name change result.
+    GangNameChanged {
+        /// Canonical gang name.
+        name: String,
+        /// Bound member, or absent once removed.
+        node_id: Option<String>,
+        /// Current root gang-name map serial.
+        serial: u64,
+        /// Whether this request advanced the root map.
         changed: bool,
     },
     /// A root-authorized update delivery was durably queued for its peer.

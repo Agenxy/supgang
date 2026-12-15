@@ -41,6 +41,11 @@ pub(super) enum PeerEvent {
         connection_id: usize,
         identity: crate::release::ReleaseIdentity,
     },
+    GangNameAnnounce {
+        peer: NodeId,
+        connection_id: usize,
+        serial: u64,
+    },
     Closed {
         peer: NodeId,
         connection_id: usize,
@@ -66,6 +71,9 @@ impl PeerEvent {
                 peer, connection_id, ..
             }
             | Self::ReleaseIdentity {
+                peer, connection_id, ..
+            }
+            | Self::GangNameAnnounce {
                 peer, connection_id, ..
             } => Some((*peer, *connection_id)),
             Self::Closed { .. } => None,

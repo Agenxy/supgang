@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 pub struct PeerRow {
     pub name: String,
     pub name_source: String,
+    /// Owner-assigned, root-signed gang name; never a name the computer
+    /// claimed for itself. Absent when the owner assigned none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gang_name: Option<String>,
     /// Local nicknames, never signed by or synchronized with the peer.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -145,6 +149,10 @@ pub struct ResolveOutput {
     pub status: String,
     pub node_id: String,
     pub name: String,
+    /// Owner-assigned, root-signed gang name; never a name the computer
+    /// claimed for itself. Absent when the owner assigned none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gang_name: Option<String>,
     /// Local nicknames, never signed by or synchronized with the peer.
     #[serde(default)]
     pub tags: Vec<String>,

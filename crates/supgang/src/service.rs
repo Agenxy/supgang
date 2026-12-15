@@ -36,6 +36,7 @@ mod connection;
 mod contact_state;
 mod draining;
 mod events;
+mod gang_names;
 mod gateway_reachability;
 mod history;
 mod interface_refresh;
@@ -314,6 +315,9 @@ async fn service_loop(
     let mut update_context = PeerUpdateContext::new(state_directory, local_state.identity());
     let tunnels = tunnel::TunnelRuntime::new(state_directory).map_err(|_| ServiceError::InvalidConfiguration)?;
     update_context.tunnels = Some(tunnels.clone());
+    let gang_share = gang_names::channel(local_state);
+    update_context.gang_names = Some(Arc::clone(&gang_share));
+    let mut gang_fetches = gang_names::GangNameFetches::new();
     let mut tunnel_tasks = tokio::task::JoinSet::new();
     let mut sign_tasks = tokio::task::JoinSet::new();
     let mut update_delivery = UpdateDeliveryQueue::open(state_directory, unix_time()?)?;
@@ -411,6 +415,8 @@ async fn service_loop(
                 sync_budget: &mut sync_mutation_budget,
                 local_release: &config.release_identity,
                 release_log: &mut release_log,
+                gang_fetches: &mut gang_fetches,
+                gang_share: &gang_share,
             },
         )?;
         reap_ready_tasks(&mut actor_tasks)?;

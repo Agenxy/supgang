@@ -47,6 +47,9 @@ impl LocalState {
         if expected_serial != self.last_membership_serial {
             return Err(StateError::InvalidMembershipSerial);
         }
+        if let Some(gang_names) = &self.gang_names {
+            frames.push(encode_event(&StateEvent::GangNames(gang_names.clone()))?);
+        }
         let checkpoint = signed_checkpoint(&self.identity, self.generation, self.sequence, &frames)?;
         frames.push(encode_event(&checkpoint)?);
         Ok(frames)

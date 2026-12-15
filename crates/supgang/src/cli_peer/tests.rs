@@ -4,7 +4,8 @@ use std::{
 };
 
 use super::{
-    PeerRow, resolve_selector_from_rows, resolved_candidates, selector_matches_from_rows, self_preferred_index,
+    PeerRow, apply_gang_names_to_rows, resolve_peer_selector, resolve_selector_from_rows, resolved_candidates,
+    selector_matches_from_rows, self_preferred_index,
 };
 use crate::{
     candidate::{CandidateKind, CandidateTransport, EndpointCandidate},
@@ -17,6 +18,7 @@ fn row(name: &str, byte: u8) -> PeerRow {
     PeerRow {
         name: name.to_owned(),
         name_source: "device-signed".to_owned(),
+        gang_name: None,
         tags: Vec::new(),
         fingerprint: node_id.to_string().chars().take(8).collect(),
         node_id: node_id.to_string(),
@@ -271,5 +273,131 @@ fn this_computer_resolves_from_its_own_signed_record() -> Result<(), Box<dyn std
     // record does not.
     contact.verify(&root.verifying_key(), 50)?;
     assert!(contact.verify(&root.verifying_key(), 101).is_err());
+    Ok(())
+}
+
+fn gang_book(
+    root: &crate::identity::RootIdentity,
+    names: &[(&str, NodeId)],
+    removed: &[&str],
+    revoked: Vec<NodeId>,
+) -> Result<crate::gang_name::GangNameBook, Box<dyn std::error::Error>> {
+    use crate::gang_name::{GangName, GangNameMap, GangNameUpdate};
+    let mut map: Option<GangNameMap> = None;
+    for (name, node_id) in names {
+        let update = GangNameUpdate::Set {
+            name: GangName::parse(name)?,
+            node_id: *node_id,
+            replace: false,
+        };
+        map = GangNameMap::next(map.as_ref(), root.hive_id(), &update, 1)?.or(map);
+    }
+    for name in removed {
+        let update = GangNameUpdate::Remove {
+            name: GangName::parse(name)?,
+        };
+        map = GangNameMap::next(map.as_ref(), root.hive_id(), &update, 1)?.or(map);
+    }
+    let revocations = crate::revocation::RevocationList {
+        version: crate::revocation::REVOCATION_VERSION,
+        hive_id: root.hive_id(),
+        serial: u64::from(!revoked.is_empty()),
+        issued_at: 1,
+        revoked_nodes: revoked,
+    };
+    Ok(crate::gang_name::GangNameBook::new(map.as_ref(), &revocations))
+}
+
+#[test]
+fn a_gang_name_wins_over_another_computers_device_name_and_tag() -> Result<(), Box<dyn std::error::Error>> {
+    let root = crate::identity::RootIdentity::generate()?;
+    let owner_named = row("Basement", 1);
+    // Another computer claims the owner's gang name as its device name and tag.
+    let mut claimant = row("nas", 2);
+    claimant.tags.push("nas".to_owned());
+    let mut rows = [owner_named.clone(), claimant.clone()];
+    let book = gang_book(
+        &root,
+        &[("nas", NodeId::from_str(&owner_named.node_id)?)],
+        &[],
+        Vec::new(),
+    )?;
+    apply_gang_names_to_rows(&book, &mut rows);
+    assert_eq!(rows.first().and_then(|row| row.gang_name.as_deref()), Some("nas"));
+    assert!(rows.get(1).is_some_and(|row| row.gang_name.is_none()));
+    for selector in ["nas", "NAS"] {
+        assert_eq!(
+            resolve_peer_selector(&rows, &book, selector)?,
+            NodeId::from_str(&owner_named.node_id)?
+        );
+    }
+    let search = selector_matches_from_rows(&rows, "nas")?;
+    assert_eq!(search.len(), 1);
+    assert_eq!(search.first().map(|matched| matched.matched_by), Some("gang-name"));
+    // Without a gang name the device name and tag keep working.
+    assert_eq!(
+        resolve_peer_selector(
+            &[owner_named, claimant.clone()],
+            &crate::gang_name::GangNameBook::default(),
+            "nas"
+        )?,
+        NodeId::from_str(&claimant.node_id)?
+    );
+    Ok(())
+}
+
+#[test]
+fn removed_and_revoked_gang_names_are_refused_without_fallback() -> Result<(), Box<dyn std::error::Error>> {
+    let root = crate::identity::RootIdentity::generate()?;
+    let revoked = row("old-mac", 1);
+    let claimant = row("printer", 2);
+    let gone = row("Gone", 3);
+    let revoked_id = NodeId::from_str(&revoked.node_id)?;
+    let rows = [revoked, claimant, gone.clone()];
+    let book = gang_book(
+        &root,
+        &[("old-mac", revoked_id), ("printer", NodeId::from_str(&gone.node_id)?)],
+        &["printer"],
+        vec![revoked_id],
+    )?;
+    let refused = resolve_peer_selector(&rows, &book, "old-mac")
+        .err()
+        .ok_or("revoked gang name routed")?;
+    assert!(refused.contains("revoked"), "{refused}");
+    // "printer" is also another computer's device name; the removed gang name
+    // must not fall back to it.
+    let refused = resolve_peer_selector(&rows, &book, "printer")
+        .err()
+        .ok_or("removed gang name routed")?;
+    assert!(refused.contains("removed"), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn a_removed_gang_name_never_falls_back_to_a_unique_fuzzy_match() -> Result<(), Box<dyn std::error::Error>> {
+    let root = crate::identity::RootIdentity::generate()?;
+    let named = row("Basement", 1);
+    // "homeserver" is the only computer "home" fuzzily matches.
+    let fuzzy_target = row("HomeServer", 2);
+    let rows = [named.clone(), fuzzy_target.clone()];
+    assert_eq!(
+        resolve_peer_selector(&rows, &crate::gang_name::GangNameBook::default(), "home")?,
+        NodeId::from_str(&fuzzy_target.node_id)?
+    );
+    let book = gang_book(
+        &root,
+        &[("home", NodeId::from_str(&named.node_id)?)],
+        &["home"],
+        Vec::new(),
+    )?;
+    let refused = resolve_peer_selector(&rows, &book, "home")
+        .err()
+        .ok_or("a removed gang name fell back to a fuzzy match")?;
+    assert!(refused.contains("removed"), "{refused}");
+    // An unrelated selector still gets the ordinary fuzzy route.
+    assert_eq!(
+        resolve_peer_selector(&rows, &book, "homeserv")?,
+        NodeId::from_str(&fuzzy_target.node_id)?
+    );
     Ok(())
 }
