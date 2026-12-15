@@ -4,6 +4,18 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Add an unattended form of the NC0 product-root share ceremony for a network-less VM:
+  `supgang lms-share-ceremony --unattended --recipient-a/-b/-c AGE_RECIPIENT --medium-a/-b/-c DIR --receipt FILE.json`.
+  Each SLIP-39 share is wrapped to its medium's age X25519 recipient instead of a typed passphrase, so no
+  terminal and no passphrase are needed; medium i gets only share i of each root. Before anything is wrapped,
+  every 2-of-3 subset is recombined in memory and must give the 32-byte master and rebuild the published
+  public key. The run writes a canonical JSON receipt and a text receipt (public keys, fingerprints,
+  share-to-medium map with SHA-256, recipients, binary version and commit) and never a secret; any write
+  failure removes everything the run wrote. Malformed, plugin, low-order and repeated recipients are refused,
+  and without a terminal and without `--unattended` the command still refuses. The derivation is unchanged and
+  already matched Labs KDF-SPEC rev 2. age X25519 is implemented in-tree on the existing `curve25519-dalek`
+  5.1.0 (now a direct dependency), with no new crate. ADR 0010 has the lab runbook.
+
 - Never report a peer disconnected while its connection is being replaced. A read-only `peers` or `status`
   reply from the control snapshot could fall between the service closing a superseded connection and
   publishing its successor, and so showed no connection; the superseded connection now closes only after

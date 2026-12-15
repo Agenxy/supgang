@@ -253,6 +253,178 @@ and recomputes `T[1]` without signing, exits non-zero when
 `--expect-fingerprint` does not match, and emits public data plus both file
 SHA-256 digests (`supgang.nc0-lms-share-verify/v1`).
 
+### Unattended ceremony (age X25519 recipients)
+
+Added 15 December 2026 under the owner's approval (Dibs request 706581) that an
+agent may run the NC0 product-root ceremony. The interactive passphrase mode
+above is unchanged, and without a terminal and without `--unattended` the
+command still refuses with "requires an interactive owner terminal".
+
+```text
+supgang lms-share-ceremony --unattended \
+  --medium-a DIR --recipient-a age1... \
+  --medium-b DIR --recipient-b age1... \
+  --medium-c DIR --recipient-c age1... \
+  --receipt FILE.json [--json]
+```
+
+The derivation is the one above, unchanged: Labs KDF-SPEC rev 2 (Labs commit
+`13b29dcb4`; `32f6ec436` touched only the generator description). Two
+independent 32-byte masters, one per role, each split 2-of-3 by SLIP-39 with
+shamir-mnemonic 0.3.0 semantics (one group, member threshold 2 of 3, empty
+SLIP-39 passphrase, extendable flag set, iteration exponent 1). The
+existing H20/W1 public-key known answers (`e150742e...` primary, `dda58b96...`
+recovery) and the OKM known answers already pin the code to that spec.
+
+Differences from the interactive mode:
+
+- No terminal is required and none is read. Core dumps are still disabled and
+  the offline routing-table guard still refuses while a default route exists.
+- Each share is wrapped to an age v1 X25519 recipient (`age1...`) instead of an
+  scrypt passphrase, so no passphrase exists anywhere. A recipient is a public
+  key and may appear in argv; no secret is ever accepted from argv, the
+  environment or a file. Medium i receives only share i of each root, as one
+  standard age file with exactly one `X25519` stanza, decryptable with stock
+  `age -d -i`. The stanza holds an ephemeral share, not the recipient.
+- Recipients are parsed strictly: lowercase canonical Bech32 with the `age` HRP,
+  exactly 32 bytes, and not a low-order point. Plugin recipients, SSH keys,
+  identities, a missing recipient, and the same key on two media are refused
+  before any randomness is drawn or any file is written.
+- Self-check before success, entirely in memory and before anything is wrapped:
+  a single share must fail to recombine, and every 2-of-3 subset (A+B, A+C, B+C)
+  of each root must recombine to exactly the 32-byte master and rebuild the
+  published public key (six full H20/W1 rebuilds). Nothing is decrypted after
+  writing because the ceremony holds no identity. Masters, shares and every
+  recombined value are zeroizing; masters are wiped before wrapping.
+- All six ciphertexts are produced in memory first, then written through the
+  same removable-media writer (exclusive create, no symlinks, full sync,
+  readback equality). The receipt follows. If any share or receipt write fails,
+  every file this run created is removed and the media directories are synced,
+  so the run is all-or-nothing and may be repeated on fresh media.
+- `--receipt FILE.json` writes the canonical JSON receipt (keys sorted, no
+  insignificant whitespace, ASCII, no trailing newline) and `FILE.txt`, a human
+  rendering, beside it. Both must be new. The receipt names every recipient, so
+  it is refused inside any medium directory or on any medium's storage device.
+  Schema `supgang.nc0-lms-share-ceremony-unattended/v1` records the binary
+  version and source commit, the KDF and SLIP-39 parameters, both roots
+  (`public_key`, `lms_identifier`, `root_t1`, `fingerprint`, `signatures_made: 0`,
+  verified subsets), and for each medium its label, directory, recipient, and
+  the file name and SHA-256 of each share. It never contains a master, share,
+  mnemonic word or file key. Standard output repeats the text receipt, or the
+  canonical JSON with `--json`; standard error carries only progress.
+
+#### Runbook for the unattended ceremony
+
+Custody map. Each medium belongs to one custody host and is wrapped to that
+host's key; the identity never leaves its host.
+
+| Medium | Custody host | Flag |
+| --- | --- | --- |
+| A | Solis | `--recipient-a` |
+| B | pro | `--recipient-b` |
+| C | mini | `--recipient-c` |
+
+1. Custody identities. On each host, with age v1.2.1 or later, run once:
+
+   ```text
+   umask 077
+   mkdir -p ~/.config/agenxy/nc0-custody
+   age-keygen -o ~/.config/agenxy/nc0-custody/solis.agekey      # on Solis
+   age-keygen -o ~/.config/agenxy/nc0-custody/pro.agekey        # on pro
+   age-keygen -o ~/.config/agenxy/nc0-custody/mini.agekey       # on mini
+   age-keygen -y ~/.config/agenxy/nc0-custody/<host>.agekey     # prints the recipient
+   ```
+
+   Copy only the printed `age1...` recipient off the host. Read each
+   recipient back to its host's operator and compare all 62 characters before
+   building the input image. Losing one identity leaves that medium unusable;
+   2-of-3 tolerates one such loss, two lose the root.
+
+2. Input image (read-only). It holds the Linux `supgang` release binary for the
+   VM's architecture, its published SHA-256, and the three recipients. Check the
+   binary hash inside the VM before running.
+
+3. Output images. Create four empty images, each attached to the VM as its own
+   virtual disk, so each has its own device number: `medium-a`, `medium-b`,
+   `medium-c` (exFAT so macOS and Linux custody hosts can read them), and
+   `receipt`. Mount them at `/mnt/medium-a`, `/mnt/medium-b`, `/mnt/medium-c`
+   and `/mnt/receipt`. The VM has no network device and runs from RAM.
+
+4. Run inside the VM. Confirm `ip route` shows no default route, and do not
+   pass `--i-confirm-offline`:
+
+   ```text
+   /mnt/input/supgang lms-share-ceremony --unattended \
+     --medium-a /mnt/medium-a --recipient-a <Solis age1... recipient> \
+     --medium-b /mnt/medium-b --recipient-b <pro age1... recipient> \
+     --medium-c /mnt/medium-c --recipient-c <mini age1... recipient> \
+     --receipt /mnt/receipt/nc0-ceremony.json
+   ```
+
+   Exit status 0 means both roots were generated, all six subset rebuilds
+   matched, all six shares and both receipt files were written and read back.
+   Any other status leaves no file from this run on the media. Then `sync`,
+   unmount all four images, and power the VM off. Deliver image A to Solis,
+   B to pro, C to mini. The receipt image is public.
+
+5. Verify the receipt, on any machine:
+
+   ```text
+   jq -cjS . nc0-ceremony.json | cmp - nc0-ceremony.json        # canonical
+   jq -r '.schema, .binary.version_display, .binary.source_commit' nc0-ceremony.json
+   jq -r '.roots[] | .name + " " + .fingerprint' nc0-ceremony.json
+   jq -r '.roots[0].public_key' nc0-ceremony.json | xxd -r -p | shasum -a 256
+   jq -r '.roots[1].public_key' nc0-ceremony.json | xxd -r -p | shasum -a 256
+   ```
+
+   The schema must be `supgang.nc0-lms-share-ceremony-unattended/v1`, the commit
+   must be the release commit whose binary was on the input image, each
+   computed SHA-256 must equal that root's `fingerprint`, and
+   `signatures_made` must be 0. Record both fingerprints and public keys.
+   On each custody host, with its medium mounted (index 0, 1, 2 for A, B, C):
+
+   ```text
+   jq -r '.media[0].recipient' nc0-ceremony.json                 # equals age-keygen -y of this host's key
+   jq -r '.media[0].shares[] | .sha256 + "  " + .file' nc0-ceremony.json
+   shasum -a 256 /Volumes/NC0-A/nc0-product-primary.share.age /Volumes/NC0-A/nc0-product-recovery.share.age
+   age -d -i ~/.config/agenxy/nc0-custody/solis.agekey /Volumes/NC0-A/nc0-product-primary.share.age > /dev/null && echo opens
+   age -d -i ~/.config/agenxy/nc0-custody/solis.agekey /Volumes/NC0-A/nc0-product-recovery.share.age > /dev/null && echo opens
+   ```
+
+   The decrypt-to-`/dev/null` check proves the host's key opens its medium
+   without writing the share anywhere.
+
+6. Restore. Any two custody hosts suffice. Each decrypts its share on its own
+   host and rewraps it straight into an age scrypt file, so the plaintext share
+   only passes through a pipe. For example, for the primary root from Solis
+   (A) and pro (B):
+
+   ```text
+   # on Solis
+   age -d -i ~/.config/agenxy/nc0-custody/solis.agekey /Volumes/NC0-A/nc0-product-primary.share.age \
+     | age -p -o nc0-product-primary.A.share.age
+   # on pro
+   age -d -i ~/.config/agenxy/nc0-custody/pro.agekey /Volumes/NC0-B/nc0-product-primary.share.age \
+     | age -p -o nc0-product-primary.B.share.age
+   ```
+
+   `age -p` asks for a transfer passphrase on the terminal (or generates one);
+   its default work factor `2^18` is within the range `lms-share-verify`
+   accepts. Carry both files to the network-off restore machine and run the
+   existing path:
+
+   ```text
+   supgang lms-share-verify primary \
+     --share nc0-product-primary.A.share.age \
+     --share nc0-product-primary.B.share.age \
+     --expect-fingerprint <receipt .roots[0].fingerprint>
+   ```
+
+   Use `recovery`, the `nc0-product-recovery.share.age` files and
+   `.roots[1].fingerprint` for the recovery root. Delete the transfer files
+   afterwards. Importing a restored root into a signing vault remains subject
+   to the q-state rules below and is not yet implemented.
+
 For any future import or restore of an escrowed or SLIP-39-split NC0 product
 root into a signing vault, the following q-state rules are mandatory (and
 implementing vault import under these rules is a precondition for the first

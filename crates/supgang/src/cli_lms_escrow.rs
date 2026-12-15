@@ -333,11 +333,35 @@ pub fn dispatch_offline(cli: &crate::cli_args::Cli, output: &mut dyn Write, erro
             medium_b,
             medium_c,
             i_confirm_offline,
+            unattended,
+            recipient_a,
+            recipient_b,
+            recipient_c,
+            receipt,
         } => {
             if cli.state_dir.is_some() || cli.peer.is_some() {
                 return Some(render_error(
                     cli.json,
                     "offline LMS share ceremony takes no peer or state directory",
+                    output,
+                    error,
+                ));
+            }
+            if *unattended {
+                let inputs = crate::cli_lms_share_ceremony::unattended::Inputs {
+                    media: [medium_a, medium_b, medium_c],
+                    recipients: [recipient_a.as_deref(), recipient_b.as_deref(), recipient_c.as_deref()],
+                    receipt: receipt.as_deref(),
+                    i_confirm_offline: *i_confirm_offline,
+                };
+                return Some(crate::cli_lms_share_ceremony::unattended::run(
+                    &inputs, cli.json, output, error,
+                ));
+            }
+            if recipient_a.is_some() || recipient_b.is_some() || recipient_c.is_some() || receipt.is_some() {
+                return Some(render_error(
+                    cli.json,
+                    "--recipient-a, --recipient-b, --recipient-c and --receipt require --unattended",
                     output,
                     error,
                 ));

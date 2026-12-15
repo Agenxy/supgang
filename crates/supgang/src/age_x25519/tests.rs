@@ -1,0 +1,126 @@
+use super::{Identity, Recipient, bech32, encrypt};
+
+#[test]
+fn bech32_accepts_bip173_vectors_and_refuses_invalid_strings() -> Result<(), Box<dyn std::error::Error>> {
+    for valid in [
+        "A12UEL5L",
+        "a12uel5l",
+        "an83characterlonghumanreadablepartthatcontainsthenumber1andtheexcludedcharactersbio1tt5tgs",
+        "abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw",
+        "11qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqc8247j",
+        "split1checkupstagehandshakeupstreamerranterredcaperred2y9e3w",
+        "?1ezyfcl",
+    ] {
+        let lower = valid.to_ascii_lowercase();
+        let separator = lower.rfind('1').ok_or("separator")?;
+        let (hrp, rest) = lower.split_at(separator);
+        let values = rest
+            .bytes()
+            .skip(1)
+            .map(|byte| {
+                b"qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+                    .iter()
+                    .position(|candidate| *candidate == byte)
+                    .and_then(|value| u8::try_from(value).ok())
+                    .ok_or("charset")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(bech32::verify_checksum(hrp.as_bytes(), &values), "{valid}");
+    }
+    for invalid in [
+        "pzry9x0s0muk",
+        "1pzry9x0s0muk",
+        "x1b4n0q5v",
+        "li1dgmt3",
+        "A1G7SGD8",
+        "10a06t8",
+        "1qzzfhee",
+        "a12UEL5L",
+    ] {
+        assert!(bech32::decode(invalid).is_err(), "{invalid}");
+    }
+    let encoded = bech32::encode("age", &[7_u8; 32])?;
+    assert_eq!(bech32::decode(&encoded)?, ("age".to_owned(), vec![7_u8; 32]));
+    Ok(())
+}
+
+/// `testdata/example.age` and its key from the age v1.2.1 Go module (BSD-3-Clause),
+/// produced by the reference implementation; the key is a published test key.
+#[test]
+fn decrypts_the_reference_age_x25519_example() -> Result<(), Box<dyn std::error::Error>> {
+    let encrypted = hex::decode(include_str!("../../tests/fixtures/age-reference-x25519-v1.hex").trim())?;
+    let identity = Identity::parse("AGE-SECRET-KEY-184JMZMVQH3E6U0PSL869004Y3U2NYV7R30EU99CSEDNPH02YUVFSZW44VU")?;
+    assert_eq!(identity.decrypt(&encrypted)?.as_slice(), b"Black lives matter.");
+    assert!(Identity::generate()?.decrypt(&encrypted).is_err());
+    let mut changed = encrypted;
+    *changed.last_mut().ok_or("empty")? ^= 1;
+    assert!(identity.decrypt(&changed).is_err());
+    Ok(())
+}
+
+#[test]
+fn x25519_round_trip_wrong_identity_and_tamper_refusal() -> Result<(), Box<dyn std::error::Error>> {
+    let identity = Identity::generate()?;
+    let recipient = identity.recipient()?;
+    assert!(recipient.as_str().starts_with("age1"));
+    assert_eq!(recipient.as_str().len(), 62);
+    let plaintext = b"test-only share text\n";
+    let encrypted = encrypt(plaintext, &recipient)?;
+    assert!(encrypted.starts_with(b"age-encryption.org/v1\n-> X25519 "));
+    assert_eq!(identity.decrypt(&encrypted)?.as_slice(), plaintext);
+    // The stanza carries an ephemeral share, never the recipient key itself.
+    assert!(!encrypted.windows(32).any(|window| window == recipient.key()));
+    assert!(!encrypted.windows(4).any(|window| window == b"age1"));
+    // Two encryptions of the same plaintext differ.
+    assert_ne!(encrypt(plaintext, &recipient)?.as_slice(), encrypted.as_slice());
+    assert!(Identity::generate()?.decrypt(&encrypted).is_err());
+    for index in [40, encrypted.len() - 40, encrypted.len() - 1] {
+        let mut changed = encrypted.to_vec();
+        *changed.get_mut(index).ok_or("index")? ^= 1;
+        assert!(identity.decrypt(&changed).is_err(), "tamper at {index}");
+    }
+    assert!(encrypt(b"", &recipient).is_err());
+    Ok(())
+}
+
+#[test]
+fn recipient_parser_refuses_malformed_and_foreign_keys() -> Result<(), Box<dyn std::error::Error>> {
+    let good = Identity::generate()?.recipient()?;
+    let text = good.as_str();
+    assert_eq!(Recipient::parse(text)?, good);
+    let upper = text.to_ascii_uppercase();
+    let mut flipped = text.to_owned().into_bytes();
+    let last = flipped.last_mut().ok_or("empty")?;
+    *last = if *last == b'q' { b'p' } else { b'q' };
+    let flipped = String::from_utf8(flipped)?;
+    let secret_like = bech32::encode("age-secret-key-", &[9_u8; 32])?.to_ascii_uppercase();
+    let plugin = bech32::encode("age1yubikey", &[9_u8; 33])?;
+    let short = bech32::encode("age", &[9_u8; 31])?;
+    let long = bech32::encode("age", &[9_u8; 33])?;
+    let low_order = bech32::encode("age", &[0_u8; 32])?;
+    let identity_point = {
+        let mut one = [0_u8; 32];
+        one[0] = 1;
+        bech32::encode("age", &one)?
+    };
+    let too_long = format!("{text}{}", "q".repeat(40));
+    for bad in [
+        "",
+        "age1",
+        "age",
+        upper.as_str(),
+        flipped.as_str(),
+        secret_like.as_str(),
+        plugin.as_str(),
+        short.as_str(),
+        long.as_str(),
+        low_order.as_str(),
+        identity_point.as_str(),
+        too_long.as_str(),
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        " age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+    ] {
+        assert!(Recipient::parse(bad).is_err(), "{bad:?}");
+    }
+    Ok(())
+}

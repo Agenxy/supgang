@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub(crate) mod age_scrypt;
+pub(crate) mod age_x25519;
 pub mod agent_keygen_protocol;
 pub mod agent_sign_protocol;
 pub mod artifact;

@@ -3,6 +3,9 @@
 pub mod media;
 #[cfg(test)]
 mod tests;
+pub mod unattended;
+#[cfg(test)]
+mod unattended_tests;
 
 use std::{
     io::Write,

@@ -21,6 +21,7 @@ path = "src/lib.rs"
 async-trait.workspace = true
 chacha20poly1305.workspace = true
 clap.workspace = true
+curve25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 base64.workspace = true
 frost-core.workspace = true
