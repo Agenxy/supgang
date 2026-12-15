@@ -1,5 +1,7 @@
 use super::{Identity, Recipient, bech32, encrypt};
 
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
 #[test]
 fn bech32_accepts_bip173_vectors_and_refuses_invalid_strings() -> Result<(), Box<dyn std::error::Error>> {
     for valid in [
@@ -121,6 +123,40 @@ fn recipient_parser_refuses_malformed_and_foreign_keys() -> Result<(), Box<dyn s
         " age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
     ] {
         assert!(Recipient::parse(bad).is_err(), "{bad:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn two_encodings_of_one_point_reduce_to_one_canonical_u_and_only_the_canonical_one_parses() -> TestResult {
+    use super::canonical_u;
+    let good = Identity::generate()?.recipient()?;
+    let mut high_bit = *good.key();
+    *high_bit.last_mut().ok_or("key")? |= 0x80;
+    assert_eq!(canonical_u(&high_bit), *good.key());
+    assert_eq!(canonical_u(good.key()), good.canonical_key());
+
+    // u = 9 (the base point) and u = 9 + p name the same point.
+    let mut nine = [0_u8; 32];
+    *nine.first_mut().ok_or("key")? = 9;
+    let mut nine_plus_p = [0xff_u8; 32];
+    *nine_plus_p.first_mut().ok_or("key")? = 0xed + 9;
+    *nine_plus_p.last_mut().ok_or("key")? = 0x7f;
+    assert_eq!(canonical_u(&nine_plus_p), nine);
+    let mut p_exact = [0xff_u8; 32];
+    *p_exact.first_mut().ok_or("key")? = 0xed;
+    *p_exact.last_mut().ok_or("key")? = 0x7f;
+    assert_eq!(canonical_u(&p_exact), [0_u8; 32]);
+    let mut below_p = p_exact;
+    *below_p.first_mut().ok_or("key")? = 0xec;
+    assert_eq!(canonical_u(&below_p), below_p);
+
+    assert!(Recipient::parse(&bech32::encode("age", &nine)?).is_ok());
+    for alias in [high_bit, nine_plus_p] {
+        let problem = Recipient::parse(&bech32::encode("age", &alias)?)
+            .err()
+            .ok_or("expected refusal")?;
+        assert!(problem.contains("canonical u-coordinate"), "{problem}");
     }
     Ok(())
 }

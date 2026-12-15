@@ -111,7 +111,10 @@ pub(super) fn parse_recipients(texts: [Option<&str>; 3]) -> Result<[Recipient; 3
         let flag = label.to_ascii_lowercase();
         let text = text.ok_or_else(|| format!("--unattended requires --recipient-{flag} AGE_RECIPIENT"))?;
         let recipient = Recipient::parse(text).map_err(|cause| format!("--recipient-{flag}: {cause}"))?;
-        if parsed.iter().any(|earlier| earlier.key() == recipient.key()) {
+        if parsed
+            .iter()
+            .any(|earlier| earlier.canonical_key() == recipient.canonical_key())
+        {
             return Err(format!(
                 "--recipient-{flag} repeats another medium's recipient; each medium needs its own custody key"
             ));

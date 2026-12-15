@@ -282,6 +282,29 @@ fn unattended_refuses_malformed_missing_and_duplicate_recipients_before_writing(
 }
 
 #[test]
+fn a_second_encoding_of_another_medium_s_point_is_refused() -> TestResult {
+    let bench = Bench::new()?;
+    let receipt = bench.receipt();
+    let first = Recipient::parse(&bench.recipients[0])?;
+    let mut alias = *first.key();
+    *alias.last_mut().ok_or("key")? |= 0x80;
+    let alias = crate::age_x25519::encode_recipient_for_test(&alias)?;
+    assert_ne!(alias, bench.recipients[0]);
+    assert_eq!(crate::age_x25519::canonical_u(first.key()), first.canonical_key());
+    let recipients = [
+        Some(bench.recipients[0].as_str()),
+        Some(alias.as_str()),
+        Some(bench.recipients[2].as_str()),
+    ];
+    let problem = run(&bench.inputs(recipients, Some(&receipt)), false)
+        .err()
+        .ok_or("expected refusal")?;
+    assert!(problem.contains("--recipient-b"), "{problem}");
+    assert!(bench.media_are_empty()?);
+    Ok(())
+}
+
+#[test]
 fn unattended_refuses_receipts_on_media_existing_or_without_json_extension() -> TestResult {
     let bench = Bench::new()?;
     let recipients = bench.all();

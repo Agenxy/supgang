@@ -14,7 +14,12 @@ All notable project changes are recorded here.
   failure removes everything the run wrote. Malformed, plugin, low-order and repeated recipients are refused,
   and without a terminal and without `--unattended` the command still refuses. The derivation is unchanged and
   already matched Labs KDF-SPEC rev 2. age X25519 is implemented in-tree on the existing `curve25519-dalek`
-  5.1.0 (now a direct dependency), with no new crate. ADR 0010 has the lab runbook.
+  5.1.0 (now a direct dependency), with no new crate. Recipients must be canonical u-coordinates, and
+  duplicates are compared by canonical u-coordinate. ADR 0010 has the lab runbook and a custody-key policy.
+- `lms-share-verify` takes `--age-identity FILE` once per `--share`, in order, for X25519-wrapped shares: each
+  share is decrypted in zeroizing memory and never reaches disk, so restore needs no `age -d | age -p`
+  pipeline. Identity files must be owner-only regular files holding exactly one `AGE-SECRET-KEY-1...` line;
+  a group- or world-accessible, symlinked, malformed or mismatched identity is refused.
 
 - Never report a peer disconnected while its connection is being replaced. A read-only `peers` or `status`
   reply from the control snapshot could fall between the service closing a superseded connection and

@@ -117,6 +117,10 @@ pub enum Command {
         /// Age-encrypted SLIP-39 share file; repeat exactly twice from two distinct media.
         #[arg(long = "share", value_name = "FILE", required = true)]
         share: Vec<PathBuf>,
+        /// age X25519 identity file (`age-keygen` output, mode 0600) for the matching --share, in the same order;
+        /// repeat exactly twice for X25519-wrapped shares. Without it, each share's passphrase is prompted.
+        #[arg(long = "age-identity", value_name = "FILE")]
+        age_identity: Vec<PathBuf>,
         /// Expected lowercase 64-character SHA-256 fingerprint of the derived 56-byte public key.
         #[arg(long = "expect-fingerprint", value_name = "HEX")]
         expect_fingerprint: Option<String>,

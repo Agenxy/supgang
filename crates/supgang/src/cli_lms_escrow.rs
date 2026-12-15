@@ -379,6 +379,7 @@ pub fn dispatch_offline(cli: &crate::cli_args::Cli, output: &mut dyn Write, erro
         Command::LmsShareVerify {
             role,
             share,
+            age_identity,
             expect_fingerprint,
         } => {
             if cli.state_dir.is_some() || cli.peer.is_some() {
@@ -392,6 +393,7 @@ pub fn dispatch_offline(cli: &crate::cli_args::Cli, output: &mut dyn Write, erro
             Some(crate::cli_lms_share_verify::run(
                 role,
                 share,
+                age_identity,
                 expect_fingerprint.as_deref(),
                 cli.json,
                 output,

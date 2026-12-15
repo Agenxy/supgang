@@ -253,6 +253,18 @@ and recomputes `T[1]` without signing, exits non-zero when
 `--expect-fingerprint` does not match, and emits public data plus both file
 SHA-256 digests (`supgang.nc0-lms-share-verify/v1`).
 
+For shares from the unattended ceremony, `lms-share-verify ROLE --share FILE
+--age-identity KEY --share FILE --age-identity KEY` takes one age X25519
+identity file per share, paired in order, instead of prompting for
+passphrases. Each identity file must be a regular file (no symlink) owned by
+the invoking user with no group or other permission bits, at most 4 KiB, and
+hold exactly one `AGE-SECRET-KEY-1...` line plus `#` comments, as
+`age-keygen` writes it. Both identities are read and checked before either
+share is decrypted. Each share is decrypted in zeroizing memory only; the
+plaintext share never reaches disk, a pipe, or output. A share that its
+identity does not open is refused. The identity appears in argv only as a
+path, and errors never echo identity content.
+
 ### Unattended ceremony (age X25519 recipients)
 
 Added 15 December 2026 under the owner's approval (Dibs request 706581) that an
@@ -287,9 +299,13 @@ Differences from the interactive mode:
   standard age file with exactly one `X25519` stanza, decryptable with stock
   `age -d -i`. The stanza holds an ephemeral share, not the recipient.
 - Recipients are parsed strictly: lowercase canonical Bech32 with the `age` HRP,
-  exactly 32 bytes, and not a low-order point. Plugin recipients, SSH keys,
-  identities, a missing recipient, and the same key on two media are refused
-  before any randomness is drawn or any file is written.
+  exactly 32 bytes, a canonical u-coordinate (bit 255 clear and below
+  `2^255 - 19`), and not a low-order point. A non-canonical encoding is refused
+  because age binds the recipient bytes into the wrap key, so the holder, whose
+  key is canonical, could never open such a share. Plugin recipients, SSH keys,
+  identities, a missing recipient, and the same point on two media (compared by
+  canonical u-coordinate) are refused before any randomness is drawn or any
+  file is written.
 - Self-check before success, entirely in memory and before anything is wrapped:
   a single share must fail to recombine, and every 2-of-3 subset (A+B, A+C, B+C)
   of each root must recombine to exactly the 32-byte master and rebuild the
@@ -337,8 +353,8 @@ host's key; the identity never leaves its host.
 
    Copy only the printed `age1...` recipient off the host. Read each
    recipient back to its host's operator and compare all 62 characters before
-   building the input image. Losing one identity leaves that medium unusable;
-   2-of-3 tolerates one such loss, two lose the root.
+   building the input image. See "Custody keys" below for the one backup each
+   identity gets.
 
 2. Input image (read-only). It holds the Linux `supgang` release binary for the
    VM's architecture, its published SHA-256, and the three recipients. Check the
@@ -363,7 +379,12 @@ host's key; the identity never leaves its host.
 
    Exit status 0 means both roots were generated, all six subset rebuilds
    matched, all six shares and both receipt files were written and read back.
-   Any other status leaves no file from this run on the media. Then `sync`,
+   Any other status means the run removed every file it wrote; confirm the
+   media and the receipt directory are empty before rerunning. One exception:
+   if writing the result to standard output fails after the files were
+   committed, the command exits non-zero with the shares and receipts in
+   place, so if the command errors after writing, check the receipt before
+   rerunning, and never rerun onto media that already hold shares. Then `sync`,
    unmount all four images, and power the VM off. Deliver image A to Solis,
    B to pro, C to mini. The receipt image is public.
 
@@ -394,36 +415,41 @@ host's key; the identity never leaves its host.
    The decrypt-to-`/dev/null` check proves the host's key opens its medium
    without writing the share anywhere.
 
-6. Restore. Any two custody hosts suffice. Each decrypts its share on its own
-   host and rewraps it straight into an age scrypt file, so the plaintext share
-   only passes through a pipe. For example, for the primary root from Solis
-   (A) and pro (B):
-
-   ```text
-   # on Solis
-   age -d -i ~/.config/agenxy/nc0-custody/solis.agekey /Volumes/NC0-A/nc0-product-primary.share.age \
-     | age -p -o nc0-product-primary.A.share.age
-   # on pro
-   age -d -i ~/.config/agenxy/nc0-custody/pro.agekey /Volumes/NC0-B/nc0-product-primary.share.age \
-     | age -p -o nc0-product-primary.B.share.age
-   ```
-
-   `age -p` asks for a transfer passphrase on the terminal (or generates one);
-   its default work factor `2^18` is within the range `lms-share-verify`
-   accepts. Carry both files to the network-off restore machine and run the
-   existing path:
+6. Restore. Any two media suffice. Restore runs on one network-off machine
+   that holds both media and both matching identities, for example Solis with
+   medium A and its own key, plus medium B and pro's key brought from pro or
+   from pro's offline backup. Mount both media read-only. An identity on
+   removable media must show owner-only permissions (mount exFAT with
+   `umask=077` on Linux; macOS shows owner-only by default), or `supgang`
+   refuses it. No share is decrypted to disk and no `age` pipeline is needed:
 
    ```text
    supgang lms-share-verify primary \
-     --share nc0-product-primary.A.share.age \
-     --share nc0-product-primary.B.share.age \
+     --share /Volumes/NC0-A/nc0-product-primary.share.age --age-identity ~/.config/agenxy/nc0-custody/solis.agekey \
+     --share /Volumes/NC0-B/nc0-product-primary.share.age --age-identity /Volumes/PRO-KEY/pro.agekey \
      --expect-fingerprint <receipt .roots[0].fingerprint>
    ```
 
    Use `recovery`, the `nc0-product-recovery.share.age` files and
-   `.roots[1].fingerprint` for the recovery root. Delete the transfer files
-   afterwards. Importing a restored root into a signing vault remains subject
-   to the q-state rules below and is not yet implemented.
+   `.roots[1].fingerprint` for the recovery root. The command decrypts both
+   shares in memory, recombines them, rebuilds the H20/W1 root without signing,
+   and exits non-zero unless the fingerprint matches. Return the borrowed
+   identity to its custody place straight afterwards. Importing a restored root
+   into a signing vault remains subject to the q-state rules below and is not
+   yet implemented.
+
+#### Custody keys
+
+Each host's age identity (Solis, pro, mini) gets exactly one offline backup,
+such as a paper print of the `AGE-SECRET-KEY-1...` line or a sealed USB stick.
+Store each backup apart from the other two media and from the other two
+identities and their backups. A share's worth of access is a medium together
+with the identity that opens it; no single place may hold two of those, or it
+holds a whole root. With one backup per identity, losing a whole host (its key
+and medium) still leaves the other two media and keys, and 2-of-3 tolerates
+that loss. Lab-tech owns the
+physical placement. During a restore, a borrowed identity is the only
+deliberate exception, for the duration of the restore.
 
 For any future import or restore of an escrowed or SLIP-39-split NC0 product
 root into a signing vault, the following q-state rules are mandatory (and

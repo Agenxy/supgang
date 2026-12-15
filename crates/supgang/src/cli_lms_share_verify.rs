@@ -14,6 +14,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     age_scrypt,
+    age_x25519::Identity,
     cli::render_error,
     cli_lms_escrow::{hidden_passphrase, prepare_owner_terminal},
     cli_lms_share_ceremony::media,
@@ -114,21 +115,15 @@ fn decrypt_reason(problem: &str) -> &'static str {
     }
 }
 
-fn recombine_and_derive<F>(
+fn recombine_plaintexts<F>(
     role: RootRole,
-    first_blob: &[u8],
-    first_pass: &[u8],
-    second_blob: &[u8],
-    second_pass: &[u8],
-    decrypt: DecryptFn,
+    first_raw: Zeroizing<Vec<u8>>,
+    second_raw: Zeroizing<Vec<u8>>,
     derive_public: F,
 ) -> Result<LmsPublic, String>
 where
     F: FnOnce(&[u8], RootRole) -> Result<LmsPublic, String>,
 {
-    let first_raw = decrypt(first_blob, first_pass).map_err(|problem| decrypt_reason(problem).to_owned())?;
-    let second_raw = decrypt(second_blob, second_pass).map_err(|problem| decrypt_reason(problem).to_owned())?;
-
     let first_mnemonic =
         Zeroizing::new(String::from_utf8(first_raw.to_vec()).map_err(|_| "share 1 is not valid UTF-8".to_owned())?);
     let second_mnemonic =
@@ -147,6 +142,54 @@ where
     let identity = derive_public(master.as_slice(), role)?;
     master.zeroize();
     Ok(identity)
+}
+
+fn recombine_and_derive<F>(
+    role: RootRole,
+    first_blob: &[u8],
+    first_pass: &[u8],
+    second_blob: &[u8],
+    second_pass: &[u8],
+    decrypt: DecryptFn,
+    derive_public: F,
+) -> Result<LmsPublic, String>
+where
+    F: FnOnce(&[u8], RootRole) -> Result<LmsPublic, String>,
+{
+    let first_raw = decrypt(first_blob, first_pass).map_err(|problem| decrypt_reason(problem).to_owned())?;
+    let second_raw = decrypt(second_blob, second_pass).map_err(|problem| decrypt_reason(problem).to_owned())?;
+    recombine_plaintexts(role, first_raw, second_raw, derive_public)
+}
+
+/// Read both age identity files, refusing permissive or malformed ones, before any share is decrypted.
+fn read_identities(paths: &[PathBuf]) -> Result<[Identity; 2], String> {
+    if paths.len() != 2 {
+        return Err("give exactly two --age-identity files, in the same order as the --share files".to_owned());
+    }
+    let first = Identity::read_file(paths.first().ok_or("missing first identity path")?)?;
+    let second = Identity::read_file(paths.get(1).ok_or("missing second identity path")?)?;
+    Ok([first, second])
+}
+
+/// Decrypt each X25519-wrapped share in memory with its own identity, recombine, and derive.
+fn recombine_with_identities<F>(
+    role: RootRole,
+    first_blob: &[u8],
+    second_blob: &[u8],
+    identities: &[Identity; 2],
+    derive_public: F,
+) -> Result<LmsPublic, String>
+where
+    F: FnOnce(&[u8], RootRole) -> Result<LmsPublic, String>,
+{
+    let [first_identity, second_identity] = identities;
+    let first_raw = first_identity
+        .decrypt(first_blob)
+        .map_err(|problem| format!("share 1: {problem}"))?;
+    let second_raw = second_identity
+        .decrypt(second_blob)
+        .map_err(|problem| format!("share 2: {problem}"))?;
+    recombine_plaintexts(role, first_raw, second_raw, derive_public)
 }
 
 fn render_output(
@@ -190,9 +233,19 @@ fn render_output(
     Ok(())
 }
 
+fn derive_with_progress(master: &[u8], role: RootRole, error: &mut dyn Write) -> Result<LmsPublic, String> {
+    vault::derive_lms_public(master, role, |done, total| {
+        if done % 65_536 == 0 || done == total {
+            let _ = writeln!(error, "Verify {}: {done}/{total}", role.as_str());
+        }
+    })
+    .map_err(|problem| problem.to_string())
+}
+
 fn verify(
     role_arg: &str,
     share_paths: &[PathBuf],
+    identity_paths: &[PathBuf],
     expect_fingerprint: Option<&str>,
     json: bool,
     output: &mut dyn Write,
@@ -202,6 +255,11 @@ fn verify(
     let role = RootRole::parse(role_arg).map_err(|problem| problem.to_string())?;
     let expected = expect_fingerprint.map(validate_expected_fingerprint).transpose()?;
     let (first_path, second_path) = validate_share_paths(role, share_paths)?;
+    let identities = if identity_paths.is_empty() {
+        None
+    } else {
+        Some(read_identities(identity_paths)?)
+    };
 
     let first_blob = Zeroizing::new(media::read_share_file(first_path, age_scrypt::MAX_FILE)?);
     let second_blob = Zeroizing::new(media::read_share_file(second_path, age_scrypt::MAX_FILE)?);
@@ -216,37 +274,35 @@ fn verify(
         },
     ];
 
-    let prompt_1 = format!("Passphrase for share 1 ({}) (hidden): ", first_path.display());
-    let first_pass = hidden_passphrase(&prompt_1, error)?;
-    let prompt_2 = format!("Passphrase for share 2 ({}) (hidden): ", second_path.display());
-    let second_pass = hidden_passphrase(&prompt_2, error)?;
-
-    writeln!(
-        error,
+    let started = Instant::now();
+    let announce = format!(
         "Recombining shares and verifying {} (role {}); computing 1,048,576 leaves.",
         role.root_name(),
         role.as_str()
-    )
-    .map_err(|_| "could not show LMS progress")?;
-    let started = Instant::now();
-    let identity = recombine_and_derive(
-        role,
-        &first_blob,
-        &first_pass,
-        &second_blob,
-        &second_pass,
-        age_scrypt::decrypt,
-        |master, root_role| {
-            vault::derive_lms_public(master, root_role, |done, total| {
-                if done % 65_536 == 0 || done == total {
-                    let _ = writeln!(error, "Verify {}: {done}/{total}", root_role.as_str());
-                }
-            })
-            .map_err(|problem| problem.to_string())
-        },
-    )?;
-    drop(first_pass);
-    drop(second_pass);
+    );
+    let identity = if let Some(identities) = identities {
+        let _ = writeln!(error, "{announce}");
+        let derived = recombine_with_identities(role, &first_blob, &second_blob, &identities, |master, root_role| {
+            derive_with_progress(master, root_role, error)
+        });
+        drop(identities);
+        derived?
+    } else {
+        let prompt_1 = format!("Passphrase for share 1 ({}) (hidden): ", first_path.display());
+        let first_pass = hidden_passphrase(&prompt_1, error)?;
+        let prompt_2 = format!("Passphrase for share 2 ({}) (hidden): ", second_path.display());
+        let second_pass = hidden_passphrase(&prompt_2, error)?;
+        let _ = writeln!(error, "{announce}");
+        recombine_and_derive(
+            role,
+            &first_blob,
+            &first_pass,
+            &second_blob,
+            &second_pass,
+            age_scrypt::decrypt,
+            |master, root_role| derive_with_progress(master, root_role, error),
+        )?
+    };
     verify_expected_fingerprint(role, &identity, expected)?;
     writeln!(
         error,
@@ -261,17 +317,20 @@ fn verify(
 pub fn run(
     role: &str,
     shares: &[PathBuf],
+    identities: &[PathBuf],
     expect_fingerprint: Option<&str>,
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
-    match verify(role, shares, expect_fingerprint, json, output, error) {
+    match verify(role, shares, identities, expect_fingerprint, json, output, error) {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => render_error(json, &problem, output, error),
     }
 }
 
+#[cfg(test)]
+mod identity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
