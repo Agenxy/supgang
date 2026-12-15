@@ -272,7 +272,7 @@ pub(crate) mod simulated {
         Guard(())
     }
 
-    pub(super) fn current() -> Option<Arc<dyn View>> {
+    pub fn current() -> Option<Arc<dyn View>> {
         VIEW.with(|slot| slot.borrow().clone())
     }
 

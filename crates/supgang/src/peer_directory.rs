@@ -30,6 +30,7 @@ pub const PEER_COMPACTION_THRESHOLD_BYTES: u64 = 8 * 1024 * 1024;
 mod import_batch;
 mod reachability;
 mod route_history;
+mod view;
 
 /// Result of attempting to merge a verified peer contact.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -109,6 +110,8 @@ pub struct PeerDirectory {
     routes: route_history::RouteHistory,
     history_address_limit: usize,
     journal: Option<Journal>,
+    /// Advances on every mutating call, so a reader can reuse an unchanged view.
+    revision: u64,
 }
 
 impl core::fmt::Debug for PeerDirectory {
@@ -127,6 +130,7 @@ impl core::fmt::Debug for PeerDirectory {
             )
             .field("journal", &"<protected>")
             .field("routes", &"<protected>")
+            .field("revision", &self.revision)
             .finish()
     }
 }
@@ -228,6 +232,7 @@ impl PeerDirectory {
             history_address_limit,
             journal: Some(journal),
             routes: route_history::RouteHistory::open(&directory, local_node, history_address_limit, false)?,
+            revision: 0,
         };
         let replayed_frame_count = frames.len();
         for frame in frames {
@@ -293,6 +298,7 @@ impl PeerDirectory {
             history_address_limit,
             journal: None,
             routes: route_history::RouteHistory::open(&directory, local_node, history_address_limit, true)?,
+            revision: 0,
         };
         for frame in frames {
             let contact = decode_contact(&frame)?;
@@ -430,6 +436,7 @@ impl PeerDirectory {
     /// Rejects stale authorization, the local node, a full directory,
     /// unapproved generation changes, equivocation, and persistence failure.
     pub fn import(&mut self, contact: PeerContact, now: u64) -> Result<ImportDecision, PeerDirectoryError> {
+        self.revision = self.revision.wrapping_add(1);
         contact.verify(&self.root_key, now)?;
         if self.revocations.contains(&contact.endpoint.record.node_id) {
             return Err(PeerDirectoryError::Revoked);
@@ -449,6 +456,7 @@ impl PeerDirectory {
     /// Rejects a snapshot not signed by this directory's hive root, rollback,
     /// removal of an existing revocation, or same-serial equivocation.
     pub fn set_revocations(&mut self, revocations: &SignedRevocationList) -> Result<(), PeerDirectoryError> {
+        self.revision = self.revision.wrapping_add(1);
         revocations.verify(&self.root_key)?;
         match revocations.list.serial.cmp(&self.revocations.list.serial) {
             core::cmp::Ordering::Less => return Err(PeerDirectoryError::RevocationRollback),

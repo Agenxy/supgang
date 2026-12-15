@@ -351,6 +351,11 @@ pub enum ControlError {
 /// Bound private socket whose path is removed only if it is still this socket.
 pub struct ControlListener {
     inner: UnixListener,
+    socket: SocketPath,
+}
+
+/// Removes the bound socket path on drop, only while it is still this socket.
+struct SocketPath {
     path: PathBuf,
     device: u64,
     inode: u64,
@@ -360,7 +365,7 @@ impl core::fmt::Debug for ControlListener {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("ControlListener")
-            .field("path", &self.path)
+            .field("path", &self.socket.path)
             .field("socket", &"<owner-only>")
             .finish_non_exhaustive()
     }
@@ -382,10 +387,24 @@ impl ControlListener {
         let metadata = validate_socket_metadata(&path)?;
         Ok(Self {
             inner,
-            path,
-            device: metadata.dev(),
-            inode: metadata.ino(),
+            socket: SocketPath {
+                path,
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
         })
+    }
+
+    /// Re-registers the bound socket with the runtime current on the calling
+    /// thread, so a dedicated control thread can own it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O failure; the socket path is then removed.
+    pub(crate) fn into_current_runtime(self) -> Result<Self, ControlError> {
+        let Self { inner, socket } = self;
+        let inner = UnixListener::from_std(inner.into_std()?)?;
+        Ok(Self { inner, socket })
     }
 
     /// Accepts a connection only from the same operating-system user.
@@ -400,7 +419,7 @@ impl ControlListener {
     }
 }
 
-impl Drop for ControlListener {
+impl Drop for SocketPath {
     fn drop(&mut self) {
         let Ok(metadata) = fs::symlink_metadata(&self.path) else {
             return;

@@ -12,6 +12,7 @@ impl PeerDirectory {
     /// Coalesces one bounded peer page and persists all useful transitions with
     /// at most one journal synchronization.
     pub(crate) fn import_page(&mut self, contacts: Vec<PeerContact>, now: u64) -> Result<bool, PeerDirectoryError> {
+        self.revision = self.revision.wrapping_add(1);
         let candidates = self.coalesced_candidates(contacts, now);
         if candidates.is_empty() {
             return Ok(false);
@@ -26,6 +27,7 @@ impl PeerDirectory {
             journal: None,
             // This preview only validates contact merges; it never dials.
             routes: super::route_history::RouteHistory::empty(self.history_address_limit),
+            revision: self.revision,
         };
         let mut accepted = Vec::new();
         for contact in candidates {
