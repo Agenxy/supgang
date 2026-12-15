@@ -1,7 +1,17 @@
 use std::{fs, os::unix::fs::PermissionsExt};
 
-use super::{FILE_NAME, TunnelPolicy, decoded_name, encoded_name, load, save};
-use crate::{record::ServiceName, state};
+use super::{
+    Exposure, ExposureChange, ExposureSummary, ExposureTarget, FILE_NAME, TunnelPolicy, UnixTarget, decoded_name,
+    encoded_name, load, save,
+};
+use crate::{caller_preamble::PreambleVersion, record::ServiceName, state};
+
+fn loopback_port(policy: &TunnelPolicy, name: &ServiceName) -> Option<u16> {
+    match policy.exposure(name).map(|exposure| &exposure.target) {
+        Some(ExposureTarget::Loopback(port)) => Some(*port),
+        _ => None,
+    }
+}
 
 #[test]
 fn exposures_are_opt_in_bounded_and_owner_only() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,10 +24,10 @@ fn exposures_are_opt_in_bounded_and_owner_only() -> Result<(), Box<dyn std::erro
     let ssh = ServiceName::new("ssh")?;
     policy.set(ssh.clone(), 22)?;
     save(&path, &policy)?;
-    assert_eq!(load(&path)?.port(&ssh), Some(22));
+    assert_eq!(loopback_port(&load(&path)?, &ssh), Some(22));
     policy.set(ssh.clone(), 0)?;
     save(&path, &policy)?;
-    assert_eq!(load(&path)?.port(&ssh), None);
+    assert_eq!(loopback_port(&load(&path)?, &ssh), None);
     fs::set_permissions(path.join(FILE_NAME), fs::Permissions::from_mode(0o644))?;
     assert!(load(&path).is_err());
     assert!(save(&path, &policy).is_err());
@@ -48,8 +58,14 @@ fn the_largest_permitted_policy_fits_its_file_bound() -> Result<(), Box<dyn std:
     let path = temporary.path().join("state");
     drop(state::initialize(&path)?);
     let mut policy = TunnelPolicy::default();
+    // Every path byte is a quote, which JSON escapes to two bytes.
+    let longest = format!("/{}", "\"".repeat(super::unix_target::MAX_PATH_BYTES - 1));
     for index in 0..super::MAX_EXPOSURES {
-        policy.set(ServiceName::new(format!("service-name-{index:03}"))?, u16::MAX)?;
+        policy.upsert(Exposure {
+            name: ServiceName::new(format!("service-name-{index:03}"))?,
+            target: ExposureTarget::Unix(UnixTarget::new(longest.clone())?),
+            identity_preamble: Some(PreambleVersion::V1),
+        })?;
     }
     policy.mapped = (0..super::MAX_MAPPED)
         .map(|index| std::net::SocketAddr::from(([203, 0, 113, u8::try_from(index + 1).unwrap_or(1)], u16::MAX)))
@@ -66,4 +82,179 @@ fn the_largest_permitted_policy_fits_its_file_bound() -> Result<(), Box<dyn std:
 fn every_permitted_tunnel_fits_the_transport_stream_budget_beside_sync_update_and_signing() {
     let streams = usize::try_from(crate::transport::MAX_BIDIRECTIONAL_STREAMS).unwrap_or(0);
     assert_eq!(streams, super::MAX_PER_PEER + 6);
+}
+
+/// A policy written before Unix targets and the preamble existed.
+const LEGACY_POLICY: &str =
+    r#"{"version":1,"per_peer":4,"total":16,"idle_seconds":7200,"exposures":[{"name":"ssh","port":22}],"mapped":[]}"#;
+
+#[test]
+fn a_legacy_policy_means_loopback_with_the_preamble_off_and_reserializes_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let policy: TunnelPolicy = serde_json::from_str(LEGACY_POLICY)?;
+    policy.validate()?;
+    let ssh = ServiceName::new("ssh")?;
+    assert_eq!(policy.exposure(&ssh), Some(&Exposure::loopback(ssh.clone(), 22)));
+    assert_eq!(
+        policy.exposure(&ssh).and_then(|exposure| exposure.identity_preamble),
+        None
+    );
+    assert_eq!(serde_json::to_string(&policy)?, LEGACY_POLICY);
+    Ok(())
+}
+
+#[test]
+fn unix_and_preamble_exposures_round_trip_through_protected_state() -> Result<(), Box<dyn std::error::Error>> {
+    let temporary = crate::storage::test_tempdir()?;
+    let path = temporary.path().join("state");
+    drop(state::initialize(&path)?);
+    let exposure = Exposure {
+        name: ServiceName::new("remap")?,
+        target: ExposureTarget::Unix(UnixTarget::new("/Users/owner/Library/Remap/write.sock")?),
+        identity_preamble: Some(PreambleVersion::V1),
+    };
+    let mut policy = TunnelPolicy::default();
+    policy.upsert(exposure.clone())?;
+    policy.upsert(Exposure {
+        identity_preamble: Some(PreambleVersion::V1),
+        ..Exposure::loopback(ServiceName::new("preview")?, 14331)
+    })?;
+    save(&path, &policy)?;
+    let loaded = load(&path)?;
+    assert_eq!(loaded, policy);
+    let stored = std::fs::read_to_string(path.join(FILE_NAME))?;
+    assert!(
+        stored.contains(r#"{"name":"remap","unix":"/Users/owner/Library/Remap/write.sock","identity_preamble":"v1"}"#),
+        "{stored}"
+    );
+    let summary = ExposureSummary::from(&exposure);
+    assert_eq!(
+        summary.unix_socket.as_deref(),
+        Some("/Users/owner/Library/Remap/write.sock")
+    );
+    assert_eq!(summary.loopback_port, None);
+    assert_eq!(summary.identity_preamble, Some(PreambleVersion::V1));
+    Ok(())
+}
+
+#[test]
+fn stored_exposures_need_exactly_one_valid_target() {
+    for invalid in [
+        r#"{"name":"ssh"}"#,
+        r#"{"name":"ssh","port":0}"#,
+        r#"{"name":"ssh","port":22,"unix":"/run/ssh.sock"}"#,
+        r#"{"name":"ssh","unix":"relative.sock"}"#,
+        r#"{"name":"ssh","unix":"/run/../ssh.sock"}"#,
+        r#"{"name":"ssh","port":22,"identity_preamble":"v2"}"#,
+        r#"{"name":"ssh","port":22,"caller":"forged"}"#,
+    ] {
+        assert!(serde_json::from_str::<Exposure>(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn unix_target_paths_are_absolute_normal_and_bounded() {
+    for valid in [
+        "/run/remap.sock",
+        "/Users/owner/Library/Application Support/Rémap/w.sock",
+    ] {
+        assert!(UnixTarget::new(valid).is_ok(), "{valid}");
+    }
+    let overlong = format!("/{}", "a".repeat(super::unix_target::MAX_PATH_BYTES));
+    for invalid in [
+        "",
+        "/",
+        "remap.sock",
+        "/run//remap.sock",
+        "/run/./remap.sock",
+        "/run/remap.sock/",
+        "/run/re\nmap.sock",
+        "/run/re\0map.sock",
+        overlong.as_str(),
+    ] {
+        assert!(UnixTarget::new(invalid).is_err(), "{invalid:?}");
+    }
+}
+
+#[test]
+fn changing_a_preamble_or_target_ends_existing_grants_but_adding_does_not() -> Result<(), Box<dyn std::error::Error>> {
+    let ssh = ServiceName::new("ssh")?;
+    let mut policy = TunnelPolicy::default();
+    let added = ExposureChange::Set(Exposure::loopback(ssh.clone(), 22));
+    assert!(!added.ends_grant(&policy));
+    added.apply(&mut policy)?;
+    assert!(!ExposureChange::Set(Exposure::loopback(ssh.clone(), 22)).ends_grant(&policy));
+    let with_preamble = ExposureChange::Set(Exposure {
+        identity_preamble: Some(PreambleVersion::V1),
+        ..Exposure::loopback(ssh.clone(), 22)
+    });
+    assert!(with_preamble.ends_grant(&policy));
+    assert!(ExposureChange::Set(Exposure::loopback(ssh.clone(), 2222)).ends_grant(&policy));
+    assert!(ExposureChange::Remove(ssh).ends_grant(&policy));
+    assert!(!ExposureChange::Remove(ServiceName::new("absent")?).ends_grant(&policy));
+    Ok(())
+}
+
+#[test]
+fn a_unix_target_is_refused_when_other_users_could_substitute_it() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let temporary = crate::storage::test_tempdir()?;
+    let directory = temporary.path().join("sockets");
+    std::fs::create_dir(&directory)?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    let socket = directory.join("remap.sock");
+    let target = UnixTarget::new(socket.to_str().ok_or("non-UTF8 test path")?)?;
+    // A socket its server has not created yet may be configured.
+    target.check_configurable()?;
+    let _listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o755))?;
+    target.check_configurable()?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o777))?;
+    assert!(target.check_configurable().is_err());
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))?;
+    assert!(target.check_configurable().is_err());
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    let regular = directory.join("regular");
+    std::fs::write(&regular, b"")?;
+    assert!(
+        UnixTarget::new(regular.to_str().ok_or("non-UTF8 test path")?)?
+            .check_configurable()
+            .is_err()
+    );
+    let link = directory.join("link.sock");
+    std::os::unix::fs::symlink(&socket, &link)?;
+    assert!(
+        UnixTarget::new(link.to_str().ok_or("non-UTF8 test path")?)?
+            .check_configurable()
+            .is_err()
+    );
+    let missing_parent = directory.join("absent").join("remap.sock");
+    assert!(
+        UnixTarget::new(missing_parent.to_str().ok_or("non-UTF8 test path")?)?
+            .check_configurable()
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_unix_target_connects_only_after_its_checks_pass() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let temporary = crate::storage::test_tempdir()?;
+    let socket = temporary.path().join("remap.sock");
+    let target = UnixTarget::new(socket.to_str().ok_or("non-UTF8 test path")?)?;
+    crate::transport::build_runtime()?.block_on(async {
+        assert!(
+            target.connect().await.is_err(),
+            "connected to a socket that does not exist"
+        );
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o777))?;
+        assert!(target.connect().await.is_err(), "connected to a world-writable socket");
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o700))?;
+        let _client = target.connect().await?;
+        let _server = listener.accept().await?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
 }
