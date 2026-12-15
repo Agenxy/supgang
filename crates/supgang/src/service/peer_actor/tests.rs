@@ -1,0 +1,299 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    net::SocketAddr,
+    time::Duration,
+};
+
+use super::{
+    ConnectionAdmission, CurrentConnection, OfferedConnection, PeerActorContext, PeerActorRegistry,
+    connection_admission, offered_connection, register_connection, send_closed_event, supervise_connection,
+};
+use crate::{
+    identity::RootIdentity,
+    ids::NodeId,
+    record::Capabilities,
+    revocation::SignedRevocationList,
+    service::{ConnectionOrigin, active::SessionAuthorization},
+    sync::SyncPage,
+};
+
+fn authorization() -> Result<SessionAuthorization, Box<dyn std::error::Error>> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_err(|_| "test clock is before the Unix epoch")?
+        .as_secs();
+    SessionAuthorization::new(now.saturating_add(60), now).ok_or_else(|| "fresh test authorization missing".into())
+}
+
+#[test]
+fn a_preferred_path_replaces_only_an_outbound_fallback() {
+    assert_eq!(
+        connection_admission(OfferedConnection::Preferred, CurrentConnection::Fallback, false),
+        ConnectionAdmission::ReplaceFallback
+    );
+    assert_eq!(
+        connection_admission(OfferedConnection::Preferred, CurrentConnection::Preferred, false),
+        ConnectionAdmission::Reject
+    );
+}
+
+#[test]
+fn both_ends_classify_the_same_reverse_direction_connection_as_fallback() {
+    let lower = NodeId::from_bytes([1; 32]);
+    let higher = NodeId::from_bytes([2; 32]);
+    assert_eq!(
+        offered_connection(lower, higher, ConnectionOrigin::Outbound),
+        OfferedConnection::Preferred
+    );
+    assert_eq!(
+        offered_connection(higher, lower, ConnectionOrigin::Inbound),
+        OfferedConnection::Preferred
+    );
+    assert_eq!(
+        offered_connection(higher, lower, ConnectionOrigin::Outbound),
+        OfferedConnection::Fallback
+    );
+    assert_eq!(
+        offered_connection(lower, higher, ConnectionOrigin::Inbound),
+        OfferedConnection::Fallback
+    );
+    assert_eq!(
+        connection_admission(OfferedConnection::Fallback, CurrentConnection::None, false),
+        ConnectionAdmission::Accept
+    );
+}
+
+#[test]
+fn connection_preference_is_symmetric_and_independent_of_roles() {
+    let lower = NodeId::from_bytes([1; 32]);
+    let higher = NodeId::from_bytes([2; 32]);
+    assert_eq!(
+        offered_connection(lower, higher, ConnectionOrigin::Outbound),
+        offered_connection(higher, lower, ConnectionOrigin::Inbound),
+    );
+    assert_eq!(
+        offered_connection(lower, higher, ConnectionOrigin::Inbound),
+        offered_connection(higher, lower, ConnectionOrigin::Outbound),
+    );
+}
+
+#[test]
+fn capacity_is_enforced_without_changing_connection_preference() {
+    let local = NodeId::from_bytes([1; 32]);
+    let peer = NodeId::from_bytes([2; 32]);
+    assert_eq!(
+        offered_connection(local, peer, ConnectionOrigin::Inbound),
+        OfferedConnection::Fallback
+    );
+    assert_eq!(
+        offered_connection(local, peer, ConnectionOrigin::Outbound),
+        OfferedConnection::Preferred
+    );
+    assert_eq!(
+        connection_admission(OfferedConnection::Fallback, CurrentConnection::None, true),
+        ConnectionAdmission::Reject
+    );
+}
+
+#[test]
+fn both_ends_retain_a_live_reverse_direction_connection() -> Result<(), Box<dyn std::error::Error>> {
+    crate::transport::build_runtime()?.block_on(async {
+        let server_identity = crate::transport::TransportIdentity::generate()?;
+        let server = quinn::Endpoint::server(server_identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let client_identity = crate::transport::TransportIdentity::generate()?;
+        let client = quinn::Endpoint::server(client_identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let accepting = server.clone();
+        let accepted = tokio::spawn(async move {
+            accepting
+                .accept()
+                .await
+                .ok_or("server endpoint closed")?
+                .await
+                .map_err(|error| error.to_string())
+        });
+        let client_connection = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.connect_with(
+                crate::transport::pinned_client_config(server_identity.key_id())?,
+                server.local_addr()?,
+                "supgang.invalid",
+            )?,
+        )
+        .await??;
+        let server_connection = accepted.await??;
+        let root = RootIdentity::generate()?;
+        let page = SyncPage {
+            contacts: Vec::new(),
+            reachability: Vec::new(),
+            revocations: SignedRevocationList::empty(&root, 1)?,
+        };
+        let lower = NodeId::from_bytes([1; 32]);
+        let higher = NodeId::from_bytes([2; 32]);
+        let (lower_pages, _lower_page_receiver) = tokio::sync::watch::channel(page.clone());
+        let (higher_pages, _higher_page_receiver) = tokio::sync::watch::channel(page);
+        let (lower_events, _lower_event_receiver) = tokio::sync::mpsc::channel(4);
+        let (higher_events, _higher_event_receiver) = tokio::sync::mpsc::channel(4);
+        let mut lower_active = BTreeMap::new();
+        let mut higher_active = BTreeMap::new();
+        let mut lower_fallbacks = BTreeSet::new();
+        let mut higher_fallbacks = BTreeSet::new();
+        let mut lower_tasks = tokio::task::JoinSet::new();
+        let mut higher_tasks = tokio::task::JoinSet::new();
+
+        register_connection(
+            server_connection.clone(),
+            authorization()?,
+            Capabilities::NONE,
+            higher,
+            ConnectionOrigin::Inbound,
+            VecDeque::new(),
+            &mut PeerActorRegistry {
+                local: lower,
+                active: &mut lower_active,
+                noncanonical_outbound: &mut lower_fallbacks,
+                known_networks: &[],
+                pages: &lower_pages,
+                events: &lower_events,
+                tasks: &mut lower_tasks,
+                interval: Duration::from_secs(30),
+                max_active_peers: 8,
+                update: None,
+                local_release: crate::release::ReleaseIdentity::local(),
+            },
+        );
+        register_connection(
+            client_connection.clone(),
+            authorization()?,
+            Capabilities::NONE,
+            lower,
+            ConnectionOrigin::Outbound,
+            VecDeque::new(),
+            &mut PeerActorRegistry {
+                local: higher,
+                active: &mut higher_active,
+                noncanonical_outbound: &mut higher_fallbacks,
+                known_networks: &[],
+                pages: &higher_pages,
+                events: &higher_events,
+                tasks: &mut higher_tasks,
+                interval: Duration::from_secs(30),
+                max_active_peers: 8,
+                update: None,
+                local_release: crate::release::ReleaseIdentity::local(),
+            },
+        );
+
+        assert!(lower_active.contains_key(&higher));
+        assert!(higher_active.contains_key(&lower));
+        assert!(lower_fallbacks.contains(&higher));
+        assert!(higher_fallbacks.contains(&lower));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(server_connection.close_reason().is_none());
+        assert!(client_connection.close_reason().is_none());
+
+        server.close(0_u8.into(), b"test complete");
+        client.close(0_u8.into(), b"test complete");
+        lower_tasks.shutdown().await;
+        higher_tasks.shutdown().await;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+}
+
+#[test]
+fn reconciliation_failure_closes_the_transport_and_all_sibling_listeners() -> Result<(), Box<dyn std::error::Error>> {
+    crate::transport::build_runtime()?.block_on(async {
+        let server_identity = crate::transport::TransportIdentity::generate()?;
+        let server = quinn::Endpoint::server(server_identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let client_identity = crate::transport::TransportIdentity::generate()?;
+        let client = quinn::Endpoint::server(client_identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let accepting = server.clone();
+        let accepted = tokio::spawn(async move {
+            accepting
+                .accept()
+                .await
+                .ok_or("server endpoint closed")?
+                .await
+                .map_err(|error| error.to_string())
+        });
+        let client_connection = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.connect_with(
+                crate::transport::pinned_client_config(server_identity.key_id())?,
+                server.local_addr()?,
+                "supgang.invalid",
+            )?,
+        )
+        .await??;
+        let server_connection = accepted.await??;
+        let server_connection_id = server_connection.stable_id();
+        let root = RootIdentity::generate()?;
+        let page = SyncPage {
+            contacts: Vec::new(),
+            reachability: Vec::new(),
+            revocations: SignedRevocationList::empty(&root, 1)?,
+        };
+        let (_page_sender, page_receiver) = tokio::sync::watch::channel(page);
+        let (_drain_sender, drain_receiver) = tokio::sync::watch::channel(false);
+        let (event_sender, mut event_receiver) = tokio::sync::mpsc::channel(4);
+        let peer = NodeId::from_bytes([9; 32]);
+        let mut actor_tasks = tokio::task::JoinSet::new();
+        actor_tasks.spawn(supervise_connection(PeerActorContext {
+            connection: server_connection,
+            peer,
+            initiator: false,
+            pages: page_receiver,
+            events: event_sender,
+            interval: Duration::from_secs(30),
+            update: None,
+            authorization: authorization()?,
+            tunnel_admission: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            draining: drain_receiver,
+            ended: std::sync::Arc::new(std::sync::OnceLock::new()),
+            deferred: VecDeque::new(),
+            local_release: crate::release::ReleaseIdentity::local(),
+            relay_capable: std::sync::Arc::default(),
+        }));
+
+        let (mut malformed, _receive) = client_connection.open_bi().await?;
+        malformed.write_all(&0_u32.to_be_bytes()).await?;
+        malformed.finish()?;
+        tokio::time::timeout(Duration::from_secs(2), client_connection.closed()).await?;
+        let closed_event = tokio::time::timeout(Duration::from_secs(2), event_receiver.recv())
+            .await?
+            .ok_or("closed event missing")?;
+        assert!(matches!(
+            closed_event,
+            super::PeerEvent::Closed { peer: closed_peer, connection_id }
+                if closed_peer == peer && connection_id == server_connection_id
+        ));
+        drop(closed_event);
+        tokio::time::timeout(Duration::from_secs(2), actor_tasks.join_next())
+            .await?
+            .ok_or("tracked connection task missing")??;
+        server.close(0_u8.into(), b"test complete");
+        client.close(0_u8.into(), b"test complete");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+}
+
+#[test]
+fn a_saturated_event_queue_cannot_retain_a_closed_connection_task() -> Result<(), Box<dyn std::error::Error>> {
+    crate::transport::build_runtime()?.block_on(async {
+        let (events, _receiver) = tokio::sync::mpsc::channel(1);
+        let peer = NodeId::from_bytes([5; 32]);
+        assert!(
+            events
+                .try_send(super::PeerEvent::Closed { peer, connection_id: 1 })
+                .is_ok()
+        );
+        assert!(
+            !send_closed_event(
+                &events,
+                super::PeerEvent::Closed { peer, connection_id: 2 },
+                Duration::from_millis(10),
+            )
+            .await
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+}

@@ -235,6 +235,10 @@ pub(super) fn introduce_active_pair(
     let Some(target_connection) = active.get(&target) else {
         return 0;
     };
+    // A relayed session has no observed network address to introduce.
+    if requester_connection.is_relayed() || target_connection.is_relayed() {
+        return 0;
+    }
     let to_requester = RendezvousMessage::Offer {
         rendezvous_id,
         target,

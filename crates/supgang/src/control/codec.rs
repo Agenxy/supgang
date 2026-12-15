@@ -3,8 +3,8 @@
 use super::{
     ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_AGENT_KEYGEN, REQUEST_AGENT_SIGN,
     REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSURES, REQUEST_MAGIC, REQUEST_PEERS, REQUEST_RELAY_GRANT,
-    REQUEST_RELAY_REVOKE, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS, REQUEST_TUNNEL_LIMITS,
-    REQUEST_UPDATE,
+    REQUEST_RELAY_REVOKE, REQUEST_RELAY_STATUS, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS,
+    REQUEST_TUNNEL_LIMITS, REQUEST_UPDATE,
 };
 use crate::relay_grant::GrantRequest;
 
@@ -59,6 +59,7 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
         }
         ControlRequest::Restart => bytes.push(REQUEST_RESTART),
         ControlRequest::Exposures => bytes.push(REQUEST_EXPOSURES),
+        ControlRequest::RelayStatus => bytes.push(REQUEST_RELAY_STATUS),
         ControlRequest::Status => bytes.push(REQUEST_STATUS),
         ControlRequest::Peers => bytes.push(REQUEST_PEERS),
         ControlRequest::Resolve(node_id) => {
@@ -229,6 +230,7 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
         }
         REQUEST_RESTART if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Restart),
         REQUEST_EXPOSURES if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Exposures),
+        REQUEST_RELAY_STATUS if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::RelayStatus),
         REQUEST_STATUS if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Status),
         REQUEST_PEERS if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Peers),
         REQUEST_RESOLVE if bytes.len() == REQUEST_MAGIC.len() + 1 + 32 => {

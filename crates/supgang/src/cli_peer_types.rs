@@ -37,7 +37,13 @@ pub struct PeerRow {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PeerConnection {
     /// Canonical remote socket, distinct from the peer's advertised candidates.
-    pub remote_address: String,
+    /// Absent for a relayed connection, which has no network path of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_address: Option<String>,
+    /// How the connection reaches the peer: direct, or relayed through a named
+    /// member (ADR 0016). Absent from older services.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<PeerRoute>,
     /// Number of UDP datagrams received on this connection.
     pub received_datagrams: u64,
     /// Number of UDP datagrams sent on this connection.
@@ -54,6 +60,59 @@ pub struct PeerConnection {
     /// Absent from older services.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel_limit: Option<usize>,
+}
+
+/// How an authenticated connection reaches its peer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PeerRoute {
+    /// Over a network path of its own.
+    Direct,
+    /// Inside a flow that a granted member relays; the relay carries only
+    /// end-to-end encrypted packets.
+    Relayed {
+        /// The member relaying the connection.
+        relay: RelayIdentity,
+    },
+}
+
+/// The member relaying a connection, by identity and signed name only.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RelayIdentity {
+    /// The relay's stable node identity.
+    pub node_id: String,
+    /// The relay's signed display name, when this computer knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl PeerRoute {
+    /// The route of a direct connection, or of one relayed through `relay`.
+    #[must_use]
+    pub fn of(relay: RouteRelay, names: &std::collections::BTreeMap<String, String>) -> Self {
+        let node_id = match relay {
+            RouteRelay::Direct => return Self::Direct,
+            RouteRelay::Via(node) => node.to_string(),
+            RouteRelay::Detached => "unknown".to_owned(),
+        };
+        Self::Relayed {
+            relay: RelayIdentity {
+                name: names.get(&node_id).cloned(),
+                node_id,
+            },
+        }
+    }
+}
+
+/// What a connection's route is known to be, before names are looked up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RouteRelay {
+    /// Not relayed.
+    Direct,
+    /// Relayed through this member.
+    Via(crate::ids::NodeId),
+    /// Relayed, but the flow has already detached from its relay.
+    Detached,
 }
 
 /// One QUIC path's congestion and loss state at the time of the read.

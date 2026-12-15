@@ -27,10 +27,12 @@ use super::make_local_contact;
 
 mod completion;
 mod recovery;
+mod relayed;
 pub(super) use completion::finish_ready_sessions;
 #[cfg(test)]
 use recovery::eligible_hints;
 use recovery::{on_link_bypass_candidates, recovery_candidates};
+pub(super) use relayed::schedule_remembered_peer;
 
 pub(super) struct LiveSessionState<'a> {
     pub(super) update: Option<&'a PeerUpdateContext>,
@@ -305,6 +307,7 @@ impl LiveSessionState<'_> {
         let old = selected_old.and_then(|_| self.active.remove(&exchange.peer));
         let connection_id = connection.stable_id();
         let route = (connection.remote_address(), connection.local_ip());
+        let relay = self.update.and_then(|update| update.relay.as_ref()?.relay_for(route.0));
         let authenticated_contact = exchange
             .contacts
             .last()
@@ -349,10 +352,13 @@ impl LiveSessionState<'_> {
         if let Some(old) = old {
             self.draining.begin(exchange.peer, old, tokio::time::Instant::now());
         }
-        if let Some(contact) = authenticated_contact.as_ref()
-            && let Some(active) = self.active.get_mut(&exchange.peer)
-        {
-            active.bind_authority_record(&contact.endpoint.record);
+        if let Some(active) = self.active.get_mut(&exchange.peer) {
+            if let Some(contact) = authenticated_contact.as_ref() {
+                active.bind_authority_record(&contact.endpoint.record);
+            }
+            if let Some(relay) = relay {
+                active.set_relay(relay);
+            }
         }
         merge_received_revocations(
             self.local_state,
@@ -368,7 +374,9 @@ impl LiveSessionState<'_> {
             return Ok(());
         }
         let _directory_changed = import_received(self.directory, exchange.contacts, now)?;
-        if let Some(contact) = authenticated_contact {
+        // A relayed session's flow address is neither a route nor an observation.
+        let relayed = crate::relay_flow::socket::is_flow_address(route.0);
+        if let Some(contact) = authenticated_contact.filter(|_| !relayed) {
             self.directory.remember_authenticated_route(
                 &self.local_state.identity().device,
                 &contact,
@@ -378,7 +386,9 @@ impl LiveSessionState<'_> {
             )?;
         }
         let mut reachability = exchange.reachability;
-        reachability.push(exchange.local_reachability);
+        if !relayed {
+            reachability.push(exchange.local_reachability);
+        }
         let _claims_changed = import_received_reachability(self.directory, reachability, now);
         let page = gossip_page(
             self.local_contact,
@@ -438,7 +448,7 @@ pub(super) async fn cancel_pending_replacements(
     replacements.clear();
 }
 
-pub(super) fn schedule_remembered_peer(
+fn schedule_direct_peer(
     endpoint: &Endpoint,
     dial_cursor: &mut usize,
     device: &Arc<DeviceIdentity>,
@@ -492,7 +502,7 @@ pub(super) fn schedule_remembered_peer(
         recovery_candidates(hints, &networks, peer_cycle)
     };
     let quality_replacement = live.quality.wants_replacement(*target, now);
-    if let Some(active) = live.active.get(target) {
+    if let Some(active) = live.active.get(target).filter(|active| !active.is_relayed()) {
         // A connected peer is dialled only over a directly attached path,
         // unless its live path is measurably degraded. Never redial its same
         // address as a candidate for a quality replacement.

@@ -45,6 +45,7 @@ mod local_control;
 mod path_quality;
 mod peer_actor;
 mod relay_grants;
+mod relay_path;
 mod release_awareness;
 mod rendezvous;
 mod replacement_proof;
@@ -318,6 +319,14 @@ async fn service_loop(
     let relay_grants =
         relay_grants::RelayGrantRuntime::load(state_directory, &local_state.identity().root_verifying_key);
     update_context.relay_grants = Some(relay_grants.subscribe());
+    let relay_path = relay_path::RelayPath::new(
+        &transport_identity,
+        local_state.identity(),
+        Arc::clone(&update_context.state_directory),
+        relay_grants.subscribe(),
+    )?;
+    update_context.relay = Some(relay_path.clone());
+    let _relay_guard = relay_path.start_guard();
     let mut tunnel_tasks = tokio::task::JoinSet::new();
     let mut sign_tasks = tokio::task::JoinSet::new();
     let mut update_delivery = UpdateDeliveryQueue::open(state_directory, unix_time()?)?;
@@ -419,6 +428,7 @@ async fn service_loop(
             },
         )?;
         reap_ready_tasks(&mut actor_tasks)?;
+        relay_path.refresh(&active, local_state, directory);
         reap_ready_tasks(&mut tunnel_tasks)?;
         reap_ready_tasks(&mut sign_tasks)?;
         let mut unused_outbound_slot = false;
@@ -558,7 +568,7 @@ async fn service_loop(
         ));
         let activity = poll_control_or_incoming(
             control_listener,
-            endpoint.accept(),
+            relay_path::accept_any(&endpoint, Some(&relay_path)),
             wait,
             local_state,
             directory,
@@ -577,6 +587,7 @@ async fn service_loop(
                 anchor_mode,
                 tunnels: &tunnels,
                 relay_grants: &relay_grants,
+                relay_path: Some(&relay_path),
                 tunnel_tasks: &mut tunnel_tasks,
                 sign_tasks: &mut sign_tasks,
                 recent_connections: history.events(),

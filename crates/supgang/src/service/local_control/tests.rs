@@ -78,6 +78,7 @@ async fn exercise_control_dispatch(body: Option<&[u8]>, expect_status: bool) -> 
                 anchor_mode: false,
                 tunnels: &tunnels,
                 relay_grants: &relay_grants,
+                relay_path: None,
                 tunnel_tasks: &mut tunnel_tasks,
                 sign_tasks: &mut sign_tasks,
                 recent_connections: Vec::new(),

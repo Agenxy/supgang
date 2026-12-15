@@ -29,6 +29,7 @@ pub(in crate::service) fn finish_ready_sessions(
                 completed.registered_old,
             )?;
             if inbound
+                && !crate::relay_flow::socket::is_flow_address(source)
                 && !live.local_state.revocations().contains(&peer)
                 && SessionAuthorization::new(expires_at, unix_time()?).is_some()
             {

@@ -34,6 +34,12 @@ struct StatusOutput {
     serial: u64,
     issued_at: Option<u64>,
     grants: Vec<GrantRow>,
+    /// The owner's local switch, `on` or `off`; no remote input changes it.
+    relay_serving_setting: &'static str,
+    /// Whether this computer relays now: `on`, `no-grant`, or `off`.
+    serving: String,
+    /// Live counters from the running service; absent while it is stopped.
+    runtime: Option<control::RelayRuntime>,
 }
 
 #[derive(Debug, Serialize)]
@@ -146,6 +152,30 @@ fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mu
         return render_json(&result, output, error);
     }
     let written = (|| -> std::io::Result<()> {
+        writeln!(
+            output,
+            "Relay serving here: {} (local setting {}).",
+            result.serving, result.relay_serving_setting
+        )?;
+        if let Some(runtime) = &result.runtime {
+            writeln!(
+                output,
+                "  {}/{} flows, {} relayed inbound, {} shed{}{}",
+                runtime.active_flows,
+                runtime.flow_limit,
+                runtime.relayed_inbound_flows,
+                runtime.shed,
+                if runtime.shedding { ", shedding" } else { "" },
+                if runtime.load_guard_tripped {
+                    ", load guard tripped"
+                } else {
+                    ""
+                },
+            )?;
+            for (code, count) in &runtime.refusals {
+                writeln!(output, "  refused {count} with {code}")?;
+            }
+        }
         if result.grants.is_empty() {
             writeln!(
                 output,
@@ -185,7 +215,7 @@ fn read_status(state_directory: &Path) -> Result<StatusOutput, String> {
         .map_err(|error| error.to_string())?;
     let names = cli_control::peers_snapshot(state_directory).ok();
     let now = unix_time()?;
-    let grants = held.as_ref().map_or_default(|signed| {
+    let grants: Vec<GrantRow> = held.as_ref().map_or_default(|signed| {
         signed
             .list
             .grants
@@ -212,12 +242,34 @@ fn read_status(state_directory: &Path) -> Result<StatusOutput, String> {
             })
             .collect()
     });
+    let setting = crate::settings::load(state_directory)
+        .map_err(|error| error.to_string())?
+        .relay_serving();
+    let runtime = match control::request(state_directory, ControlRequest::RelayStatus) {
+        Ok(Some(ControlReply::RelayRuntime { value })) => Some(value),
+        Ok(Some(ControlReply::Error { message, .. })) => return Err(message),
+        Ok(Some(_)) => return Err("local service returned an unexpected response".to_owned()),
+        Ok(None) => None,
+        Err(control_error) => return Err(control_error.to_string()),
+    };
+    let held_here = grants.iter().any(|grant| grant.this_computer && grant.current);
+    let serving = runtime.as_ref().map_or_else(
+        || match (setting, held_here) {
+            (false, _) => "off".to_owned(),
+            (true, false) => "no-grant".to_owned(),
+            (true, true) => "on".to_owned(),
+        },
+        |runtime| runtime.serving.clone(),
+    );
     Ok(StatusOutput {
         schema: "supgang.relay-status/v1",
         status: "ok",
         serial: held.as_ref().map_or(0, |signed| signed.list.serial),
         issued_at: held.as_ref().map(|signed| signed.list.issued_at),
         grants,
+        relay_serving_setting: if setting { "on" } else { "off" },
+        serving,
+        runtime,
     })
 }
 

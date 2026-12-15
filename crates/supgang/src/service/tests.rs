@@ -13,6 +13,7 @@ mod forward;
 mod lossy_path;
 mod production;
 mod relay_grant_sync;
+mod relay_path;
 mod release_awareness;
 mod scenarios;
 mod sim_harness;

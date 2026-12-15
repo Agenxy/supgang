@@ -440,14 +440,18 @@ fn write_connection_line(
     connection: &crate::cli_peer_types::PeerConnection,
     output: &mut dyn Write,
 ) -> std::io::Result<()> {
+    let path = match (&connection.route, &connection.remote_address) {
+        (Some(crate::cli_peer_types::PeerRoute::Relayed { relay }), _) => format!(
+            "relay {} (relayed connection)",
+            relay.name.as_deref().unwrap_or(&relay.node_id)
+        ),
+        (_, Some(address)) => format!("{address} (current connection)"),
+        (_, None) => "current connection".to_owned(),
+    };
     if let (Some(active), Some(limit)) = (connection.active_tunnels, connection.tunnel_limit) {
-        writeln!(
-            output,
-            "  using  {} (current connection), {active}/{limit} tunnels",
-            connection.remote_address
-        )
+        writeln!(output, "  using  {path}, {active}/{limit} tunnels")
     } else {
-        writeln!(output, "  using  {} (current connection)", connection.remote_address)
+        writeln!(output, "  using  {path}")
     }
 }
 

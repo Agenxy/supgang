@@ -48,6 +48,7 @@ pub(crate) mod platform_service;
 pub mod profile;
 pub mod reachability;
 pub mod record;
+pub mod relay_flow;
 pub mod relay_grant;
 pub mod release;
 pub mod rendezvous;

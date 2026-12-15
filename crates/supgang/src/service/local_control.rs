@@ -110,6 +110,10 @@ pub(super) fn import_received_reachability(
         .into_iter()
         .take(crate::reachability::MAX_REACHABILITY_CLAIMS.saturating_add(1))
     {
+        // A relayed flow's synthetic address is never reachability evidence.
+        if crate::relay_flow::socket::is_flow_address(claim.address) {
+            continue;
+        }
         changed |= directory.import_reachability(claim, now).unwrap_or(false);
     }
     changed
@@ -207,6 +211,7 @@ pub(super) struct ControlView<'a> {
     pub anchor_mode: bool,
     pub tunnels: &'a super::tunnel::TunnelRuntime,
     pub relay_grants: &'a super::relay_grants::RelayGrantRuntime,
+    pub relay_path: Option<&'a super::relay_path::RelayPath>,
     pub tunnel_tasks: &'a mut tokio::task::JoinSet<()>,
     pub sign_tasks: &'a mut tokio::task::JoinSet<()>,
     pub recent_connections: Vec<crate::control::ConnectionEvent>,
@@ -265,6 +270,7 @@ async fn handle_control(
         anchor_mode,
         tunnels,
         relay_grants,
+        relay_path,
         tunnel_tasks,
         sign_tasks,
         recent_connections,
@@ -411,6 +417,11 @@ async fn handle_control(
                 if let Some(this_computer) = value.this_computer.as_mut() {
                     this_computer.release = Some(crate::release::ReleaseInfo::from(&config.release_identity));
                 }
+                let names = value
+                    .peers
+                    .iter()
+                    .map(|peer| (peer.node_id.clone(), peer.name.clone()))
+                    .collect::<BTreeMap<_, _>>();
                 for peer in &mut value.peers {
                     let connection = NodeId::from_str(&peer.node_id)
                         .ok()
@@ -424,9 +435,17 @@ async fn handle_control(
                         .map(crate::release::ReleaseInfo::from);
                     peer.connection = connection.map(|connection| {
                         let statistics = connection.stats();
+                        let relay = match (connection.is_relayed(), connection.relay()) {
+                            (false, _) => crate::cli_peer_types::RouteRelay::Direct,
+                            (true, Some(relay)) => crate::cli_peer_types::RouteRelay::Via(relay),
+                            (true, None) => crate::cli_peer_types::RouteRelay::Detached,
+                        };
                         crate::cli_peer_types::PeerConnection {
-                            remote_address: crate::candidate::canonical_socket_address(connection.remote_address())
-                                .to_string(),
+                            // A relayed session's flow address is local bookkeeping: never shown.
+                            remote_address: (!connection.is_relayed()).then(|| {
+                                crate::candidate::canonical_socket_address(connection.remote_address()).to_string()
+                            }),
+                            route: Some(crate::cli_peer_types::PeerRoute::of(relay, &names)),
                             received_datagrams: statistics.udp_rx.datagrams,
                             sent_datagrams: statistics.udp_tx.datagrams,
                             path: Some((&statistics.path).into()),
@@ -490,6 +509,14 @@ async fn handle_control(
             .map_or_else(
                 |error| ControlReply::error(error.to_string()),
                 |now| relay_grants.change_from_control(state_directory, local_state, change.into_change(now), now),
+            )
+            .into_unchanged(),
+        Ok(Ok(ControlRequest::RelayStatus)) => relay_path
+            .map_or_else(
+                || ControlReply::error("this service has no relay runtime".to_owned()),
+                |path| ControlReply::RelayRuntime {
+                    value: path.runtime_status(),
+                },
             )
             .into_unchanged(),
         Ok(Ok(ControlRequest::Update { target, digest })) => {
