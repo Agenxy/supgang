@@ -98,6 +98,7 @@ impl LoopState {
                 anchor_mode: false,
                 tunnels: &self.tunnels,
                 relay_grants: &self.relay_grants,
+                relay_path: None,
                 tunnel_tasks: &mut self.tunnel_tasks,
                 sign_tasks: &mut self.sign_tasks,
                 recent_connections: Vec::new(),

@@ -105,3 +105,37 @@ fn a_live_connection_address_remains_visible_after_address_reports_expire() -> R
     }
     Ok(())
 }
+
+#[test]
+fn a_relayed_connection_line_names_the_relay_not_an_address() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::cli_peer_types::{PeerConnection, PeerRoute, RelayIdentity};
+    let mut connection = PeerConnection {
+        remote_address: None,
+        route: Some(PeerRoute::Relayed {
+            relay: RelayIdentity {
+                node_id: "ab".repeat(32),
+                name: Some("pro".to_owned()),
+            },
+        }),
+        received_datagrams: 1,
+        sent_datagrams: 1,
+        path: None,
+        active_tunnels: Some(1),
+        tunnel_limit: Some(4),
+    };
+    let mut output = Vec::new();
+    super::write_connection_line(&connection, &mut output)?;
+    assert_eq!(
+        String::from_utf8(output)?,
+        "  using  relay pro (relayed connection), 1/4 tunnels\n"
+    );
+    connection.route = Some(PeerRoute::Direct);
+    connection.remote_address = Some("192.0.2.1:44330".to_owned());
+    let mut output = Vec::new();
+    super::write_connection_line(&connection, &mut output)?;
+    assert_eq!(
+        String::from_utf8(output)?,
+        "  using  192.0.2.1:44330 (current connection), 1/4 tunnels\n"
+    );
+    Ok(())
+}

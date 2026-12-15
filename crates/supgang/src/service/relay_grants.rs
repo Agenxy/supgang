@@ -5,7 +5,15 @@
 //! list that fails verification is dropped, because closing a valid session on
 //! bad advisory input would make version skew a denial primitive.
 
-use std::{io::Write as _, path::Path, sync::Arc, time::Duration};
+use std::{
+    io::Write as _,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use ed25519_dalek::VerifyingKey;
 use quinn::{Connection, RecvStream, SendStream};
@@ -128,14 +136,15 @@ impl RelayGrantRuntime {
 }
 
 /// Announces the held list on admission, on change, and every minute, and
-/// pulls a newer list from a peer that announces one. Never returns while the
-/// connection is open, and never closes it.
+/// pulls a newer list from a peer that announces one. The first announcement
+/// also marks the peer as a runtime that accepts relay streams. Never returns
+/// while the connection is open, and never closes it.
 pub(super) async fn sync_loop(
     connection: Connection,
     peer: NodeId,
     mut held: tokio::sync::watch::Receiver<HeldGrants>,
     mut announcements: tokio::sync::mpsc::Receiver<Announcement>,
-    events: tokio::sync::mpsc::Sender<PeerEvent>,
+    (events, relay_capable): (tokio::sync::mpsc::Sender<PeerEvent>, Arc<AtomicBool>),
 ) {
     let connection_id = connection.stable_id();
     let mut next_pull = tokio::time::Instant::now();
@@ -164,6 +173,7 @@ pub(super) async fn sync_loop(
                     std::future::pending::<()>().await;
                     return;
                 };
+                relay_capable.store(true, Ordering::Release);
                 wanted = wanted.max(announcement.serial);
             }
             () = tokio::time::sleep_until(next_pull), if wanted > have => {
@@ -198,7 +208,7 @@ pub(super) async fn sync_if_held(
     peer: NodeId,
     held: Option<tokio::sync::watch::Receiver<HeldGrants>>,
     announcements: tokio::sync::mpsc::Receiver<Announcement>,
-    events: tokio::sync::mpsc::Sender<PeerEvent>,
+    events: (tokio::sync::mpsc::Sender<PeerEvent>, Arc<AtomicBool>),
 ) {
     match held {
         Some(held) => sync_loop(connection, peer, held, announcements, events).await,

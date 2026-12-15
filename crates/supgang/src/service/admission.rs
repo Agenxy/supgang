@@ -89,6 +89,16 @@ pub(super) fn schedule_admitted_incoming(
     priority_tasks: &mut tokio::task::JoinSet<super::SessionTaskResult>,
     live: &super::LiveSessionState<'_>,
 ) {
+    // A relayed flow was admitted by the target's relay budget and arrives
+    // over an authenticated member session, not from a network source.
+    if crate::relay_flow::socket::is_flow_address(incoming.remote_address()) {
+        if tasks.len() >= super::MAX_PENDING_INBOUND_SESSIONS {
+            incoming.refuse();
+        } else {
+            super::live_session::schedule_incoming_peer(incoming, None, device, tasks, live);
+        }
+        return;
+    }
     if !incoming.remote_address_validated() {
         let _retry_result = incoming.retry();
         return;

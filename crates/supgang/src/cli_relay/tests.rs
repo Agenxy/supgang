@@ -86,3 +86,55 @@ fn the_root_holder_grants_lists_and_revokes_the_relay_role_offline() -> TestResu
     assert_eq!(status.get("grants"), Some(&serde_json::json!([])));
     Ok(())
 }
+
+#[test]
+fn the_local_switch_turns_relay_serving_off_despite_a_grant() -> TestResult {
+    let temporary = crate::storage::test_tempdir()?;
+    let state_path = temporary.path().join("state");
+    let founder = crate::state::initialize(&state_path)?;
+    let node = founder.identity().device.node_id().to_string();
+    drop(founder);
+    let path = state_path.to_str().ok_or("non-UTF8 test state")?;
+
+    // Serving is on only once a grant exists; no runtime means stopped.
+    let (ok, empty) = run_json(&["supgang", "--state-dir", path, "--json", "relay", "status"])?;
+    assert!(ok, "{empty}");
+    assert_eq!(empty.get("serving"), Some(&serde_json::json!("no-grant")));
+    assert_eq!(empty.get("relay_serving_setting"), Some(&serde_json::json!("on")));
+    assert_eq!(empty.get("runtime"), Some(&serde_json::Value::Null));
+    let (ok, granted) = run_json(&["supgang", "--state-dir", path, "--json", "relay", "grant", &node])?;
+    assert!(ok, "{granted}");
+    let (ok, status) = run_json(&["supgang", "--state-dir", path, "--json", "relay", "status"])?;
+    assert!(ok, "{status}");
+    assert_eq!(status.get("serving"), Some(&serde_json::json!("on")));
+
+    // The owner's local switch turns serving off despite the grant.
+    let (ok, saved) = run_json(&[
+        "supgang",
+        "--state-dir",
+        path,
+        "--json",
+        "config",
+        "set",
+        "--relay-serving",
+        "off",
+    ])?;
+    assert!(ok, "{saved}");
+    assert_eq!(saved.get("relay_serving"), Some(&serde_json::json!("off")));
+    let (ok, status) = run_json(&["supgang", "--state-dir", path, "--json", "relay", "status"])?;
+    assert!(ok, "{status}");
+    assert_eq!(status.get("serving"), Some(&serde_json::json!("off")));
+    assert_eq!(status.get("relay_serving_setting"), Some(&serde_json::json!("off")));
+    let (ok, _) = run_json(&[
+        "supgang",
+        "--state-dir",
+        path,
+        "--json",
+        "config",
+        "set",
+        "--relay-serving",
+        "on",
+    ])?;
+    assert!(ok);
+    Ok(())
+}

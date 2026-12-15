@@ -251,6 +251,7 @@ fn reconciliation_failure_closes_the_transport_and_all_sibling_listeners() -> Re
             ended: std::sync::Arc::new(std::sync::OnceLock::new()),
             deferred: VecDeque::new(),
             local_release: crate::release::ReleaseIdentity::local(),
+            relay_capable: std::sync::Arc::default(),
         }));
 
         let (mut malformed, _receive) = client_connection.open_bi().await?;

@@ -14,6 +14,7 @@ struct SettingsOutput {
     schema: &'static str,
     status: &'static str,
     address_history: usize,
+    relay_serving: &'static str,
     source: &'static str,
     applies_on: &'static str,
 }
@@ -30,12 +31,13 @@ pub fn config(
             Ok(settings) => (settings, "settings-or-default"),
             Err(settings_error) => return render_error(json, &settings_error.to_string(), output, error),
         },
-        Some(ConfigCommand::Set { address_history }) => {
-            match settings::set_address_history(state_directory, usize::from(*address_history)) {
-                Ok(settings) => (settings, "settings.toml"),
-                Err(settings_error) => return render_error(json, &settings_error.to_string(), output, error),
-            }
-        }
+        Some(ConfigCommand::Set {
+            address_history,
+            relay_serving,
+        }) => match settings::update(state_directory, address_history.map(usize::from), *relay_serving) {
+            Ok(settings) => (settings, "settings.toml"),
+            Err(settings_error) => return render_error(json, &settings_error.to_string(), output, error),
+        },
     };
     render_settings(result, source, json, output, error)
 }
@@ -51,6 +53,7 @@ fn render_settings(
         schema: "supgang.settings/v1",
         status: "ok",
         address_history: settings.address_history(),
+        relay_serving: if settings.relay_serving() { "on" } else { "off" },
         source,
         applies_on: "next-service-start",
     };
@@ -58,8 +61,8 @@ fn render_settings(
         render_json(&result, output, error)
     } else if writeln!(
         output,
-        "Saved peer address history: {}\nRestart the service to apply saved settings.",
-        result.address_history
+        "Saved peer address history: {}\nRelay serving: {} (applies at once)\nRestart the service to apply the address history.",
+        result.address_history, result.relay_serving
     )
     .is_ok()
     {
