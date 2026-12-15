@@ -119,7 +119,8 @@ pub(super) fn publish(context: &mut RootContext<'_>, hours: u16, port: u16) -> O
     }
     if port != context.config.listen.port() {
         return Ok(refusal(format!(
-            "the running service listens on UDP port {}; publish with that port, or stop the service first",
+            "the running service listens on UDP port {}; publish with `--port {}`, or stop the service with `supgang service stop` (or restart it on the port you want) and publish again",
+            context.config.listen.port(),
             context.config.listen.port()
         )));
     }

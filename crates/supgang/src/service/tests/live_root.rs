@@ -22,7 +22,9 @@ const RETRY: Duration = Duration::from_secs(super::super::DEFAULT_RETRY_SECONDS)
 /// became known, plus a LAN handshake.
 const ONE_RETRY_WINDOW: Duration = Duration::from_secs(super::super::DEFAULT_RETRY_SECONDS + 5);
 /// Remembered members that are switched off, as a lab's spare machines and
-/// travelling laptops are. Recovery round-robins one of them per boundary.
+/// travelling laptops are. Recovery round-robins one of them per boundary;
+/// with the new member placed last in that order, its turn comes only after
+/// all of them, minutes after the window the test allows.
 const OFFLINE_MEMBERS: usize = 23;
 
 fn lab_site() -> SiteSpec {
@@ -69,6 +71,9 @@ fn a_member_invited_and_imported_while_the_root_holder_runs_connects_within_one_
     let contact = fleet.live_publish(mini)?;
     let root = fleet.computer(0)?;
     let node = fleet.computer(mini)?.node;
+    // The round robin, left alone, reaches the new member last: only the
+    // prompt dial for a newly known peer can meet the window.
+    fleet.dial_last(0, node)?;
     let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new("ssh")?);
     let refusal = control::connect_service(&root.path, node, name).err();
     assert_eq!(refusal.as_deref(), Some(control::PEER_NOT_YET_CONNECTED));

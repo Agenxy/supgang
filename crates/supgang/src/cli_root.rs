@@ -110,7 +110,7 @@ pub fn publish(
         return match control::request(state_directory, ControlRequest::Status) {
             Ok(None) => Live::Stopped,
             Ok(Some(_)) => Live::Done(Err(
-                "the running service publishes the endpoints it serves on; omit --endpoints, or stop the service first"
+                "the running service publishes the endpoints it serves on; omit --endpoints, or stop the service with `supgang service stop` and publish again"
                     .to_owned(),
             )),
             Err(error) => Live::Done(Err(error.to_string())),

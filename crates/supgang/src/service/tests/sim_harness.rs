@@ -210,6 +210,17 @@ impl Fleet {
         }
     }
 
+    /// Makes one computer's recovery round robin visit `peer` last.
+    pub(super) fn dial_last(&self, index: usize, peer: NodeId) -> Result<(), Error> {
+        *self
+            .computer(index)?
+            .controls
+            .dial_last
+            .lock()
+            .map_err(|_| std::io::Error::other("dial order poisoned"))? = Some(peer);
+        Ok(())
+    }
+
     /// Blocks one running computer's service loop for `stall` and returns
     /// once the loop is inside the stall.
     pub(super) fn stall(&self, index: usize, stall: Duration) -> Result<(), Error> {

@@ -13,7 +13,8 @@ All notable project changes are recorded here.
   service gets an "update the service" error. Fix #85: a peer that becomes known or authorized while
   the service runs is dialled at the next shared retry boundary instead of waiting its turn behind
   every switched-off member, and `connect` calls a peer never connected since start "not yet
-  connected" rather than "reconnecting".
+  connected" rather than "reconnecting". A `connect` from an older CLI does not know that message and
+  fails at once instead of waiting; the CLI and the service ship as one binary.
 - Answer read-only local-control requests (`status`, `peers`, `resolve`, `exposures`) from a snapshot on a
   dedicated control thread, so they reply in milliseconds even while the service loop is busy with a
   network reset or a journal write. Remap's 5 s `resolve` intermittently failed with "Supgang did not

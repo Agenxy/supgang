@@ -480,10 +480,11 @@ pub(super) fn schedule_remembered_peer(
     // A peer that became known or authorized while running is dialled at
     // this boundary, ahead of the round robin, and does not advance it.
     let owed = fresh.take(&peers);
-    let (target, hints) = match owed {
-        Some(peer) => peers.get_key_value(&peer)?,
-        None => peers.iter().nth(round % peer_count.max(1))?,
-    };
+    let order = peers.keys().copied().collect::<Vec<_>>();
+    #[cfg(test)]
+    let order = super::test_controls::round_robin_order(order);
+    let selected = owed.or_else(|| order.get(round % peer_count.max(1)).copied())?;
+    let (target, hints) = peers.get_key_value(&selected)?;
     let peer_cycle = if owed.is_some() { 0 } else { round / peer_count.max(1) };
     let bypass_record = live.directory.usable(target, unix_now).and_then(|contact| {
         let record = &contact.endpoint.record;
