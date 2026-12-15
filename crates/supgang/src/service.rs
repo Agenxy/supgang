@@ -236,7 +236,7 @@ pub fn run_with_ready(
         service_loop(
             endpoint,
             transport_identity,
-            &control_listener,
+            control_listener,
             state_directory.as_ref(),
             &mut local_state,
             &mut directory,
@@ -249,7 +249,7 @@ pub fn run_with_ready(
 async fn service_loop(
     endpoint: Endpoint,
     transport_identity: TransportIdentity,
-    control_listener: &ControlListener,
+    control_listener: ControlListener,
     state_directory: &Path,
     local_state: &mut LocalState,
     directory: &mut PeerDirectory,
@@ -334,7 +334,12 @@ async fn service_loop(
     let mut path_quality = path_quality::PathQualityWatch::default();
     let mut history = history::ConnectionHistory::default();
     let mut release_log = crate::release::ReleaseNoticeLog::new();
+    let (control_publisher, control_snapshots) = local_control::ControlPublisher::new();
+    let (control_forward, mut forwarded_control) = tokio::sync::mpsc::channel(local_control::CONTROL_FORWARD_QUEUE);
+    let control_acceptor = local_control::ControlAcceptor::start(control_listener, control_snapshots, control_forward)?;
     loop {
+        #[cfg(test)]
+        test_controls::stall_loop_if_requested();
         if restart_requested || stop_if_requested(&mut shutdown, &endpoint).await {
             break;
         }
@@ -567,7 +572,7 @@ async fn service_loop(
             config.automatic_interface_refresh.then_some(next_interface_refresh),
         ));
         let activity = poll_control_or_incoming(
-            control_listener,
+            &mut forwarded_control,
             relay_path::accept_any(&endpoint, Some(&relay_path)),
             wait,
             local_state,
@@ -593,6 +598,7 @@ async fn service_loop(
                 recent_connections: history.events(),
                 config: &mut config,
                 transport_identity: &transport_identity,
+                publisher: &control_publisher,
             },
         )
         .await?;
@@ -643,6 +649,7 @@ async fn service_loop(
             );
         }
     }
+    drop(control_acceptor);
     endpoint.close(0_u8.into(), b"service handoff");
     inbound_tasks.shutdown().await;
     priority_inbound_tasks.shutdown().await;

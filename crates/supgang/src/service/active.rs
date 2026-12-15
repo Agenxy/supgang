@@ -213,11 +213,7 @@ impl ActiveConnection {
         crate::relay_flow::socket::is_flow_address(self.connection.remote_address())
     }
 
-    /// The relay carrying this session, for output; never an address.
-    pub(super) const fn relay(&self) -> Option<NodeId> {
-        self.relay
-    }
-
+    /// Records the relay carrying this session, shown by node ID, never by address.
     pub(super) const fn set_relay(&mut self, relay: NodeId) {
         self.relay = Some(relay);
     }
@@ -234,6 +230,61 @@ impl ActiveConnection {
 
     pub(super) const fn can_introduce(&self) -> bool {
         self.capabilities.contains(Capabilities::INTRODUCER)
+    }
+}
+
+/// What a read-only control reply needs from one live connection. It holds no
+/// drain sender, so a published copy never keeps a peer actor alive; the QUIC
+/// handle reports live close state and path statistics at answer time.
+#[derive(Clone)]
+pub(super) struct ConnectionView {
+    connection: Connection,
+    authorization: SessionAuthorization,
+    tunnel_admission: Arc<tokio::sync::Semaphore>,
+    tunnel_limit: usize,
+    peer_release: Option<crate::release::ReleaseIdentity>,
+    route: crate::cli_peer_types::RouteRelay,
+}
+
+impl ConnectionView {
+    /// Whether the session is direct or relayed, and through which member.
+    pub(super) const fn route(&self) -> crate::cli_peer_types::RouteRelay {
+        self.route
+    }
+
+    /// Whether the connection is open and its authorization is current at `now`.
+    pub(super) fn is_live(&self, now: u64) -> bool {
+        self.connection.close_reason().is_none() && self.authorization.is_current(now)
+    }
+
+    pub(super) const fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    pub(super) const fn peer_release(&self) -> Option<&crate::release::ReleaseIdentity> {
+        self.peer_release.as_ref()
+    }
+
+    pub(super) fn active_tunnels(&self) -> usize {
+        self.tunnel_limit
+            .saturating_sub(self.tunnel_admission.available_permits())
+    }
+}
+
+impl ActiveConnection {
+    pub(super) fn control_view(&self) -> ConnectionView {
+        ConnectionView {
+            connection: self.connection.clone(),
+            authorization: self.authorization.clone(),
+            tunnel_admission: Arc::clone(&self.tunnel_admission),
+            tunnel_limit: self.tunnel_limit,
+            peer_release: self.peer_release.clone(),
+            route: match (self.is_relayed(), self.relay) {
+                (false, _) => crate::cli_peer_types::RouteRelay::Direct,
+                (true, Some(relay)) => crate::cli_peer_types::RouteRelay::Via(relay),
+                (true, None) => crate::cli_peer_types::RouteRelay::Detached,
+            },
+        }
     }
 }
 

@@ -52,6 +52,7 @@ impl PeerDirectory {
         local_ip: Option<std::net::IpAddr>,
         now: u64,
     ) -> Result<(), PeerDirectoryError> {
+        self.revision = self.revision.wrapping_add(1);
         contact.verify(&self.root_key, now)?;
         let record = &contact.endpoint.record;
         if device.node_id() != self.local_node {
@@ -78,6 +79,7 @@ impl PeerDirectory {
     ///
     /// Rejects invalid, expired, revoked, or cryptographically unauthorized claims.
     pub fn import_reachability(&mut self, claim: ReachabilityClaim, now: u64) -> Result<bool, PeerDirectoryError> {
+        self.revision = self.revision.wrapping_add(1);
         claim.verify(&self.root_key, now)?;
         // Gossip must not resurrect a withdrawn local gateway observation.
         // Locally generated gateway state enters only through its owning API.
@@ -113,6 +115,7 @@ impl PeerDirectory {
         claim: Option<ReachabilityClaim>,
         now: u64,
     ) -> Result<bool, PeerDirectoryError> {
+        self.revision = self.revision.wrapping_add(1);
         self.prune_reachability(now);
         if let Some(candidate) = claim.as_ref() {
             candidate.verify(&self.root_key, now)?;
