@@ -1,4 +1,5 @@
-//! At most one bounded old tunnel-bearing connection per peer during handover.
+//! At most one bounded old tunnel-bearing connection per peer during handover,
+//! and the superseded connections awaiting the snapshot that replaces them.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -15,9 +16,14 @@ struct Drain {
     started: Instant,
 }
 
+/// Superseded connections held for publication at once; beyond this a
+/// superseded connection is closed immediately, as before publication existed.
+const MAX_SUPERSEDED: usize = MAX_ANCHOR_PEERS;
+
 #[derive(Default)]
 pub(super) struct DrainingConnections {
     slots: BTreeMap<NodeId, Drain>,
+    superseded: Vec<(NodeId, ActiveConnection, &'static [u8])>,
 }
 
 impl DrainingConnections {
@@ -31,7 +37,7 @@ impl DrainingConnections {
             previous.connection.invalidate(b"newer tunnel drain replaced old drain");
         }
         if !connection.has_tunnels() {
-            connection.invalidate(b"superseded path has no tunnels");
+            self.supersede(peer, connection, b"superseded path has no tunnels");
             return;
         }
         if self.slots.len() >= MAX_ANCHOR_PEERS
@@ -51,6 +57,30 @@ impl DrainingConnections {
                 started: now,
             },
         );
+    }
+
+    /// Holds a connection the loop has just replaced in its active set until
+    /// [`Self::close_superseded`] runs after the next snapshot is published.
+    ///
+    /// Closing it at once would make the published snapshot, which still
+    /// lists it, report the peer disconnected while its successor is not yet
+    /// published: a read in that window sees neither connection. The loop
+    /// publishes before it next awaits, so the connection stays open only for
+    /// the rest of the current turn.
+    pub(super) fn supersede(&mut self, peer: NodeId, connection: ActiveConnection, reason: &'static [u8]) {
+        if self.superseded.len() >= MAX_SUPERSEDED {
+            connection.invalidate(reason);
+            return;
+        }
+        self.superseded.push((peer, connection, reason));
+    }
+
+    /// Closes every superseded connection. Call only after publishing a
+    /// snapshot that no longer lists them.
+    pub(super) fn close_superseded(&mut self) {
+        for (_peer, connection, reason) in self.superseded.drain(..) {
+            connection.invalidate(reason);
+        }
     }
 
     pub(super) fn reap(&mut self, revocations: &SignedRevocationList, now: Instant) {
@@ -85,6 +115,14 @@ impl DrainingConnections {
     }
 
     pub(super) fn invalidate_revoked(&mut self, revocations: &SignedRevocationList) {
+        self.superseded.retain(|(peer, connection, _reason)| {
+            if revocations.contains(peer) {
+                connection.invalidate(b"peer revoked");
+                false
+            } else {
+                true
+            }
+        });
         self.slots.retain(|peer, drain| {
             if revocations.contains(peer) {
                 drain.connection.invalidate(b"peer revoked");
@@ -95,6 +133,8 @@ impl DrainingConnections {
         });
     }
 
+    /// Ends every tunnel drain. Superseded connections are already ending:
+    /// they close after the next publication, with their own reason.
     pub(super) fn invalidate_all(&mut self, reason: &'static [u8]) {
         for drain in self.slots.values() {
             drain.connection.invalidate(reason);

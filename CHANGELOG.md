@@ -4,6 +4,10 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Never report a peer disconnected while its connection is being replaced. A read-only `peers` or `status`
+  reply from the control snapshot could fall between the service closing a superseded connection and
+  publishing its successor, and so showed no connection; the superseded connection now closes only after
+  the snapshot that lists its successor is published.
 - Add an opt-in caller-identity preamble per exposure (ADR 0015): with
   `supgang expose NAME PORT --identity-preamble v1`, the target writes one fixed `SGID` frame naming the
   authenticated caller's node ID and signed name before any caller byte, so a local server such as Remap
