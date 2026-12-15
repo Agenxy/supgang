@@ -53,6 +53,10 @@ pub(super) struct SimControls {
     pub(super) interface_changes: AtomicU64,
     pub(super) recovery: Mutex<BTreeMap<NodeId, RecoverySnapshot>>,
     pub(super) recovery_events: [AtomicU64; RecoveryEvent::COUNT],
+    /// One synchronous stall of the service loop thread, in milliseconds.
+    pub(super) stall_loop_millis: AtomicU64,
+    /// Whether the loop thread is inside a requested stall right now.
+    pub(super) loop_stalled: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -114,6 +118,19 @@ pub(super) fn note_quality_dial() {
             controls.quality_dials.fetch_add(1, Ordering::Relaxed);
         }
     });
+}
+
+/// Blocks the service loop's thread once, as a long journal write would.
+pub(super) fn stall_loop_if_requested() {
+    let Some(controls) = ACTIVE.with(|active| active.borrow().clone()) else {
+        return;
+    };
+    let millis = controls.stall_loop_millis.swap(0, Ordering::AcqRel);
+    if millis > 0 {
+        controls.loop_stalled.store(true, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(millis));
+        controls.loop_stalled.store(false, Ordering::Release);
+    }
 }
 
 pub(super) fn note_interface_change() {

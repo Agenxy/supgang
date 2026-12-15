@@ -70,7 +70,7 @@ impl Peer {
             service_loop(
                 self.endpoint,
                 self.identity,
-                &control,
+                control,
                 &self.path,
                 &mut self.state,
                 &mut self.directory,
@@ -364,4 +364,168 @@ async fn pending_activation_does_not_starve_control_or_peer_restart() -> Result<
     let _left = restarted.await;
     let _right = right_task.await;
     recovered
+}
+
+type SendError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A running founder whose directory holds one fresh member record, with the
+/// test controls installed on the thread that runs its service loop.
+struct StallableService {
+    path: PathBuf,
+    member: NodeId,
+    controls: std::sync::Arc<super::super::test_controls::SimControls>,
+    _controls_guard: super::super::test_controls::Guard,
+    task: tokio::task::JoinHandle<Result<(), ServiceError>>,
+    _temporary: tempfile::TempDir,
+}
+
+impl StallableService {
+    async fn start() -> Result<Self, Box<dyn std::error::Error>> {
+        let temporary = crate::storage::test_tempdir()?;
+        let path = temporary.path().join("founder");
+        let member_path = temporary.path().join("member");
+        let mut founder = state::initialize(&path)?;
+        let request = state::create_join_request(&member_path)?;
+        let now = unix_time()?;
+        let member = founder.authorize_join_request(
+            &request,
+            NodeId::from_verifying_key(&request.device_verifying_key),
+            MembershipRoles::DEVICE,
+            now,
+            now + 86_400,
+        )?;
+        let bundle = JoinBundle::new(
+            founder.identity().root.as_ref().ok_or("root missing")?,
+            member,
+            founder.revocations().clone(),
+            now,
+        )?;
+        let joined = state::install_join_bundle(&member_path, &bundle, founder.identity().hive_id)?;
+        let member = joined.identity().device.node_id();
+        let member_contact = Peer::new(&member_path, joined, "127.0.0.1:0".parse()?)?.contact;
+        let mut founder = Peer::new(&path, founder, "127.0.0.1:0".parse()?)?;
+        founder.directory.import(member_contact, now)?;
+        let controls = std::sync::Arc::new(super::super::test_controls::SimControls::default());
+        let controls_guard = super::super::test_controls::install(std::sync::Arc::clone(&controls));
+        let task = founder.start()?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let status_path = path.clone();
+                let reply = tokio::task::spawn_blocking(move || control::request(&status_path, ControlRequest::Status))
+                    .await??;
+                if matches!(reply, Some(ControlReply::Status { .. })) {
+                    return Ok::<(), Box<dyn std::error::Error>>(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+        Ok(Self {
+            path,
+            member,
+            controls,
+            _controls_guard: controls_guard,
+            task,
+            _temporary: temporary,
+        })
+    }
+
+    /// Asks the loop to block its thread for `stall` and returns once it has.
+    fn stall_blocking(controls: &super::super::test_controls::SimControls, stall: Duration) -> Result<(), SendError> {
+        use std::sync::atomic::Ordering;
+        controls
+            .stall_loop_millis
+            .store(u64::try_from(stall.as_millis())?, Ordering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !controls.loop_stalled.load(Ordering::Acquire) {
+            if std::time::Instant::now() > deadline {
+                return Err("the service loop never reached the stall".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StallableService {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The loop thread is blocked, as by a slow journal write; read-only requests
+/// are still answered promptly from the published snapshot.
+#[tokio::test]
+async fn read_only_requests_are_answered_while_the_service_loop_is_stalled() -> Result<(), Box<dyn std::error::Error>> {
+    let service = StallableService::start().await?;
+    let (path, member, controls) = (
+        service.path.clone(),
+        service.member,
+        std::sync::Arc::clone(&service.controls),
+    );
+    let measured = tokio::task::spawn_blocking(move || {
+        StallableService::stall_blocking(&controls, Duration::from_secs(4))?;
+        let started = std::time::Instant::now();
+        let resolve = control::request(&path, ControlRequest::Resolve(member))?;
+        let resolve_elapsed = started.elapsed();
+        let started = std::time::Instant::now();
+        let status = control::request(&path, ControlRequest::Status)?;
+        let status_elapsed = started.elapsed();
+        let still_stalled = controls.loop_stalled.load(std::sync::atomic::Ordering::Acquire);
+        Ok::<_, SendError>((resolve, resolve_elapsed, status, status_elapsed, still_stalled))
+    })
+    .await?
+    .map_err(|error| error.to_string())?;
+    let (resolve, resolve_elapsed, status, status_elapsed, still_stalled) = measured;
+    assert!(
+        still_stalled,
+        "the loop finished its stall before the replies were checked"
+    );
+    let member = member.to_string();
+    assert!(
+        matches!(&resolve, Some(ControlReply::Resolve { value }) if value.node_id == member),
+        "{resolve:?}"
+    );
+    assert!(matches!(status, Some(ControlReply::Status { .. })), "{status:?}");
+    assert!(
+        resolve_elapsed < Duration::from_secs(1),
+        "resolve took {resolve_elapsed:?}"
+    );
+    assert!(
+        status_elapsed < Duration::from_secs(1),
+        "status took {status_elapsed:?}"
+    );
+    Ok(())
+}
+
+/// A mutation still goes through the single state owner: sent while the loop
+/// is stalled, it is applied once the loop resumes, its reply arrives, and the
+/// next read already shows the change.
+#[tokio::test]
+async fn mutating_request_is_applied_by_the_loop_and_replied_to() -> Result<(), Box<dyn std::error::Error>> {
+    let service = StallableService::start().await?;
+    let (path, member, controls) = (
+        service.path.clone(),
+        service.member,
+        std::sync::Arc::clone(&service.controls),
+    );
+    let (revoked, peers) = tokio::task::spawn_blocking(move || {
+        StallableService::stall_blocking(&controls, Duration::from_secs(1))?;
+        let revoked = control::request(&path, ControlRequest::Revoke(member))?;
+        let peers = control::request(&path, ControlRequest::Peers)?;
+        Ok::<_, SendError>((revoked, peers))
+    })
+    .await?
+    .map_err(|error| error.to_string())?;
+    let member_text = member.to_string();
+    assert!(
+        matches!(&revoked, Some(ControlReply::Revoked { node_id, changed: true, .. }) if *node_id == member_text),
+        "{revoked:?}"
+    );
+    assert!(
+        matches!(&peers, Some(ControlReply::Peers { value })
+            if value.peers.iter().any(|peer| peer.node_id == member_text && peer.status == "revoked")),
+        "{peers:?}"
+    );
+    Ok(())
 }

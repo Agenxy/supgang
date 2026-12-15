@@ -34,6 +34,31 @@ pub(super) struct TunnelRuntime {
     pub(super) admission_total: usize,
 }
 
+/// Live, read-only exposure state for local-control replies.
+#[derive(Clone)]
+pub(super) struct ExposureView {
+    policy: watch::Receiver<TunnelPolicy>,
+    admission: Arc<Semaphore>,
+    admission_total: usize,
+}
+
+impl ExposureView {
+    pub(super) fn reply(&self) -> crate::control::ControlReply {
+        let active_tunnels = self.admission_total.saturating_sub(self.admission.available_permits());
+        crate::control::ControlReply::Exposures {
+            value: ExposureSnapshot::from_policy_with_usage(
+                &self.policy.borrow(),
+                Some(self.admission_total),
+                Some(active_tunnels),
+            ),
+        }
+    }
+
+    pub(super) fn per_peer_limit(&self) -> usize {
+        self.policy.borrow().per_peer
+    }
+}
+
 impl TunnelRuntime {
     pub(super) fn new(directory: &Path) -> Result<Self, String> {
         let policy = tunnel_policy::load(directory)?;
@@ -47,14 +72,13 @@ impl TunnelRuntime {
         })
     }
 
-    pub(super) fn exposure_reply(&self) -> crate::control::ControlReply {
-        let active_tunnels = self.admission_total.saturating_sub(self.admission.available_permits());
-        crate::control::ControlReply::Exposures {
-            value: ExposureSnapshot::from_policy_with_usage(
-                &self.policy.borrow(),
-                Some(self.admission_total),
-                Some(active_tunnels),
-            ),
+    /// A read-only view of the live exposure policy and tunnel usage. It holds
+    /// a receiver, never a sender, so it cannot keep tunnel tasks alive.
+    pub(super) fn exposure_view(&self) -> ExposureView {
+        ExposureView {
+            policy: self.policy.subscribe(),
+            admission: Arc::clone(&self.admission),
+            admission_total: self.admission_total,
         }
     }
 

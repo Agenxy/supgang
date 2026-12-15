@@ -57,6 +57,16 @@ impl RouteHistory {
             compact_at: COMPACT_AFTER,
         }
     }
+    /// The same attested routes with no journal, for a read-only directory view.
+    pub(super) fn read_only_copy(&self) -> Self {
+        Self {
+            records: self.records.clone(),
+            journal: None,
+            limit: self.limit,
+            compact_at: self.compact_at,
+        }
+    }
+
     pub(super) fn open(
         directory: &Path,
         local: NodeId,
