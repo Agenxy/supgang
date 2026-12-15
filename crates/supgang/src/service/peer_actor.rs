@@ -92,6 +92,12 @@ impl PeerUpdateContext {
     }
 }
 
+/// Registers an authenticated connection and starts its actor.
+///
+/// Returns the fallback connection this one replaced, still open: the caller
+/// must hand it to [`super::draining::DrainingConnections::supersede`], so it
+/// closes only once a snapshot listing its successor is published.
+#[must_use = "a replaced fallback must be superseded, or it stays open"]
 pub(super) fn register_connection(
     connection: Connection,
     authorization: SessionAuthorization,
@@ -100,7 +106,7 @@ pub(super) fn register_connection(
     origin: ConnectionOrigin,
     deferred: VecDeque<DeferredStream>,
     registry: &mut PeerActorRegistry<'_>,
-) {
+) -> Option<ActiveConnection> {
     let peer = caller.node();
     let offered = offered_connection(registry.local, peer, origin);
     let preferred = offered == OfferedConnection::Preferred;
@@ -118,15 +124,15 @@ pub(super) fn register_connection(
     } else {
         decision
     };
-    if decision == ConnectionAdmission::ReplaceFallback {
+    let replaced = if decision == ConnectionAdmission::ReplaceFallback {
         registry.noncanonical_outbound.remove(&peer);
-        if let Some(replaced) = registry.active.remove(&peer) {
-            replaced.invalidate(b"preferred connection replaced fallback");
-        }
+        registry.active.remove(&peer)
     } else if decision == ConnectionAdmission::Reject {
         connection.close(2_u8.into(), b"duplicate or neighbor limit");
-        return;
-    }
+        return None;
+    } else {
+        None
+    };
     // Size the per-peer budget at the hard ceiling and enforce the owner's
     // live per-peer limit at admission, so a changed limit applies to this
     // already-established session instead of only after it reconnects.
@@ -162,6 +168,7 @@ pub(super) fn register_connection(
         deferred,
         local_release: registry.local_release.clone(),
     }));
+    replaced
 }
 
 pub(super) fn reap_ready_tasks(tasks: &mut tokio::task::JoinSet<()>) -> Result<(), super::ServiceError> {
@@ -535,7 +542,7 @@ mod tests {
             let mut lower_tasks = tokio::task::JoinSet::new();
             let mut higher_tasks = tokio::task::JoinSet::new();
 
-            register_connection(
+            let _none = register_connection(
                 server_connection.clone(),
                 authorization()?,
                 Capabilities::NONE,
@@ -556,7 +563,7 @@ mod tests {
                     local_release: crate::release::ReleaseIdentity::local(),
                 },
             );
-            register_connection(
+            let _none = register_connection(
                 client_connection.clone(),
                 authorization()?,
                 Capabilities::NONE,
