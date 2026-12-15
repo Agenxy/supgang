@@ -176,3 +176,25 @@ impl From<&crate::record::ServiceAdvert> for ServiceRow {
         }
     }
 }
+
+/// Every owner-assigned gang name in the verified root-signed map.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GangNamesOutput {
+    pub schema: String,
+    pub status: String,
+    /// Root map serial; 0 when the owner never assigned a gang name.
+    pub serial: u64,
+    pub issued_at: Option<u64>,
+    pub names: Vec<GangNameRow>,
+}
+
+/// One gang name and what a selector does with it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GangNameRow {
+    pub name: String,
+    /// `bound`, `revoked` (bound to a revoked computer, refused), or
+    /// `removed` (reserved, refused).
+    pub status: String,
+    pub node_id: Option<String>,
+    pub fingerprint: Option<String>,
+}

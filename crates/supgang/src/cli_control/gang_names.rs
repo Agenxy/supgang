@@ -25,25 +25,6 @@ struct GangNameOutput {
     changed: bool,
 }
 
-#[derive(Debug, Serialize)]
-struct GangNamesOutput {
-    schema: &'static str,
-    status: &'static str,
-    serial: u64,
-    issued_at: Option<u64>,
-    names: Vec<GangNameRow>,
-}
-
-#[derive(Debug, Serialize)]
-struct GangNameRow {
-    name: String,
-    /// `bound`, `revoked` (bound to a revoked computer, refused), or
-    /// `removed` (reserved, refused).
-    status: &'static str,
-    node_id: Option<String>,
-    fingerprint: Option<String>,
-}
-
 /// Root-signs one gang name for the computer `selector` names.
 pub fn gang_name_set(
     state_directory: &Path,
@@ -85,34 +66,18 @@ pub fn gang_name_remove(
     }
 }
 
-/// Lists every gang name in the verified local map.
+/// Lists every gang name in the verified map: from the running service's
+/// snapshot, or read-only from durable state while no service runs.
 pub fn gang_names(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
-    let local_state = match state::open_read_only(state_directory) {
-        Ok(local_state) => local_state,
-        Err(state_error) => return render_error(json, &state_error.to_string(), output, error),
-    };
-    let map = local_state.gang_names().map(|signed| &signed.map);
-    let names = map.map_or_else(Vec::new, |map| {
-        map.entries
-            .iter()
-            .map(|entry| GangNameRow {
-                name: entry.name.to_string(),
-                status: match entry.node_id {
-                    None => "removed",
-                    Some(node_id) if local_state.revocations().contains(&node_id) => "revoked",
-                    Some(_) => "bound",
-                },
-                node_id: entry.node_id.map(|node_id| node_id.to_string()),
-                fingerprint: entry.node_id.map(fingerprint),
-            })
-            .collect::<Vec<_>>()
-    });
-    let result = GangNamesOutput {
-        schema: "supgang.gang-names/v1",
-        status: "ok",
-        serial: map.map_or(0, |map| map.serial),
-        issued_at: map.map(|map| map.issued_at),
-        names,
+    let result = match control::request(state_directory, ControlRequest::GangNames) {
+        Ok(Some(ControlReply::GangNames { value })) => value,
+        Ok(Some(ControlReply::Error { message, .. })) => return render_error(json, &message, output, error),
+        Ok(Some(_)) => return unexpected(json, output, error),
+        Ok(None) => match crate::cli_peer::gang_name_book(state_directory) {
+            Ok(book) => crate::cli_peer::gang_names_output(&book),
+            Err(message) => return render_error(json, &message, output, error),
+        },
+        Err(control_error) => return render_error(json, &control_error.to_string(), output, error),
     };
     if json {
         return render_json(&result, output, error);
@@ -121,7 +86,7 @@ pub fn gang_names(state_directory: &Path, json: bool, output: &mut dyn Write, er
         return write_line(output, "No gang names are assigned.");
     }
     for row in &result.names {
-        let line = match (row.status, &row.fingerprint) {
+        let line = match (row.status.as_str(), &row.fingerprint) {
             ("bound", Some(fingerprint)) => format!("{:<24} [{fingerprint}]", row.name),
             ("revoked", Some(fingerprint)) => format!("{:<24} [{fingerprint}]  revoked, refused", row.name),
             _ => format!("{:<24} removed, refused", row.name),

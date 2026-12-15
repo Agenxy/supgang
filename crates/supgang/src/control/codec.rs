@@ -2,9 +2,9 @@
 
 use super::{
     ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_AGENT_KEYGEN, REQUEST_AGENT_SIGN,
-    REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSURES, REQUEST_GANG_NAME_REMOVE, REQUEST_GANG_NAME_SET, REQUEST_MAGIC,
-    REQUEST_PEERS, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS, REQUEST_TUNNEL_LIMITS,
-    REQUEST_UPDATE,
+    REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSURES, REQUEST_GANG_NAME_REMOVE, REQUEST_GANG_NAME_SET,
+    REQUEST_GANG_NAMES, REQUEST_MAGIC, REQUEST_PEERS, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS,
+    REQUEST_TUNNEL_LIMITS, REQUEST_UPDATE,
 };
 
 pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
@@ -58,6 +58,7 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
         }
         ControlRequest::Restart => bytes.push(REQUEST_RESTART),
         ControlRequest::Exposures => bytes.push(REQUEST_EXPOSURES),
+        ControlRequest::GangNames => bytes.push(REQUEST_GANG_NAMES),
         ControlRequest::Status => bytes.push(REQUEST_STATUS),
         ControlRequest::Peers => bytes.push(REQUEST_PEERS),
         ControlRequest::Resolve(node_id) => {
@@ -222,6 +223,7 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
         }
         REQUEST_RESTART if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Restart),
         REQUEST_EXPOSURES if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Exposures),
+        REQUEST_GANG_NAMES if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::GangNames),
         REQUEST_STATUS if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Status),
         REQUEST_PEERS if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Peers),
         REQUEST_RESOLVE if bytes.len() == REQUEST_MAGIC.len() + 1 + 32 => {

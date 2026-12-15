@@ -47,11 +47,16 @@ can be addressed as `supgang+http://<gang-name>/<service>`.
 
 - `supgang gang-name set <name> <peer> [--replace]` resolves `<peer>` with the
   ordinary selector rules, then root-signs the binding. With the service running
-  the change goes through the owner-only control socket (requests 14 and 15),
-  otherwise it is applied to local state directly, as `revoke` is.
+  the change is a mutation on the control socket (requests 14 and 15), forwarded
+  to the service loop, which publishes a new control snapshot before it replies.
+  Otherwise it is applied to local state directly, as `revoke` is.
 - `supgang gang-name remove <name>` marks the name removed. The name stays in the
   map, reserved: selectors refuse it (below). Setting it again rebinds it.
 - `supgang gang-names` lists every name with `bound`, `revoked` or `removed`.
+  With the service running it is a read (request 16) answered from the control
+  snapshot, which holds the verified map beside the directory; otherwise it
+  reads local state read-only. The snapshot's `peers` and `resolve` replies
+  carry `gang_name` too.
 
 Each has `--json`: `supgang.gang-name/v1` and `supgang.gang-names/v1`.
 

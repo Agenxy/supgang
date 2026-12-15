@@ -58,6 +58,7 @@ const REQUEST_AGENT_SIGN: u8 = 12;
 const REQUEST_AGENT_KEYGEN: u8 = 13;
 const REQUEST_GANG_NAME_SET: u8 = 14;
 const REQUEST_GANG_NAME_REMOVE: u8 = 15;
+const REQUEST_GANG_NAMES: u8 = 16;
 const MAX_REQUEST_BYTES: usize = 4700;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -94,6 +95,8 @@ pub enum ControlRequest {
     },
     /// Read the running exposure policy and effective admission ceiling.
     Exposures,
+    /// Read the verified owner-assigned gang names.
+    GangNames,
     /// Restart an installed supervisor payload, available only to the local owner.
     Restart,
     /// Return non-secret service and identity status.
@@ -244,6 +247,11 @@ pub enum ControlReply {
         /// Stable CLI peer result.
         value: cli_peer::PeersOutput,
     },
+    /// Verified owner-assigned gang names.
+    GangNames {
+        /// Stable CLI gang-name list.
+        value: crate::cli_peer_types::GangNamesOutput,
+    },
     /// Explicit address resolution.
     Resolve {
         /// Stable CLI resolution result.
@@ -375,6 +383,11 @@ pub enum ControlError {
 /// Bound private socket whose path is removed only if it is still this socket.
 pub struct ControlListener {
     inner: UnixListener,
+    socket: SocketPath,
+}
+
+/// Removes the bound socket path on drop, only while it is still this socket.
+struct SocketPath {
     path: PathBuf,
     device: u64,
     inode: u64,
@@ -384,7 +397,7 @@ impl core::fmt::Debug for ControlListener {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("ControlListener")
-            .field("path", &self.path)
+            .field("path", &self.socket.path)
             .field("socket", &"<owner-only>")
             .finish_non_exhaustive()
     }
@@ -406,10 +419,24 @@ impl ControlListener {
         let metadata = validate_socket_metadata(&path)?;
         Ok(Self {
             inner,
-            path,
-            device: metadata.dev(),
-            inode: metadata.ino(),
+            socket: SocketPath {
+                path,
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
         })
+    }
+
+    /// Re-registers the bound socket with the runtime current on the calling
+    /// thread, so a dedicated control thread can own it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O failure; the socket path is then removed.
+    pub(crate) fn into_current_runtime(self) -> Result<Self, ControlError> {
+        let Self { inner, socket } = self;
+        let inner = UnixListener::from_std(inner.into_std()?)?;
+        Ok(Self { inner, socket })
     }
 
     /// Accepts a connection only from the same operating-system user.
@@ -424,7 +451,7 @@ impl ControlListener {
     }
 }
 
-impl Drop for ControlListener {
+impl Drop for SocketPath {
     fn drop(&mut self) {
         let Ok(metadata) = fs::symlink_metadata(&self.path) else {
             return;

@@ -4,123 +4,328 @@ use std::{
     os::unix::fs::PermissionsExt,
 };
 
-#[tokio::test]
-async fn accepted_control_request_survives_incoming_network_activity() -> Result<(), Box<dyn std::error::Error>> {
-    exercise_control_dispatch(Some(b"SUPGIPC1\x01"), true).await
+/// One service's loop-owned state, enough to dispatch control requests.
+struct LoopState {
+    path: std::path::PathBuf,
+    local_state: state::LocalState,
+    directory: PeerDirectory,
+    contact: PeerContact,
+    peer: DeviceIdentity,
+    draining: super::super::draining::DrainingConnections,
+    updates: UpdateDeliveryQueue,
+    tunnels: super::super::tunnel::TunnelRuntime,
+    config: super::super::ServiceConfig,
+    transport_identity: crate::transport::TransportIdentity,
+    tunnel_tasks: tokio::task::JoinSet<()>,
+    sign_tasks: tokio::task::JoinSet<()>,
+    restart: bool,
 }
 
-#[tokio::test]
-async fn stalled_control_request_times_out_despite_incoming_network_activity() -> Result<(), Box<dyn std::error::Error>>
-{
-    exercise_control_dispatch(None, false).await
-}
+impl LoopState {
+    fn new(path: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut local_state = state::initialize(path)?;
+        let device = DeviceIdentity::generate()?;
+        let contact = signed_contact(&mut local_state, &device, 44_330)?;
+        let peer = DeviceIdentity::generate()?;
+        let peer_contact = signed_contact(&mut local_state, &peer, 44_331)?;
+        let mut directory = PeerDirectory::open(
+            path,
+            local_state.identity().root_verifying_key,
+            local_state.identity().device.node_id(),
+            local_state.revocations(),
+        )?;
+        directory.import(peer_contact, 50)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            local_state,
+            directory,
+            contact,
+            peer,
+            draining: super::super::draining::DrainingConnections::default(),
+            updates: UpdateDeliveryQueue::open(path, 50)?,
+            tunnels: super::super::tunnel::TunnelRuntime::new(path)?,
+            config: super::super::ServiceConfig::new(
+                PeerName::new("Test")?,
+                "127.0.0.1:44330".parse()?,
+                &["127.0.0.1:44330".parse()?],
+                &[],
+            )?,
+            transport_identity: crate::transport::TransportIdentity::generate()?,
+            tunnel_tasks: tokio::task::JoinSet::new(),
+            sign_tasks: tokio::task::JoinSet::new(),
+            restart: false,
+        })
+    }
 
-#[tokio::test]
-async fn malformed_control_request_is_rejected_despite_incoming_network_activity()
--> Result<(), Box<dyn std::error::Error>> {
-    exercise_control_dispatch(Some(b"BADFRAME!"), false).await
-}
-
-async fn exercise_control_dispatch(body: Option<&[u8]>, expect_status: bool) -> Result<(), Box<dyn std::error::Error>> {
-    use std::{collections::BTreeMap, task::Poll, time::Duration};
-    use tokio::{io::AsyncWriteExt, net::UnixStream, sync::oneshot};
-
-    let temporary = crate::storage::test_tempdir()?;
-    let path = temporary.path().join("state");
-    let mut local_state = state::initialize(&path)?;
-    let device = DeviceIdentity::generate()?;
-    let mut contact = signed_contact(&mut local_state, &device, 44_330)?;
-    let mut directory = PeerDirectory::open(
-        &path,
-        local_state.identity().root_verifying_key,
-        local_state.identity().device.node_id(),
-        local_state.revocations(),
-    )?;
-    let listener = crate::control::ControlListener::bind(&path)?;
-    let mut client = UnixStream::connect(path.join(crate::control::CONTROL_SOCKET_FILE_NAME)).await?;
-    // Hold the request open after its length prefix. Network activity becomes
-    // ready only after the dispatcher has accepted this owner connection.
-    client.write_all(&9_u32.to_be_bytes()).await?;
-    let (network_sender, mut network_receiver) = oneshot::channel::<()>();
-    let mut active = BTreeMap::new();
-    let mut draining = super::super::draining::DrainingConnections::default();
-    let mut restart = false;
-    let mut updates = UpdateDeliveryQueue::open(&path, 50)?;
-    let tunnels = super::super::tunnel::TunnelRuntime::new(&path)?;
-    let mut tunnel_tasks = tokio::task::JoinSet::new();
-    let mut sign_tasks = tokio::task::JoinSet::new();
-    let transport_identity = crate::transport::TransportIdentity::generate()?;
-    let mut config = super::super::ServiceConfig::new(
-        crate::profile::PeerName::new("Test")?,
-        "127.0.0.1:44330".parse()?,
-        &["127.0.0.1:44330".parse()?],
-        &[],
-    )?;
-    {
-        let dispatch = super::poll_control_or_incoming(
-            &listener,
-            &mut network_receiver,
-            Duration::from_secs(1),
-            &mut local_state,
-            &mut directory,
+    async fn poll<T>(
+        &mut self,
+        forwarded: &mut tokio::sync::mpsc::Receiver<super::ForwardedControl>,
+        incoming: impl std::future::Future<Output = T>,
+        publisher: &super::ControlPublisher,
+    ) -> Result<super::ControlActivity<T>, super::ServiceError> {
+        let mut active = std::collections::BTreeMap::new();
+        super::poll_control_or_incoming(
+            forwarded,
+            incoming,
+            std::time::Duration::from_secs(1),
+            &mut self.local_state,
+            &mut self.directory,
             &mut active,
             super::ControlView {
-                draining: &mut draining,
+                draining: &mut self.draining,
                 instance_id: "test",
-                restart_requested: &mut restart,
-                state_directory: &path,
-                update_delivery: &mut updates,
+                restart_requested: &mut self.restart,
+                state_directory: &self.path,
+                update_delivery: &mut self.updates,
                 listen: SocketAddr::from(([127, 0, 0, 1], 44_330)),
-                local_contact: &mut contact,
+                local_contact: &mut self.contact,
                 router_mapping: RouterMappingStatus::Disabled,
                 anchor_mode: false,
-                tunnels: &tunnels,
-                tunnel_tasks: &mut tunnel_tasks,
-                sign_tasks: &mut sign_tasks,
+                tunnels: &self.tunnels,
+                tunnel_tasks: &mut self.tunnel_tasks,
+                sign_tasks: &mut self.sign_tasks,
                 recent_connections: Vec::new(),
-                config: &mut config,
-                transport_identity: &transport_identity,
+                config: &mut self.config,
+                transport_identity: &self.transport_identity,
+                publisher,
             },
-        );
-        tokio::pin!(dispatch);
-        assert!(matches!(futures_util::poll!(dispatch.as_mut()), Poll::Pending));
-        network_sender.send(()).map_err(|()| "network event receiver dropped")?;
-        assert!(
-            matches!(futures_util::poll!(dispatch.as_mut()), Poll::Pending),
-            "incoming network activity cancelled an accepted local control request"
-        );
-        if let Some(body) = body {
-            client.write_all(body).await?;
-        }
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(3), dispatch).await??,
-            super::ControlActivity::Control(false)
-        ));
+        )
+        .await
     }
-    assert_control_reply(&mut client, expect_status).await?;
-    assert!(
-        network_receiver.await.is_ok(),
-        "the competing network event must remain available"
-    );
+}
+
+fn forwarded_pair(
+    request: crate::control::ControlRequest,
+) -> Result<(super::ForwardedControl, tokio::net::UnixStream), Box<dyn std::error::Error>> {
+    let (service, client) = std::os::unix::net::UnixStream::pair()?;
+    service.set_nonblocking(true)?;
+    client.set_nonblocking(true)?;
+    Ok((
+        super::ForwardedControl {
+            stream: service,
+            request,
+        },
+        tokio::net::UnixStream::from_std(client)?,
+    ))
+}
+
+#[tokio::test]
+async fn forwarded_mutation_survives_incoming_network_activity_and_replies() -> Result<(), Box<dyn std::error::Error>> {
+    let temporary = crate::storage::test_tempdir()?;
+    let mut service = LoopState::new(&temporary.path().join("state"))?;
+    let target = service.peer.node_id();
+    let (publisher, snapshots) = super::ControlPublisher::new();
+    let (sender, mut forwarded) = tokio::sync::mpsc::channel(1);
+    let (request, mut client) = forwarded_pair(crate::control::ControlRequest::Revoke(target))?;
+    sender.try_send(request).map_err(|_| "forward queue refused")?;
+    // Network activity is ready at the same time. Whichever branch wins, the
+    // queued mutation is never dropped: it is taken on this turn or the next.
+    let mut network = std::future::ready(());
+    let mut applied = false;
+    for _turn in 0..2 {
+        if matches!(
+            service.poll(&mut forwarded, &mut network, &publisher).await?,
+            super::ControlActivity::Control(true)
+        ) {
+            applied = true;
+            break;
+        }
+        network = std::future::ready(());
+    }
+    assert!(applied, "the forwarded revocation was not applied");
+    assert!(service.directory.is_revoked(&target));
+    assert!(matches!(
+        read_reply(&mut client).await?,
+        ControlReply::Revoked { changed: true, .. }
+    ));
+    // The snapshot was published before the reply, so it already shows the change.
+    let snapshot = snapshots.borrow().clone().ok_or("no snapshot was published")?;
+    let Some(ControlReply::Peers { value }) = snapshot.answer(&crate::control::ControlRequest::Peers) else {
+        return Err("snapshot did not answer peers".into());
+    };
+    assert!(value.peers.iter().any(|peer| peer.status == "revoked"));
     Ok(())
 }
 
-async fn assert_control_reply(
-    client: &mut tokio::net::UnixStream,
-    expect_status: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::test]
+async fn acceptor_answers_reads_and_rejects_bad_requests_without_the_loop() -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::AsyncWriteExt;
+    let temporary = crate::storage::test_tempdir()?;
+    let mut service = LoopState::new(&temporary.path().join("state"))?;
+    let (publisher, snapshots) = super::ControlPublisher::new();
+    let (sender, mut forwarded) = tokio::sync::mpsc::channel(1);
+    // Publish once, as the loop does before it waits; the loop is then never
+    // polled again in this test.
+    let _idle = service.poll(&mut forwarded, std::future::ready(()), &publisher).await?;
+    let listener = crate::control::ControlListener::bind(&service.path)?;
+    let acceptor = super::ControlAcceptor::start(listener, snapshots, sender)?;
+    let socket = service.path.join(crate::control::CONTROL_SOCKET_FILE_NAME);
+
+    let ask = |request| {
+        let path = service.path.clone();
+        tokio::task::spawn_blocking(move || crate::control::request(&path, request))
+    };
+    let status = ask(crate::control::ControlRequest::Status).await??;
+    assert!(matches!(status, Some(ControlReply::Status { .. })), "{status:?}");
+    let exposures = ask(crate::control::ControlRequest::Exposures).await??;
+    assert!(
+        matches!(exposures, Some(ControlReply::Exposures { .. })),
+        "{exposures:?}"
+    );
+    // The test record expired long ago by the wall clock. The snapshot holds
+    // it, but expiry is checked when answering, so it is refused.
+    let resolve = ask(crate::control::ControlRequest::Resolve(service.peer.node_id())).await??;
+    assert!(
+        matches!(&resolve, Some(ControlReply::Error { message, .. }) if message.contains("no fresh")),
+        "{resolve:?}"
+    );
+    // A stalled request (length prefix only) times out, and a malformed one is
+    // refused; neither reaches the loop.
+    let mut stalled = tokio::net::UnixStream::connect(&socket).await?;
+    stalled.write_all(&9_u32.to_be_bytes()).await?;
+    let mut malformed = tokio::net::UnixStream::connect(&socket).await?;
+    malformed.write_all(&9_u32.to_be_bytes()).await?;
+    malformed.write_all(b"BADFRAME!").await?;
+    assert!(matches!(read_reply(&mut malformed).await?, ControlReply::Error { .. }));
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(4), read_reply(&mut stalled)).await??,
+        ControlReply::Error { .. }
+    ));
+    assert!(forwarded.try_recv().is_err(), "no request should reach the loop");
+
+    // A mutation is forwarded with its stream; once the bounded queue is full,
+    // the next one is refused at once instead of waiting.
+    let path = service.path.clone();
+    let queued =
+        tokio::task::spawn_blocking(move || crate::control::request(&path, crate::control::ControlRequest::Restart));
+    let first = tokio::time::timeout(std::time::Duration::from_secs(3), forwarded.recv())
+        .await?
+        .ok_or("the mutation was not forwarded")?;
+    assert_eq!(first.request, crate::control::ControlRequest::Restart);
+    let path = service.path.clone();
+    let filler =
+        tokio::task::spawn_blocking(move || crate::control::request(&path, crate::control::ControlRequest::Restart));
+    let queue_full = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while forwarded.capacity() != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(queue_full.is_ok(), "the second mutation did not fill the queue");
+    let path = service.path.clone();
+    let refused =
+        tokio::task::spawn_blocking(move || crate::control::request(&path, crate::control::ControlRequest::Restart))
+            .await??;
+    assert!(matches!(refused, Some(ControlReply::Error { .. })), "{refused:?}");
+    drop(first);
+    drop(forwarded);
+    let _closed = queued.await?;
+    let _closed = filler.await?;
+    drop(acceptor);
+    assert!(!socket.exists(), "stopping the acceptor removes its socket");
+    Ok(())
+}
+
+#[tokio::test]
+async fn snapshot_peers_resolve_and_gang_names_carry_the_assigned_gang_name() -> Result<(), Box<dyn std::error::Error>>
+{
+    let temporary = crate::storage::test_tempdir()?;
+    let mut service = LoopState::new(&temporary.path().join("state"))?;
+    // A peer whose record is fresh by the wall clock, so resolve answers.
+    let now = super::unix_time()?;
+    let fresh = DeviceIdentity::generate()?;
+    let membership = service.local_state.issue_membership(
+        &fresh.verifying_key(),
+        MembershipRoles::DEVICE,
+        [9; 32],
+        now.saturating_sub(10),
+        now.saturating_add(3_600),
+    )?;
+    let record = SignedEndpointRecord::sign(
+        EndpointRecord {
+            protocol_version: ENDPOINT_RECORD_VERSION,
+            hive_id: service.local_state.identity().hive_id,
+            node_id: fresh.node_id(),
+            display_name: Some(PeerName::new("Basement")?),
+            transport_key_id: TransportKeyId::from_public_material(b"fresh-transport"),
+            generation: 0,
+            sequence: 1,
+            issued_at: now.saturating_sub(5),
+            expires_at: now.saturating_add(600),
+            candidates: vec![EndpointCandidate::new(
+                CandidateKind::Local,
+                CandidateTransport::QuicV1,
+                SocketAddr::from(([127, 0, 0, 1], 44_332)),
+            )?],
+            capabilities: Capabilities::NONE,
+            services: Vec::new(),
+        },
+        &fresh,
+    )?;
+    service.directory.import(
+        PeerContact {
+            membership,
+            endpoint: record,
+        },
+        now,
+    )?;
+    let (publisher, snapshots) = super::ControlPublisher::new();
+    let (sender, mut forwarded) = tokio::sync::mpsc::channel(1);
+    let (request, mut client) = forwarded_pair(crate::control::ControlRequest::GangNameSet {
+        name: crate::gang_name::GangName::parse("nas")?,
+        target: fresh.node_id(),
+        replace: false,
+    })?;
+    sender.try_send(request).map_err(|_| "forward queue refused")?;
+    let _turn = service
+        .poll(&mut forwarded, std::future::pending::<()>(), &publisher)
+        .await?;
+    assert!(matches!(
+        read_reply(&mut client).await?,
+        ControlReply::GangNameChanged { changed: true, .. }
+    ));
+
+    // The snapshot published before that reply already carries the name.
+    let snapshot = snapshots.borrow().clone().ok_or("no snapshot was published")?;
+    let Some(ControlReply::Peers { value }) = snapshot.answer(&crate::control::ControlRequest::Peers) else {
+        return Err("snapshot did not answer peers".into());
+    };
+    assert_eq!(value.schema, crate::cli_peer::PEERS_SCHEMA);
+    let named = value
+        .peers
+        .iter()
+        .find(|peer| peer.node_id == fresh.node_id().to_string())
+        .ok_or("the named peer is missing")?;
+    assert_eq!(named.gang_name.as_deref(), Some("nas"));
+    assert!(
+        value
+            .peers
+            .iter()
+            .filter(|peer| peer.node_id != fresh.node_id().to_string())
+            .all(|peer| peer.gang_name.is_none())
+    );
+    let Some(ControlReply::Resolve { value }) =
+        snapshot.answer(&crate::control::ControlRequest::Resolve(fresh.node_id()))
+    else {
+        return Err("snapshot did not resolve the named peer".into());
+    };
+    assert_eq!(value.gang_name.as_deref(), Some("nas"));
+    let Some(ControlReply::GangNames { value }) = snapshot.answer(&crate::control::ControlRequest::GangNames) else {
+        return Err("snapshot did not list gang names".into());
+    };
+    assert_eq!(value.serial, 1);
+    assert_eq!(value.names.len(), 1);
+    assert_eq!(value.names.first().map(|row| row.status.as_str()), Some("bound"));
+    Ok(())
+}
+
+async fn read_reply(client: &mut tokio::net::UnixStream) -> Result<ControlReply, Box<dyn std::error::Error>> {
     use tokio::io::AsyncReadExt;
     let length = client.read_u32().await?;
     assert!(length > 0 && length <= 64 * 1024);
     let mut reply = vec![0_u8; length as usize];
     client.read_exact(&mut reply).await?;
-    let reply = serde_json::from_slice::<ControlReply>(&reply)?;
-    if expect_status {
-        assert!(matches!(reply, ControlReply::Status { .. }));
-    } else {
-        assert!(matches!(reply, ControlReply::Error { .. }));
-    }
-    Ok(())
+    Ok(serde_json::from_slice::<ControlReply>(&reply)?)
 }
 
 #[test]

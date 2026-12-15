@@ -355,11 +355,40 @@ pub fn gang_name_book(state_directory: &Path) -> Result<GangNameBook, String> {
     Ok(book_from_state(&local_state))
 }
 
-fn book_from_state(local_state: &state::LocalState) -> GangNameBook {
+/// Builds the gang-name book from verified local authority state.
+pub fn book_from_state(local_state: &state::LocalState) -> GangNameBook {
     GangNameBook::new(
         local_state.gang_names().map(|signed| &signed.map),
         &local_state.revocations().list,
     )
+}
+
+/// Lists every gang name in a verified book, with what a selector does with it.
+pub fn gang_names_output(book: &GangNameBook) -> crate::cli_peer_types::GangNamesOutput {
+    let map = book.map();
+    let names = map.map_or_else(Vec::new, |map| {
+        map.entries
+            .iter()
+            .map(|entry| crate::cli_peer_types::GangNameRow {
+                name: entry.name.to_string(),
+                status: match entry.node_id {
+                    None => "removed",
+                    Some(node_id) if book.is_revoked(&node_id) => "revoked",
+                    Some(_) => "bound",
+                }
+                .to_owned(),
+                node_id: entry.node_id.map(|node_id| node_id.to_string()),
+                fingerprint: entry.node_id.map(short_fingerprint),
+            })
+            .collect()
+    });
+    crate::cli_peer_types::GangNamesOutput {
+        schema: "supgang.gang-names/v1".to_owned(),
+        status: "ok".to_owned(),
+        serial: map.map_or(0, |map| map.serial),
+        issued_at: map.map(|map| map.issued_at),
+        names,
+    }
 }
 
 /// Applies owner-assigned gang names to a fleet snapshot from any source.
