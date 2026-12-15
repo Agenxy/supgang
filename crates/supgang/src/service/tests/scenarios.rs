@@ -334,6 +334,7 @@ fn travel(world: &World, spec: SiteSpec) -> Result<(), Error> {
     Ok(())
 }
 
+mod identity_preamble;
 mod same_subnet;
 mod tunnel_setup;
 
