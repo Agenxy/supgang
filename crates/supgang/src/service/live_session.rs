@@ -28,7 +28,7 @@ use super::make_local_contact;
 mod completion;
 mod recovery;
 mod relayed;
-pub(super) use completion::finish_ready_sessions;
+pub(super) use completion::{cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions};
 #[cfg(test)]
 use recovery::eligible_hints;
 use recovery::{on_link_bypass_candidates, recovery_candidates};
@@ -408,52 +408,6 @@ impl LiveSessionState<'_> {
         self.page_sender.send_replace(page);
         Ok(())
     }
-}
-
-pub(super) fn finish_ready_replacements(live: &mut LiveSessionState<'_>) -> Result<(), ServiceError> {
-    while let Some(joined) = live.replacement_tasks.try_join_next() {
-        let result = joined?;
-        let peer = result.exchange.peer;
-        let id = result.connection.stable_id();
-        let current = live
-            .replacements
-            .get(&peer)
-            .is_some_and(|slot| slot.connection.stable_id() == id && slot.old_id == result.old_id);
-        if !current {
-            result.connection.close(2_u8.into(), b"replacement no longer current");
-            continue;
-        }
-        live.replacements.remove(&peer);
-        let current = live.active.get(&peer).map(|active| active.stable_id());
-        if let Some(deferred) = result.deferred
-            && (current.is_none() || current == Some(result.old_id))
-        {
-            #[cfg(test)]
-            super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::ProofSucceeded);
-            // The old route can die while both peers prove the candidate.
-            // In that case admit the proved connection as a new session;
-            // there is no surviving old tunnel to drain.
-            live.admit_authenticated(result.connection, result.exchange, result.origin, current, deferred)?;
-        } else {
-            #[cfg(test)]
-            super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::ProofFailed);
-            result.connection.close(2_u8.into(), b"replacement proof failed");
-            live.quality.backoff(peer, tokio::time::Instant::now());
-        }
-    }
-    Ok(())
-}
-
-pub(super) async fn cancel_pending_replacements(
-    replacements: &mut BTreeMap<NodeId, PendingReplacement>,
-    tasks: &mut tokio::task::JoinSet<ReplacementResult>,
-    reason: &'static [u8],
-) {
-    tasks.shutdown().await;
-    for pending in replacements.values() {
-        pending.connection.close(2_u8.into(), reason);
-    }
-    replacements.clear();
 }
 
 fn schedule_direct_peer(
