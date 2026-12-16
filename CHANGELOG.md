@@ -11,6 +11,10 @@ All notable project changes are recorded here.
   another medium's identity says which medium the identity belongs to, and an identity outside the receipt
   says so, instead of reporting a SHA-256 mismatch. Offline LMS commands no longer show the `--state-dir`
   they refuse in `--help`. ADR 0010's runbook uses `age-keygen -pq=false` and gains a macOS RAM-disk dry run.
+- `supgang fleet` is now an alias for `supgang peers`, named as the MCP tool is; before, it was read
+  as a peer name and failed with "no known peer significantly matches". `fleet` is reserved against
+  new local tags. A tag `fleet` saved earlier, or a gang name `fleet`, still routes through `resolve`,
+  `connect` and `forward`.
 - Add an unattended form of the NC0 product-root share ceremony for a network-less VM:
   `supgang lms-share-ceremony --unattended --recipient-a/-b/-c AGE_RECIPIENT --medium-a/-b/-c DIR --receipt FILE.json`.
   Each SLIP-39 share is wrapped to its medium's age X25519 recipient instead of a typed passphrase, so no
