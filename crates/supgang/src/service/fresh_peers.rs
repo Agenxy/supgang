@@ -11,12 +11,26 @@
 //! operations and lost sessions notify this scheduler; the owed set is
 //! bounded by the hive's member ceiling, and a peer leaves it once connected
 //! or once its attempts are spent, after which the round robin carries on.
+//!
+//! Both ends usually owe each other a dial at the same moment: both start,
+//! both lose the session, or both learn of each other. Two crossing dials
+//! leave two sessions, the fallback one is replaced while tunnels may be
+//! starting on it, and each spends the other's per-source handshake
+//! allowance. So only the end whose outbound connection is the preferred one,
+//! the lower node ID, dials at once; the other waits one connect timeout
+//! first, by which time the preferred connection has normally arrived and the
+//! dial is no longer owed. If it has not, as when only the higher end can
+//! reach the other, it dials then.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use tokio::time::{Duration, Instant};
 
 use crate::{ids::NodeId, peer_directory::PeerDirectory, state::MAX_HIVE_MEMBERS};
+
+/// How long the end with the higher node ID lets the other end's preferred
+/// connection arrive before its own first owed dial.
+const YIELD_TO_PREFERRED: Duration = Duration::from_secs(super::CONNECT_TIMEOUT_SECONDS);
 
 /// Delay before each owed attempt after the first, which starts at once. Each
 /// gap is at least the connect timeout, so one owed peer has at most one
@@ -42,6 +56,8 @@ struct Owed {
 }
 
 pub(super) struct FreshPeers {
+    /// This device: the lower node ID of a pair dials first.
+    local: NodeId,
     /// Peers the directory held at the last observed revision.
     known: BTreeSet<NodeId>,
     revision: u64,
@@ -57,13 +73,14 @@ impl FreshPeers {
     pub(super) fn new(directory: &PeerDirectory) -> Self {
         let known = directory.entries().keys().copied().collect::<BTreeSet<_>>();
         let now = Instant::now();
+        let local = directory.local_node();
         let owed = known
             .iter()
             .take(MAX_HIVE_MEMBERS)
             .map(|peer| {
                 let owed = Owed {
                     attempts: 0,
-                    due: now,
+                    due: first_due(local, *peer, now),
                     at_start: true,
                     last_seen: directory.last_authenticated(*peer),
                 };
@@ -71,6 +88,7 @@ impl FreshPeers {
             })
             .collect();
         Self {
+            local,
             known,
             revision: directory.revision(),
             connected: BTreeSet::new(),
@@ -87,7 +105,7 @@ impl FreshPeers {
         if self.owed.contains_key(&peer) || self.owed.len() < MAX_HIVE_MEMBERS {
             let owed = Owed {
                 attempts: 0,
-                due: now,
+                due: first_due(self.local, peer, now),
                 at_start: false,
                 last_seen: None,
             };
@@ -168,6 +186,11 @@ impl FreshPeers {
     }
 }
 
+/// When the first owed dial from `local` to `peer` is due.
+fn first_due(local: NodeId, peer: NodeId, now: Instant) -> Instant {
+    if local > peer { now + YIELD_TO_PREFERRED } else { now }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeMap, time::Duration};
@@ -175,8 +198,10 @@ mod tests {
     use super::FreshPeers;
     use crate::ids::NodeId;
 
+    /// A device lower than every test peer, which dials them at once.
     fn empty() -> FreshPeers {
         FreshPeers {
+            local: NodeId::from_bytes([0; 32]),
             known: std::collections::BTreeSet::new(),
             revision: 0,
             connected: std::collections::BTreeSet::new(),
@@ -272,6 +297,24 @@ mod tests {
             fresh.take_due(&eligible, now + Duration::from_mins(5), true),
             Some((lost, 1))
         );
+    }
+
+    /// The higher end of a pair leaves the first dial to the lower end, whose
+    /// outbound connection is the preferred one, for one connect timeout.
+    #[test]
+    fn the_higher_end_yields_its_first_dial_to_the_preferred_direction() {
+        let mut fresh = empty();
+        fresh.local = NodeId::from_bytes([8; 32]);
+        let peer_below = NodeId::from_bytes([2; 32]);
+        let peer_above = NodeId::from_bytes([9; 32]);
+        let now = tokio::time::Instant::now();
+        fresh.notify_at(peer_below, now);
+        fresh.notify_at(peer_above, now);
+        let eligible = BTreeMap::from([(peer_below, 0_u8), (peer_above, 0_u8)]);
+        assert_eq!(fresh.take_due(&eligible, now, true), Some((peer_above, 0)));
+        assert_eq!(fresh.take_due(&eligible, now, true), None);
+        let yielded = now + Duration::from_secs(super::super::CONNECT_TIMEOUT_SECONDS);
+        assert_eq!(fresh.take_due(&eligible, yielded, true), Some((peer_below, 0)));
     }
 
     #[test]

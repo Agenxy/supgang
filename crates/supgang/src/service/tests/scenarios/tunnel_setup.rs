@@ -32,7 +32,8 @@ fn a_missed_setup_probe_preserves_an_existing_tunnel() -> Result<(), Error> {
     })?
     .ok_or("both peers did not establish the off-network IPv6 session")?;
     let echo = super::super::sim_harness::expose_echo_with_timeout(solis, "ssh", Duration::from_mins(1))?;
-    let mut held = open_tunnel(laptop, solis.node, "ssh")?;
+    let mut held =
+        open_tunnel(laptop, solis.node, "ssh").map_err(|error| format!("{error}; {}", world.fleet.histories()))?;
     held.write_all(b"before")?;
 
     // The path stops answering long enough for setup and its datagram probe

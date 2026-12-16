@@ -306,6 +306,22 @@ impl Fleet {
         }))
     }
 
+    /// Every computer's recent connection events, to explain a failure.
+    pub(super) fn histories(&self) -> String {
+        let mut out = String::new();
+        for (index, computer) in self.computers.iter().enumerate() {
+            if let Ok(Some(ControlReply::Status { value })) = request(&computer.path, ControlRequest::Status) {
+                let events = value
+                    .recent_connections
+                    .iter()
+                    .map(|event| format!("{} {} {} {}", event.at, event.event, event.path, event.reason))
+                    .collect::<Vec<_>>();
+                let _written = std::fmt::Write::write_fmt(&mut out, format_args!("computer {index}: {events:?}; "));
+            }
+        }
+        out
+    }
+
     pub(super) fn recovery_snapshot(
         &self,
         index: usize,

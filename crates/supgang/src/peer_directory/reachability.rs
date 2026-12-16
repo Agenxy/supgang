@@ -44,6 +44,11 @@ impl PeerDirectory {
             .collect()
     }
 
+    /// This device's node ID.
+    pub(crate) const fn local_node(&self) -> NodeId {
+        self.local_node
+    }
+
     /// When this device last authenticated a direct session to `peer`, as
     /// its own signed route history records; `None` if it never did.
     pub(crate) fn last_authenticated(&self, peer: NodeId) -> Option<u64> {
