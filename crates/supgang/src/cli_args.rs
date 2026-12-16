@@ -299,6 +299,9 @@ pub enum Command {
         node_id: NodeId,
     },
     /// List computers and their most useful signed addresses.
+    ///
+    /// `fleet` is the same command, named as the MCP tool is.
+    #[command(visible_alias = "fleet")]
     Peers {
         /// Show every retained address and its security provenance.
         #[arg(long)]

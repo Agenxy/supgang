@@ -545,8 +545,8 @@ supgang sol
 supgang resolve home
 ```
 
-The bare command and `peers` show this computer followed by every known peer. `connected` means an
-authenticated session exists now. `not connected` means Supgang has saved addresses but none has
+The bare command and `peers` show this computer followed by every known peer; `fleet` is another name
+for `peers`, matching the MCP tool. `connected` means an authenticated session exists now. `not connected` means Supgang has saved addresses but none has
 produced a current authenticated session. The concise view shows one preferred address and, when
 the preferred address is local, one useful public alternative. Secondary interfaces are collapsed.
 `peers --all`, `resolve`, and JSON expose the complete current candidate set; the detailed human
