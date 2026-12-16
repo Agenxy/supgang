@@ -4,6 +4,12 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- MCP `initialize` now follows legacy version negotiation: a client requesting a revision Supgang
+  does not serve, such as 2025-06-18, gets the normal initialize result carrying `2025-11-25` and
+  decides whether to continue, instead of a `-32022` refusal. A missing or non-string
+  `protocolVersion` is still invalid params, and modern per-request `_meta` versions are checked
+  as before. A 2025-06-18 client can use the tools: structured output and `outputSchema` date
+  from that revision.
 - Add an unattended form of the NC0 product-root share ceremony for a network-less VM:
   `supgang lms-share-ceremony --unattended --recipient-a/-b/-c AGE_RECIPIENT --medium-a/-b/-c DIR --receipt FILE.json`.
   Each SLIP-39 share is wrapped to its medium's age X25519 recipient instead of a typed passphrase, so no
