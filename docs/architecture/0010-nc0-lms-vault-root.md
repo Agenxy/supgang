@@ -365,20 +365,28 @@ holds only public recipients.
 | B | pro | `--recipient-b` |
 | C | mini | `--recipient-c` |
 
-1. Custody identities. On each host, with age v1.2.1 or later, run once:
+1. Custody identities. On each host, with age v1.3 or later, run once:
 
    ```text
    umask 077
    mkdir -p ~/.config/agenxy/nc0-custody
-   age-keygen -o ~/.config/agenxy/nc0-custody/solis.agekey      # on Solis
-   age-keygen -o ~/.config/agenxy/nc0-custody/pro.agekey        # on pro
-   age-keygen -o ~/.config/agenxy/nc0-custody/mini.agekey       # on mini
-   age-keygen -y ~/.config/agenxy/nc0-custody/<host>.agekey     # prints the recipient
+   age-keygen -pq=false -o ~/.config/agenxy/nc0-custody/solis.agekey   # on Solis
+   age-keygen -pq=false -o ~/.config/agenxy/nc0-custody/pro.agekey     # on pro
+   age-keygen -pq=false -o ~/.config/agenxy/nc0-custody/mini.agekey    # on mini
+   age-keygen -y ~/.config/agenxy/nc0-custody/<host>.agekey            # prints the recipient
    ```
 
-   Copy only the printed `age1...` recipient off the host. Read each
-   recipient back to its host's operator and compare all 62 characters before
-   building the input image. See "Custody keys" below for the one backup each
+   `-pq=false` matters: from age v1.3 `age-keygen` defaults to post-quantum
+   hybrid keys (`age1pq1...` recipients of about 1960 characters,
+   `AGE-SECRET-KEY-PQ-1...` identities), which the ceremony refuses with
+   "post-quantum age1pq recipients are not supported". age v1.2.x has no `-pq`
+   flag and always makes classic X25519 keys; there, drop the flag.
+
+   Copy only the printed `age1...` recipient off the host. A classic X25519
+   recipient is exactly 62 characters (`age1`, 52 data characters, a 6-character
+   checksum); anything longer is the wrong kind of key. Read each recipient back
+   to its host's operator and compare all 62 characters before building the
+   input image. See "Custody keys" below for the one backup each
    identity gets.
 
 2. Input image (read-only). It holds the Linux `supgang` release binary for the
@@ -431,7 +439,8 @@ holds only public recipients.
    recipients and throwaway output images, then run the step 5 medium check on
    each throwaway medium with its throwaway identity, outside the VM, and
    destroy the images and throwaway identities. Only after the dry run passes
-   repeat steps 3 and 4 with the real recipients.
+   repeat steps 3 and 4 with the real recipients. "Dry run on macOS RAM disks"
+   below is a quicker rehearsal of the same commands on a Mac.
 
 5. Verify the receipt, on any machine:
 
@@ -485,6 +494,50 @@ holds only public recipients.
    identity to its custody place straight afterwards. Importing a restored root
    into a signing vault remains subject to the q-state rules below and is not
    yet implemented.
+
+#### Dry run on macOS RAM disks
+
+A rehearsal of the command sequence on any Mac, with throwaway keys and
+nothing on disk. It is not the real ceremony and never uses custody keys.
+
+Build with rustup's `cargo` (`~/.cargo/bin/cargo`), which honours the
+repository's `rust-toolchain.toml`; the mise `cargo` shim does not, and builds
+with whatever toolchain mise selects.
+
+```text
+~/.cargo/bin/cargo build --release --locked -p supgang
+S=$PWD/target/release/supgang
+```
+
+The receipt must be on a different storage device from every medium, so use
+four RAM disks (16 MiB each, one device each):
+
+```text
+for v in A B C RECEIPT; do
+  diskutil erasevolume HFS+ "NC0-DRY-$v" $(hdiutil attach -nomount ram://32768)
+done
+umask 077; K=$(mktemp -d)
+for m in a b c; do age-keygen -pq=false -o "$K/$m.agekey"; done
+"$S" lms-share-ceremony --unattended --i-confirm-offline \
+  --medium-a /Volumes/NC0-DRY-A --recipient-a "$(age-keygen -y "$K/a.agekey")" \
+  --medium-b /Volumes/NC0-DRY-B --recipient-b "$(age-keygen -y "$K/b.agekey")" \
+  --medium-c /Volumes/NC0-DRY-C --recipient-c "$(age-keygen -y "$K/c.agekey")" \
+  --receipt /Volumes/NC0-DRY-RECEIPT/nc0-dry-run.json
+for m in A B C; do
+  "$S" lms-share-check-medium --medium "/Volumes/NC0-DRY-$m" \
+    --age-identity "$K/$(echo $m | tr A-Z a-z).agekey" \
+    --receipt /Volumes/NC0-DRY-RECEIPT/nc0-dry-run.json
+done
+```
+
+`--i-confirm-offline` is for dry runs only: it overrides the default-route
+guard so a networked Mac can rehearse, and prints a warning. Never pass it in
+the ceremony VM. Negative controls worth running: check medium A with
+`b.agekey` (refused: "this identity belongs to medium B, not the medium this
+receipt assigns to this directory"), and pass an `age-keygen` default
+`age1pq1...` recipient (refused before anything is written). Finish with the
+two-identity `lms-share-verify` of step 6 if you want to time a restore, then
+`hdiutil detach` each `/Volumes/NC0-DRY-*` volume and `rm -r "$K"`.
 
 #### Custody keys
 
