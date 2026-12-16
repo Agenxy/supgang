@@ -6,9 +6,10 @@ use std::{io::Write, path::Path, process::ExitCode, time::SystemTime};
 use serde::Serialize;
 
 use crate::{
-    cli::{render_error, render_json},
+    cli::{render_command_error, render_error, render_json},
     cli_peer,
     control::{self, ControlReply, ControlRequest},
+    error_class::{CommandError, ErrorClass},
     gang_name::GangNameBook,
     ids::NodeId,
     peer_tag::{self, PeerTag},
@@ -64,7 +65,7 @@ struct PeerTagOutput {
 pub fn peers(state_directory: &Path, json: bool, all: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
     match peers_snapshot(state_directory) {
         Ok(result) => render_peers(&result, json, all, output, error),
-        Err(message) => render_error(json, &message, output, error),
+        Err(failure) => render_command_error(json, &failure, output, error),
     }
 }
 
@@ -78,20 +79,16 @@ pub fn peer(
 ) -> ExitCode {
     let mut result = match peers_snapshot(state_directory) {
         Ok(result) => result,
-        Err(message) => return render_error(json, &message, output, error),
+        Err(failure) => return render_command_error(json, &failure, output, error),
     };
     result.peers.extend(result.this_computer.take());
     let matches = match cli_peer::selector_matches_from_rows(&result.peers, selector) {
         Ok(matches) if !matches.is_empty() => matches,
         Ok(_) => {
-            return render_error(
-                json,
-                "no known peer significantly matches that name, tag, or fingerprint",
-                output,
-                error,
-            );
+            let unknown = CommandError::new(ErrorClass::PeerUnknown, cli_peer::NO_SIGNIFICANT_MATCH);
+            return render_command_error(json, &unknown, output, error);
         }
-        Err(message) => return render_error(json, &message, output, error),
+        Err(failure) => return render_command_error(json, &failure, output, error),
     };
     let rows = matches
         .iter()
@@ -142,7 +139,7 @@ pub fn resolve(
     if let Ok(node_id) = NodeId::from_str(selector) {
         return match cli_peer::gang_name_book(state_directory) {
             Ok(book) => resolve_node(state_directory, node_id, &book, json, output, error),
-            Err(message) => render_error(json, &message, output, error),
+            Err(message) => render_command_error(json, &CommandError::local_state(message), output, error),
         };
     }
     // This computer is a peer a name may select too: its own row is among those
@@ -153,7 +150,7 @@ pub fn resolve(
         cli_peer::resolve_peer_selector(&rows, &book, selector).map(|node_id| (node_id, book))
     }) {
         Ok((node_id, book)) => resolve_node(state_directory, node_id, &book, json, output, error),
-        Err(message) => render_error(json, &message, output, error),
+        Err(failure) => render_command_error(json, &failure, output, error),
     }
 }
 
@@ -168,11 +165,11 @@ pub fn tag(
 ) -> ExitCode {
     let peers = match peers_snapshot(state_directory) {
         Ok(peers) => peers,
-        Err(message) => return render_error(json, &message, output, error),
+        Err(failure) => return render_command_error(json, &failure, output, error),
     };
     let node_id = match cli_peer::resolve_selector_from_rows(&peers.peers, selector) {
         Ok(node_id) => node_id,
-        Err(message) => return render_error(json, &message, output, error),
+        Err(failure) => return render_command_error(json, &failure, output, error),
     };
     if peers.peers.iter().any(|peer| {
         peer.gang_name
@@ -233,44 +230,46 @@ fn resolve_node(
     match control::request(state_directory, ControlRequest::Resolve(node_id)) {
         Ok(Some(ControlReply::Resolve { mut value })) => {
             if let Err(message) = cli_peer::apply_tags_to_resolve(state_directory, &mut value) {
-                render_error(json, &message, output, error)
+                render_command_error(json, &CommandError::local_state(message), output, error)
             } else {
                 cli_peer::apply_gang_name_to_resolve(book, &mut value);
                 render_resolve(&value, json, output, error)
             }
         }
-        Ok(Some(ControlReply::Error { message, .. })) => render_error(json, &message, output, error),
-        Ok(Some(_)) => unexpected(json, output, error),
+        Ok(Some(ControlReply::Error { code, message })) => {
+            render_command_error(json, &CommandError::from_reply(code, message), output, error)
+        }
+        Ok(Some(_)) => render_command_error(json, &CommandError::unexpected_reply(), output, error),
         Ok(None) => match cli_peer::resolve(state_directory, &node_id.to_string()) {
             Ok(result) => render_resolve(&result, json, output, error),
-            Err(message) => render_error(json, &message, output, error),
+            Err(failure) => render_command_error(json, &failure, output, error),
         },
-        Err(control_error) => render_error(json, &control_error.to_string(), output, error),
+        Err(control_error) => render_command_error(json, &control_error.into(), output, error),
     }
 }
 
-pub fn peers_snapshot(state_directory: &Path) -> Result<cli_peer::PeersOutput, String> {
+pub fn peers_snapshot(state_directory: &Path) -> Result<cli_peer::PeersOutput, CommandError> {
     fleet_snapshot(state_directory).map(|(result, _book)| result)
 }
 
 /// The fleet with local tags and owner-assigned gang names applied, and the
 /// verified gang names a selector is read against.
-fn fleet_snapshot(state_directory: &Path) -> Result<(cli_peer::PeersOutput, GangNameBook), String> {
+fn fleet_snapshot(state_directory: &Path) -> Result<(cli_peer::PeersOutput, GangNameBook), CommandError> {
     let mut result = match control::request(state_directory, ControlRequest::Peers) {
         Ok(Some(ControlReply::Peers { value })) => value,
-        Ok(Some(ControlReply::Error { message, .. })) => return Err(message),
-        Ok(Some(_)) => return Err("local service returned an unexpected response".to_owned()),
-        Ok(None) => cli_peer::peers_read_only(state_directory)?,
-        Err(control_error) => return Err(control_error.to_string()),
+        Ok(Some(ControlReply::Error { code, message })) => return Err(CommandError::from_reply(code, message)),
+        Ok(Some(_)) => return Err(CommandError::unexpected_reply()),
+        Ok(None) => cli_peer::peers_read_only(state_directory).map_err(CommandError::local_state)?,
+        Err(control_error) => return Err(control_error.into()),
     };
-    cli_peer::apply_tags(state_directory, &mut result)?;
-    let book = cli_peer::gang_name_book(state_directory)?;
+    cli_peer::apply_tags(state_directory, &mut result).map_err(CommandError::local_state)?;
+    let book = cli_peer::gang_name_book(state_directory).map_err(CommandError::local_state)?;
     cli_peer::apply_gang_names(&book, &mut result);
     Ok((result, book))
 }
 
 /// Resolves the computer a routing command names, with gang names first.
-pub fn resolve_peer_node(state_directory: &Path, selector: &str) -> Result<NodeId, String> {
+pub fn resolve_peer_node(state_directory: &Path, selector: &str) -> Result<NodeId, CommandError> {
     let (peers, book) = fleet_snapshot(state_directory)?;
     cli_peer::resolve_peer_selector(&peers.peers, &book, selector)
 }
@@ -653,7 +652,7 @@ fn human_candidate_kind(kind: &str) -> &str {
 }
 
 fn unexpected(json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
-    render_error(json, "local service returned an unexpected response", output, error)
+    render_command_error(json, &CommandError::unexpected_reply(), output, error)
 }
 
 fn render_revoke(

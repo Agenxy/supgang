@@ -76,7 +76,13 @@ fn a_member_invited_and_imported_while_the_root_holder_runs_connects_within_one_
     fleet.dial_last(0, node)?;
     let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new("ssh")?);
     let refusal = control::connect_service(&root.path, node, name).err();
-    assert_eq!(refusal.as_deref(), Some(control::PEER_NOT_YET_CONNECTED));
+    assert_eq!(
+        refusal,
+        Some(crate::error_class::CommandError::new(
+            crate::error_class::ErrorClass::PeerNotConnected,
+            control::PEER_NOT_YET_CONNECTED
+        ))
+    );
     assert_eq!(fleet.live_import(0, contact)?, "accepted-first");
     let imported = Instant::now();
     let connected = wait_connected(&fleet, 0, mini, ONE_RETRY_WINDOW)?;

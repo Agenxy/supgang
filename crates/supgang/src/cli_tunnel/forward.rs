@@ -74,8 +74,8 @@ pub async fn serve(
             let opened = tokio::task::spawn_blocking(move || control::connect_service(&directory, target, name)).await;
             let stream = match opened {
                 Ok(Ok(stream)) => stream,
-                Ok(Err(message)) => {
-                    report(&message);
+                Ok(Err(failure)) => {
+                    report(&failure.message);
                     return;
                 }
                 Err(_) => return,

@@ -308,7 +308,8 @@ fn tunnel_setup_gives_up_at_its_callers_deadline() -> Result<(), Box<dyn std::er
     let Err(message) = result else {
         return Err("a silent service admitted a tunnel".into());
     };
-    assert!(message.contains("did not answer within 1 s"), "{message}");
+    assert!(message.message.contains("did not answer within 1 s"), "{message}");
+    assert_eq!(message.class, Some(crate::error_class::ErrorClass::ServiceUnresponsive));
     assert!(elapsed < std::time::Duration::from_secs(1), "waited {elapsed:?}");
     let passed = super::connect_service_by(
         &state_directory,

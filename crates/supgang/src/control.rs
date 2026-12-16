@@ -181,6 +181,17 @@ pub enum ControlRequest {
 }
 
 impl ControlRequest {
+    /// Whether the reply to this request opens a stream. Clients of these
+    /// requests read an error code they do not know as a final refusal, so
+    /// a transient service-wide refusal is sent to them without one.
+    #[must_use]
+    pub const fn opens_stream(&self) -> bool {
+        matches!(
+            self,
+            Self::Connect { .. } | Self::AgentSign { .. } | Self::AgentKeygen { .. }
+        )
+    }
+
     /// Whether this request changes root-authorized or signed local state and
     /// is therefore one of the root operations a service runs one at a time.
     /// Revocation is the emergency path and is never refused as busy: it
@@ -378,6 +389,17 @@ pub enum ErrorCode {
     InvalidName,
     /// Another root or state-changing operation is in flight; retry once it ends.
     RootOperationBusy,
+    /// The service loop's request queue is full; retry shortly. Never sent on
+    /// a tunnel request, where an older client reads an unknown code as final.
+    ServiceBusy,
+    /// The service is stopping; retry once it runs again. Never sent on a
+    /// tunnel request, for the same reason.
+    ServiceStopping,
+    /// No verified peer record names this computer; final until it joins.
+    PeerUnknown,
+    /// The peer is known, but has no fresh, non-conflicted signed record; a
+    /// stale copy must not be served from a cache either.
+    RecordUnavailable,
     /// A class this client does not know, sent by a newer service.
     #[serde(other)]
     Unknown,

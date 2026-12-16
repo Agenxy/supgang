@@ -215,6 +215,19 @@ fn check_share(dir: &Path, role_idx: usize, entry: &ReceiptShare, identity: &Ide
 }
 
 /// Check one medium against the receipt with its own identity; returns public data only.
+/// The receipt medium whose primary share is the one in this directory, by the
+/// SHA-256 of the ciphertext. `None` when the file is missing, unreadable, or
+/// matches no medium; the per-file checks then report the precise failure.
+fn medium_of_directory(medium_dir: &Path, receipt: &ReceiptView) -> Option<usize> {
+    let file = share_file_name(*ROLES.first()?);
+    let blob = media::read_share_file(&medium_dir.join(file), age_scrypt::MAX_FILE).ok()?;
+    let digest = hex::encode(Sha256::digest(&blob));
+    receipt
+        .media
+        .iter()
+        .position(|medium| medium.shares.first().is_some_and(|share| share.sha256 == digest))
+}
+
 fn check(medium_dir: &Path, identity_path: &Path, receipt_path: &Path) -> Result<CheckOutput, String> {
     let receipt = load_receipt(receipt_path)?;
     let identity = Identity::read_file(identity_path)?;
@@ -225,9 +238,18 @@ fn check(medium_dir: &Path, identity_path: &Path, receipt_path: &Path) -> Result
         .position(|medium| {
             Recipient::parse(&medium.recipient).is_ok_and(|listed| listed.canonical_key() == recipient.canonical_key())
         })
-        .ok_or("this identity's recipient is not listed in the receipt; wrong identity or wrong receipt")?;
+        .ok_or("this identity is not a recipient in this receipt")?;
     let entry = receipt.media.get(position).ok_or("internal medium error")?;
     let label = *MEDIA_LABELS.get(position).ok_or("internal medium error")?;
+    if let Some(found) = medium_of_directory(medium_dir, &receipt)
+        && found != position
+    {
+        let assigned = MEDIA_LABELS.get(found).ok_or("internal medium error")?;
+        return Err(format!(
+            "this identity belongs to medium {label}, not the medium this receipt assigns to this directory \
+             (medium {assigned})"
+        ));
+    }
     if entry.shares.len() != ROLES.len() {
         return Err(format!("receipt medium {label} must list exactly two shares"));
     }
