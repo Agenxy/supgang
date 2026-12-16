@@ -21,6 +21,16 @@ All notable project changes are recorded here.
   session's tunnel streams until then, so they failed with "the session to the peer failed during
   tunnel setup" after 5 s. The computer that initiates syncs now syncs as soon as a session starts,
   and streams it accepts no longer postpone its next periodic sync.
+- Never refuse a root operation as `root_operation_busy` because the previous one has only just
+  replied. The running service freed its one root-operation slot after writing the reply, so a
+  script running `name set` then `publish` could find the slot still held; it is now freed once the
+  operation, its re-sign and the published snapshot are complete, before the reply is written.
+- MCP `initialize` now follows legacy version negotiation: a client requesting a revision Supgang
+  does not serve, such as 2025-06-18, gets the normal initialize result carrying `2025-11-25` and
+  decides whether to continue, instead of a `-32022` refusal. A missing or non-string
+  `protocolVersion` is still invalid params, and modern per-request `_meta` versions are checked
+  as before. A 2025-06-18 client can use the tools: structured output and `outputSchema` date
+  from that revision.
 - Make the NC0 share ceremony tooling easier to rehearse, from lab-tech's dry run. `age-keygen` 1.3+
   defaults to post-quantum `age1pq1...` keys; the ceremony now names them ("post-quantum age1pq recipients
   are not supported; generate the identity with `age-keygen -pq=false`") instead of saying the recipient is

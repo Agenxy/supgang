@@ -291,9 +291,9 @@ pub(super) async fn poll_control_or_incoming<T>(
             let Ok(stream) = tokio::net::UnixStream::from_std(stream) else {
                 return Ok(ControlActivity::Control(false));
             };
-            let changed = handle_control(stream, request, local_state, directory, active, view).await?;
-            // The next root operation is admitted only after this one replied.
-            drop(root_permit);
+            let changed = handle_control(stream, (request, root_permit), local_state, directory, active, view).await?;
+            #[cfg(test)]
+            super::test_controls::linger_after_control();
             Ok(ControlActivity::Control(changed))
         }
     }
@@ -301,7 +301,7 @@ pub(super) async fn poll_control_or_incoming<T>(
 
 async fn handle_control(
     mut stream: tokio::net::UnixStream,
-    request: ControlRequest,
+    (request, root_permit): (ControlRequest, Option<tokio::sync::OwnedSemaphorePermit>),
     local_state: &mut LocalState,
     directory: &mut PeerDirectory,
     active: &mut BTreeMap<NodeId, ActiveConnection>,
@@ -467,6 +467,10 @@ async fn handle_control(
     let reply = reply
         .or_else(|| snapshot.answer(&request))
         .unwrap_or_else(unreachable_connect_reply);
+    // The root operation's work, its re-sign and the snapshot are complete.
+    // Free the slot before replying, so a client that sends its next root
+    // operation the moment this reply arrives never finds the slot held.
+    drop(root_permit);
     let _write = tokio::time::timeout(Duration::from_secs(2), control::write_reply(&mut stream, &reply)).await;
     Ok(changed)
 }

@@ -628,8 +628,11 @@ codex mcp get supgang
 
 The server supports MCP 2026-07-28 statelessly and 2025-11-25 through `initialize` followed by
 `notifications/initialized`. These entry paths are not interchangeable: `initialize` selects
-legacy semantics and rejects every other revision with `UnsupportedProtocolVersionError`
-(`-32022`), listing only `2025-11-25` as supported. Modern clients use `server/discover` and
+legacy semantics, and, as legacy version negotiation requires, answers any other requested
+revision (2025-06-18, for example) with `2025-11-25`, leaving the client to continue or
+disconnect; only a missing or non-string `protocolVersion` is refused. A modern request naming an
+unsupported revision in `_meta` is refused with `UnsupportedProtocolVersionError` (`-32022`).
+Modern clients use `server/discover` and
 self-contained per-request `_meta`; discovery reports both supported revisions. A modern
 `tools/call` needs no preceding `initialize` or discovery request.
 Tool lists use JSON Schema 2020-12 and advertise explicit

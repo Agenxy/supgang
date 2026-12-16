@@ -287,3 +287,32 @@ fn a_revoke_while_an_invite_is_in_flight_waits_and_succeeds() -> Result<(), Erro
     );
     Ok(())
 }
+
+/// One client's root operations, each sent as soon as the previous one
+/// replied, never find the slot still held: the slot is free before the
+/// reply is written, however long the loop takes to reach its next turn.
+#[test]
+fn back_to_back_root_operations_from_one_client_are_never_busy() -> Result<(), Error> {
+    let (_network, _lab, fleet) = running_root(0, 90)?;
+    let path = fleet.computer(0)?.path.clone();
+    // Hold the loop after each reply, so the next request always arrives
+    // while the loop is still finishing the previous transaction.
+    fleet.linger_after_control(0, Duration::from_millis(200))?;
+    for round in 0..4_u8 {
+        let name = crate::profile::PeerName::new(format!("Lab {round}"))?;
+        let renamed = control::request_root(&path, ControlRequest::NameSet { name })?;
+        assert!(matches!(renamed, Some(ControlReply::NameChanged { .. })), "{renamed:?}");
+        let published = control::request_root(
+            &path,
+            ControlRequest::Publish {
+                hours: 1,
+                port: super::sim_harness::PORT,
+            },
+        )?;
+        assert!(
+            matches!(published, Some(ControlReply::Published { .. })),
+            "{published:?}"
+        );
+    }
+    Ok(())
+}
