@@ -130,17 +130,18 @@ where
         }
     }
 
+    /// Opens a legacy session. Legacy version negotiation answers a version
+    /// the server does not support with one it does, 2025-11-25, and leaves
+    /// the client to continue or disconnect; it never refuses the request.
+    /// Only a missing or non-string version is malformed. A modern request
+    /// names its version in `_meta` instead, and an unsupported one there is
+    /// refused (see [`Self::request_mode`]).
     fn initialize(&mut self, params: Option<&Value>) -> Result<String, RpcError> {
-        let requested = params
+        if !params
             .and_then(|value| value.get("protocolVersion"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::invalid_params("Invalid initialize request"))?;
-        if requested != LEGACY_VERSION {
-            return Err(RpcError {
-                code: -32022,
-                message: "Unsupported protocol version",
-                data: Some(json!({"requested": requested, "supported": [LEGACY_VERSION]})),
-            });
+            .is_some_and(Value::is_string)
+        {
+            return Err(RpcError::invalid_params("Invalid initialize request"));
         }
         self.legacy_initialized = true;
         Ok(template(INITIALIZE_RESULT))

@@ -18,12 +18,14 @@ mod schema;
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[tokio::test]
-async fn mcp_2026_versioning_and_compatibility_initialize_selects_only_legacy() -> Result<(), Box<dyn Error>> {
-    // MCP 2026-07-28, Versioning and Compatibility:
-    // "Backward Compatibility with Initialization-Based Versions" makes initialize
-    // the legacy door. UnsupportedProtocolVersionError lists that door's versions.
+async fn initialize_answers_an_unsupported_version_with_2025_11_25() -> Result<(), Box<dyn Error>> {
+    // Legacy version negotiation (2025-06-18 and 2025-11-25 lifecycle): a server
+    // that does not support the requested version MUST respond with another
+    // version it supports, and the client decides whether to continue. MCP
+    // 2026-07-28 keeps this: initialize selects legacy semantics, so even a
+    // modern version, or modern `_meta`, gets the legacy answer.
     let directory = crate::storage::test_tempdir()?;
-    for requested in ["2026-07-28", "2099-01-01"] {
+    for requested in ["2025-06-18", "2026-07-28", "2099-01-01", "not a version", ""] {
         for metadata in [
             None,
             Some(json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28"})),
@@ -36,18 +38,61 @@ async fn mcp_2026_versioning_and_compatibility_initialize_selects_only_legacy() 
                     .ok_or("initialize params must be an object")?
                     .insert("_meta".to_owned(), metadata);
             }
-            let responses = exchange_tolerating_shutdown(directory.path(), &[request]).await?;
+            let responses = exchange(
+                directory.path(),
+                &[
+                    request,
+                    json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                    json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+                ],
+            )
+            .await?;
             let response = response_with_id(&responses, 1)?;
+            assert!(response.get("error").is_none(), "{requested}: {response}");
             assert_eq!(
-                response.get("error"),
-                Some(&json!({
-                    "code": -32022,
-                    "message": "Unsupported protocol version",
-                    "data": {"requested": requested, "supported": ["2025-11-25"]}
-                }))
+                response.pointer("/result/protocolVersion"),
+                Some(&json!("2025-11-25")),
+                "{requested}"
             );
-            assert!(response.get("result").is_none());
+            assert_eq!(
+                response.pointer("/result/serverInfo/name"),
+                Some(&json!("org.agenxy.supgang"))
+            );
+            // The session is open: a legacy request without `_meta` is served.
+            assert!(
+                response_with_id(&responses, 2)?
+                    .pointer("/result/tools")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tools| !tools.is_empty()),
+                "{requested}"
+            );
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn initialize_without_a_string_version_is_invalid_params() -> Result<(), Box<dyn Error>> {
+    let directory = crate::storage::test_tempdir()?;
+    for version in [
+        None,
+        Some(Value::Null),
+        Some(json!(20_251_125)),
+        Some(json!(["2025-11-25"])),
+    ] {
+        let mut request = initialize_request("2025-11-25");
+        let params = request
+            .get_mut("params")
+            .and_then(Value::as_object_mut)
+            .ok_or("initialize params must be an object")?;
+        params.remove("protocolVersion");
+        if let Some(version) = version.clone() {
+            params.insert("protocolVersion".to_owned(), version);
+        }
+        let responses = exchange_tolerating_shutdown(directory.path(), &[request]).await?;
+        let response = response_with_id(&responses, 1)?;
+        assert_eq!(response.pointer("/error/code"), Some(&json!(-32602)), "{version:?}");
+        assert!(response.get("result").is_none(), "{version:?}");
     }
     Ok(())
 }
@@ -323,14 +368,6 @@ async fn offline_tools_never_create_or_repair_state() -> Result<(), Box<dyn Erro
 #[tokio::test]
 async fn unsupported_protocol_and_oversized_input_fail_closed() -> Result<(), Box<dyn Error>> {
     let directory = crate::storage::test_tempdir()?;
-    let responses = exchange_tolerating_shutdown(directory.path(), &[initialize_request("2025-06-18")]).await?;
-    let unsupported = response_with_id(&responses, 1)?;
-    assert_eq!(unsupported.pointer("/error/code"), Some(&json!(-32022)));
-    assert_eq!(
-        unsupported.pointer("/error/data"),
-        Some(&json!({"requested": "2025-06-18", "supported": ["2025-11-25"]}))
-    );
-
     let unsupported_modern = json!({
         "jsonrpc": "2.0",
         "id": 2,
