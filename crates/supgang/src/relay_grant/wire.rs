@@ -93,9 +93,14 @@ pub fn decode_announcement(input: &[u8]) -> Result<Announcement, WireError> {
     }
     let mut decoder = Decoder::new(input);
     let malformed = |_| WireError::Malformed;
-    if decoder.array().map_err(malformed)? != Some(ANNOUNCE_FIELDS)
-        || decoder.u8().map_err(malformed)? != ANNOUNCE_VERSION
-        || decoder.u8().map_err(malformed)? != ANNOUNCE_KIND
+    // The kind is read and checked on its own, whatever the field count, so
+    // another datagram kind (such as the gang-name announce) is refused
+    // outright rather than by its shape.
+    let fields = decoder.array().map_err(malformed)?;
+    let version = decoder.u8().map_err(malformed)?;
+    if decoder.u8().map_err(malformed)? != ANNOUNCE_KIND
+        || version != ANNOUNCE_VERSION
+        || fields != Some(ANNOUNCE_FIELDS)
     {
         return Err(WireError::Malformed);
     }

@@ -80,16 +80,21 @@ Each has `--json`: `supgang.gang-name/v1` and `supgang.gang-names/v1`.
 
 The map rides on authenticated sessions, never on a third party:
 
-1. Every running member announces its map serial in a datagram of at most 16 bytes
-   (`[1, 4, serial]` in CBOR) on each live session: once on connect, whenever
-   the local map changes, and every five minutes.
+1. Every running member announces its map serial in a datagram of at most 16
+   bytes (`[1, 5, serial]` in CBOR: version 1, datagram kind 5) on each live
+   session: once on connect, whenever the local map changes, and every five
+   minutes.
 2. A member whose own serial is lower fetches the map from the peer that
    announced it over a new typed stream (`StreamKind::GangNames`, header
    `[0, 1, 8]`), verifies it against the root, and merges it. A newer map then
    triggers its own announcement, so a change floods the connected hive.
-3. Older members ignore the datagram (neither the rendezvous nor the release
-   decoder accepts it, nor the relay-grant announcement decoder, whose frame
-   has four fields), and a stream is opened only towards a peer that
+3. Datagram kinds are exclusive: rendezvous uses 1 and 2, release awareness
+   3, the relay-grant announcement 4 (ADR 0016), and the gang-name
+   announcement 5. Each decoder checks the kind on its own and refuses any
+   other kind outright, never by telling frames apart by field count, so
+   adding a field to either announcement cannot make one read as the other.
+4. Older members ignore the datagram (neither the rendezvous nor the release
+   decoder accepts it), and a stream is opened only towards a peer that
    announced, so an older member never receives a stream kind it would treat
    as a protocol violation. Mixed-version hives keep working; older members
    just do not learn gang names.

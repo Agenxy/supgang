@@ -32,7 +32,8 @@ const MAP_FIELDS: u64 = 5;
 const ENTRY_FIELDS: u64 = 2;
 const SIGNED_VERSION: u16 = 1;
 const ANNOUNCE_VERSION: u8 = 1;
-const ANNOUNCE_KIND: u8 = 4;
+/// Datagram kind: rendezvous uses 1 and 2, release 3, relay grants 4.
+const ANNOUNCE_KIND: u8 = 5;
 const ANNOUNCE_FIELDS: u64 = 3;
 /// Shortest all-hex selector read as a fingerprint prefix.
 const FINGERPRINT_SELECTOR_BYTES: usize = 8;
@@ -465,8 +466,11 @@ pub fn decode_announce(input: &[u8]) -> Result<u64, GangNameError> {
         return Err(GangNameError::Oversized);
     }
     let mut decoder = Decoder::new(input);
-    if decoder.array()? != Some(ANNOUNCE_FIELDS) || decoder.u8()? != ANNOUNCE_VERSION || decoder.u8()? != ANNOUNCE_KIND
-    {
+    // The kind is read and checked on its own, whatever the field count, so
+    // another datagram kind is refused outright rather than by its shape.
+    let fields = decoder.array()?;
+    let version = decoder.u8()?;
+    if decoder.u8()? != ANNOUNCE_KIND || version != ANNOUNCE_VERSION || fields != Some(ANNOUNCE_FIELDS) {
         return Err(GangNameError::Malformed);
     }
     let serial = decoder.u64()?;

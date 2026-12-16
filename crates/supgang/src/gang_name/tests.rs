@@ -269,3 +269,33 @@ fn announce_is_canonical_and_bounded() -> TestResult {
     assert!(crate::relay_grant::wire::decode_announcement(&encoded).is_err());
     Ok(())
 }
+
+/// The gang-name and relay-grant announcements have distinct datagram kinds,
+/// and each decoder refuses the other's kind even in its own shape.
+#[test]
+fn gang_name_and_relay_grant_announcements_refuse_each_others_kind() -> TestResult {
+    let frame = |fields: u64, kind: u8, digest: bool| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut output = Vec::new();
+        let mut encoder = minicbor::Encoder::new(&mut output);
+        encoder.array(fields)?.u8(1)?.u8(kind)?.u64(7)?;
+        if digest {
+            encoder.bytes(&[9_u8; 32])?;
+        }
+        Ok(output)
+    };
+    let gang = encode_announce(7)?;
+    let relay = crate::relay_grant::wire::encode_announcement(&crate::relay_grant::wire::Announcement {
+        serial: 7,
+        digest: [9; 32],
+    })?;
+    assert_eq!(gang.get(2), Some(&5), "gang-name announce is datagram kind 5");
+    assert_eq!(relay.get(2), Some(&4), "relay-grant announce is datagram kind 4");
+    assert!(decode_announce(&relay).is_err());
+    assert!(crate::relay_grant::wire::decode_announcement(&gang).is_err());
+    // Each kind in the other's exact shape is still refused.
+    assert_eq!(frame(3, 5, false)?, gang);
+    assert_eq!(frame(4, 4, true)?, relay);
+    assert!(decode_announce(&frame(3, 4, false)?).is_err());
+    assert!(crate::relay_grant::wire::decode_announcement(&frame(4, 5, true)?).is_err());
+    Ok(())
+}
