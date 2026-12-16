@@ -8,11 +8,13 @@ fn every_command_name_is_reserved_against_new_tags() {
     let mut command = super::Cli::command();
     command.build();
     for subcommand in command.get_subcommands() {
-        assert!(
-            crate::peer_tag::PeerTag::new(subcommand.get_name()).is_err(),
-            "unreserved command {}",
-            subcommand.get_name()
-        );
+        // An alias is typed the same way as the name, so it is reserved too.
+        for name in std::iter::once(subcommand.get_name()).chain(subcommand.get_all_aliases()) {
+            assert!(
+                crate::peer_tag::PeerTag::new(name).is_err(),
+                "unreserved command {name}"
+            );
+        }
     }
 }
 
@@ -477,6 +479,84 @@ fn contact_import_and_explicit_resolution_are_end_to_end() -> Result<(), Box<dyn
         Some(&serde_json::json!("local"))
     );
     assert_human_fleet_output(founder_text)?;
+    let node_id = row
+        .get("node_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("listed peer has no node ID")?;
+    assert_fleet_is_peers(founder_text, &listed, node_id)?;
+    Ok(())
+}
+
+/// `supgang fleet` is `supgang peers`, named as the MCP tool is. A peer that
+/// already carries the tag `fleet`, or has the gang name `fleet`, is still
+/// reached by `resolve fleet`; only the bare command means the list.
+fn assert_fleet_is_peers(
+    founder_state: &str,
+    listed: &serde_json::Value,
+    node_id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let node_ids = |value: &serde_json::Value| -> Vec<serde_json::Value> {
+        value
+            .get("peers")
+            .and_then(serde_json::Value::as_array)
+            .map_or_else(Vec::new, |peers| {
+                peers.iter().filter_map(|peer| peer.get("node_id").cloned()).collect()
+            })
+    };
+    let fleet = run_json(&["supgang", "--json", "--state-dir", founder_state, "fleet"])?;
+    assert_eq!(
+        fleet.get("schema"),
+        Some(&serde_json::json!(crate::cli_peer::PEERS_SCHEMA))
+    );
+    assert_eq!(node_ids(&fleet), node_ids(listed));
+    let all = run_json(&["supgang", "--json", "--state-dir", founder_state, "fleet", "--all"])?;
+    assert_eq!(node_ids(&all), node_ids(listed));
+
+    // New tags cannot be `fleet`; one saved before the alias still routes.
+    assert!(
+        run_json(&[
+            "supgang",
+            "--json",
+            "--state-dir",
+            founder_state,
+            "tag",
+            node_id,
+            "fleet"
+        ])
+        .is_err()
+    );
+    // Written as an older release saved it, since `tag` now refuses it.
+    let document = serde_json::json!({"version": 1, "tags": {node_id: ["home", "fleet"]}});
+    let file = std::path::Path::new(founder_state).join(crate::peer_tag::PEER_TAG_FILE_NAME);
+    std::fs::write(&file, serde_json::to_vec(&document)?)?;
+    std::fs::set_permissions(
+        &file,
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
+    )?;
+    let fleet = run_json(&["supgang", "--json", "--state-dir", founder_state, "fleet"])?;
+    assert_eq!(
+        fleet.get("schema"),
+        Some(&serde_json::json!(crate::cli_peer::PEERS_SCHEMA))
+    );
+    let by_tag = run_json(&["supgang", "--json", "--state-dir", founder_state, "resolve", "fleet"])?;
+    assert_eq!(by_tag.get("node_id"), Some(&serde_json::json!(node_id)));
+
+    // A gang name `fleet` is allowed and wins in `resolve` as any gang name does.
+    run_json(&[
+        "supgang",
+        "--json",
+        "--state-dir",
+        founder_state,
+        "gang-name",
+        "set",
+        "fleet",
+        node_id,
+    ])?;
+    let by_gang_name = run_json(&["supgang", "--json", "--state-dir", founder_state, "resolve", "fleet"])?;
+    assert_eq!(by_gang_name.get("node_id"), Some(&serde_json::json!(node_id)));
+    assert_eq!(by_gang_name.get("gang_name"), Some(&serde_json::json!("fleet")));
+    let fleet = run_json(&["supgang", "--json", "--state-dir", founder_state, "fleet"])?;
+    assert_eq!(node_ids(&fleet), node_ids(listed));
     Ok(())
 }
 

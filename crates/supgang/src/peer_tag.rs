@@ -37,6 +37,7 @@ const RESERVED_TAGS: &[&str] = &[
     "endpoint",
     "expose",
     "exposures",
+    "fleet",
     "forward",
     "gang-name",
     "gang-names",

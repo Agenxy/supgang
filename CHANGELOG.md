@@ -15,6 +15,10 @@ All notable project changes are recorded here.
   text; tunnel refusal codes on the control socket are unchanged, and a busy or stopping service
   still answers stream requests without a code. The contract, including which codes keep and
   which evict a cached record, is in docs/integration/error-codes.md.
+- `supgang fleet` is now an alias for `supgang peers`, named as the MCP tool is; before, it was read
+  as a peer name and failed with "no known peer significantly matches". `fleet` is reserved against
+  new local tags. A tag `fleet` saved earlier, or a gang name `fleet`, still routes through `resolve`,
+  `connect` and `forward`.
 - Add an unattended form of the NC0 product-root share ceremony for a network-less VM:
   `supgang lms-share-ceremony --unattended --recipient-a/-b/-c AGE_RECIPIENT --medium-a/-b/-c DIR --receipt FILE.json`.
   Each SLIP-39 share is wrapped to its medium's age X25519 recipient instead of a typed passphrase, so no
