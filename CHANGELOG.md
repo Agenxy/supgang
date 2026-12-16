@@ -15,6 +15,29 @@ All notable project changes are recorded here.
   text; tunnel refusal codes on the control socket are unchanged, and a busy or stopping service
   still answers stream requests without a code. The contract, including which codes keep and
   which evict a cached record, is in docs/integration/error-codes.md.
+- Add an unattended form of the NC0 product-root share ceremony for a network-less VM:
+  `supgang lms-share-ceremony --unattended --recipient-a/-b/-c AGE_RECIPIENT --medium-a/-b/-c DIR --receipt FILE.json`.
+  Each SLIP-39 share is wrapped to its medium's age X25519 recipient instead of a typed passphrase, so no
+  terminal and no passphrase are needed; medium i gets only share i of each root. Before anything is wrapped,
+  every 2-of-3 subset is recombined in memory and must give the 32-byte master and rebuild the published
+  public key. The run writes a canonical JSON receipt and a text receipt (public keys, fingerprints,
+  share-to-medium map with SHA-256, recipients, binary version and commit) and never a secret; any write
+  failure removes everything the run wrote. Malformed, plugin, low-order and repeated recipients are refused,
+  and without a terminal and without `--unattended` the command still refuses. The derivation is unchanged and
+  already matched Labs KDF-SPEC rev 2. age X25519 is implemented in-tree on the existing `curve25519-dalek`
+  5.1.0 (now a direct dependency), with no new crate. Recipients must be canonical u-coordinates, and
+  duplicates are compared by canonical u-coordinate. ADR 0010 has the lab runbook and a custody-key policy.
+- `lms-share-verify` takes `--age-identity FILE` once per `--share`, in order, for X25519-wrapped shares: each
+  share is decrypted in zeroizing memory and never reaches disk, so restore needs no `age -d | age -p`
+  pipeline. Identity files must be owner-only regular files holding exactly one `AGE-SECRET-KEY-1...` line;
+  a group- or world-accessible, symlinked, malformed or mismatched identity is refused. Identity mode prompts
+  for nothing and so runs without a terminal; the passphrase mode still requires one.
+- `supgang lms-share-check-medium --medium DIR --age-identity FILE --receipt FILE.json` lets each custody host
+  check its own unattended-ceremony medium with only its own identity and no terminal: both share files must
+  match the receipt's SHA-256, open with that identity in memory, and parse as SLIP-39 shares with the
+  receipt's identifier, this medium's member index and the 2-of-3 parameters. No share content is printed.
+  The unattended receipt now records each share's public SLIP-39 identifier and member index. Identity
+  backups never enter the ceremony VM.
 - Keep the startup fallback connection open until the peer has also moved to the preferred one. Both
   computers dial at startup and each replaces the fallback when it admits the preferred connection; the
   first to do so closed the fallback while the other still relied on it, so that computer briefly reported

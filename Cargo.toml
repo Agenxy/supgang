@@ -15,6 +15,7 @@ homepage = "https://agenxy.org/projects/supgang"
 [workspace.dependencies]
 async-trait = { version = "=0.1.92", default-features = false }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+curve25519-dalek = { version = "=5.1.0", default-features = false, features = ["zeroize"] }
 clap = { version = "=4.6.6", default-features = false, features = ["cargo", "derive", "help", "std", "usage"] }
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "fast", "zeroize"] }
 base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
