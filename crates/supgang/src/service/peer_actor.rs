@@ -103,7 +103,7 @@ impl PeerUpdateContext {
 /// Registers an authenticated connection and starts its actor.
 ///
 /// Returns the fallback connection this one replaced, still open: the caller
-/// must hand it to [`super::draining::DrainingConnections::supersede`], so it
+/// must hand it to [`super::draining::DrainingConnections::supersede_fallback`], so it
 /// closes only once a snapshot listing its successor is published.
 #[must_use = "a replaced fallback must be superseded, or it stays open"]
 pub(super) fn register_connection(

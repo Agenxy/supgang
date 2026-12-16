@@ -297,3 +297,274 @@ fn a_saturated_event_queue_cannot_retain_a_closed_connection_task() -> Result<()
         Ok::<(), Box<dyn std::error::Error>>(())
     })
 }
+
+/// One end of a two-computer handover: its node, endpoint and registry state.
+struct HandoverEnd {
+    node: NodeId,
+    identity: crate::transport::TransportIdentity,
+    endpoint: quinn::Endpoint,
+    pages: tokio::sync::watch::Sender<SyncPage>,
+    events: tokio::sync::mpsc::Sender<super::PeerEvent>,
+    event_receiver: tokio::sync::mpsc::Receiver<super::PeerEvent>,
+    active: BTreeMap<NodeId, super::ActiveConnection>,
+    fallbacks: BTreeSet<NodeId>,
+    tasks: tokio::task::JoinSet<()>,
+    draining: crate::service::draining::DrainingConnections,
+}
+
+impl HandoverEnd {
+    fn new(node: NodeId, page: SyncPage) -> Result<Self, Box<dyn std::error::Error>> {
+        let identity = crate::transport::TransportIdentity::generate()?;
+        let endpoint = quinn::Endpoint::server(identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let (pages, _initial) = tokio::sync::watch::channel(page);
+        let (events, event_receiver) = tokio::sync::mpsc::channel(16);
+        Ok(Self {
+            node,
+            identity,
+            endpoint,
+            pages,
+            events,
+            event_receiver,
+            active: BTreeMap::new(),
+            fallbacks: BTreeSet::new(),
+            tasks: tokio::task::JoinSet::new(),
+            draining: crate::service::draining::DrainingConnections::default(),
+        })
+    }
+
+    /// Dials `to` and returns both ends' handles: (this end's, `to`'s).
+    async fn dial(&self, to: &Self) -> Result<(quinn::Connection, quinn::Connection), Box<dyn std::error::Error>> {
+        let accepting = to.endpoint.clone();
+        let accepted = tokio::spawn(async move {
+            accepting
+                .accept()
+                .await
+                .ok_or("endpoint closed")?
+                .await
+                .map_err(|error| error.to_string())
+        });
+        let outbound = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.endpoint.connect_with(
+                crate::transport::pinned_client_config(to.identity.key_id())?,
+                to.endpoint.local_addr()?,
+                "supgang.invalid",
+            )?,
+        )
+        .await??;
+        Ok((outbound, accepted.await??))
+    }
+
+    fn register(
+        &mut self,
+        connection: quinn::Connection,
+        peer: NodeId,
+        origin: ConnectionOrigin,
+    ) -> Result<Option<super::ActiveConnection>, Box<dyn std::error::Error>> {
+        Ok(register_connection(
+            connection,
+            authorization()?,
+            Capabilities::NONE,
+            crate::caller_preamble::CallerIdentity::member(peer, None),
+            origin,
+            VecDeque::new(),
+            &mut PeerActorRegistry {
+                local: self.node,
+                active: &mut self.active,
+                noncanonical_outbound: &mut self.fallbacks,
+                known_networks: &[],
+                pages: &self.pages,
+                events: &self.events,
+                tasks: &mut self.tasks,
+                interval: Duration::from_secs(30),
+                max_active_peers: 8,
+                update: None,
+                local_release: crate::release::ReleaseIdentity::local(),
+            },
+        ))
+    }
+
+    /// Admits the preferred connection, holds the replaced fallback as the
+    /// service loop does, and publishes.
+    fn switch_to(
+        &mut self,
+        preferred: quinn::Connection,
+        peer: NodeId,
+        origin: ConnectionOrigin,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let successor = preferred.stable_id();
+        let replaced = self
+            .register(preferred, peer, origin)?
+            .ok_or("the preferred connection did not replace the fallback")?;
+        self.draining
+            .supersede_fallback(peer, replaced, successor, tokio::time::Instant::now());
+        self.draining.close_superseded();
+        Ok(())
+    }
+
+    /// Feeds peer events to the handover, as `process_peer_events` does,
+    /// until one from `peer` on `connection_id` arrives.
+    async fn await_peer_activity(
+        &mut self,
+        peer: NodeId,
+        connection_id: usize,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(event) = self.event_receiver.recv().await {
+                if let Some((source, id)) = event.source() {
+                    self.draining.successor_in_use(source, id);
+                    if (source, id) == (peer, connection_id) {
+                        return Ok(());
+                    }
+                }
+            }
+            Err::<(), Box<dyn std::error::Error>>("peer events ended".into())
+        })
+        .await?
+    }
+}
+
+/// Both computers dial at startup and agree which connection is preferred,
+/// but each admits it in its own time. The end that admits it first must not
+/// close the fallback while the other end still has only the fallback: that
+/// end would report no connection, and if the path failed then it would keep
+/// none. The fallback closes once the peer is seen acting on the preferred one.
+#[test]
+fn the_first_end_to_switch_keeps_the_fallback_until_the_peer_switches() -> Result<(), Box<dyn std::error::Error>> {
+    crate::transport::build_runtime()?.block_on(async {
+        let root = RootIdentity::generate()?;
+        let page = SyncPage {
+            contacts: Vec::new(),
+            reachability: Vec::new(),
+            revocations: SignedRevocationList::empty(&root, 1)?,
+        };
+        // Lower dials the preferred connection; higher dials the fallback.
+        let mut lower = HandoverEnd::new(NodeId::from_bytes([1; 32]), page.clone())?;
+        let mut higher = HandoverEnd::new(NodeId::from_bytes([2; 32]), page)?;
+        let (preferred_lower, preferred_higher) = lower.dial(&higher).await?;
+        let (fallback_higher, fallback_lower) = higher.dial(&lower).await?;
+        assert!(
+            lower
+                .register(fallback_lower.clone(), higher.node, ConnectionOrigin::Inbound)?
+                .is_none()
+        );
+        assert!(
+            higher
+                .register(fallback_higher.clone(), lower.node, ConnectionOrigin::Outbound)?
+                .is_none()
+        );
+        assert!(lower.fallbacks.contains(&higher.node) && higher.fallbacks.contains(&lower.node));
+
+        // The lower end admits the preferred connection first; the higher end
+        // is stalled before admitting it and still holds only the fallback.
+        lower.switch_to(preferred_lower.clone(), higher.node, ConnectionOrigin::Outbound)?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), fallback_higher.closed())
+                .await
+                .is_err(),
+            "the higher end lost its only registered connection before it switched"
+        );
+        assert!(
+            higher
+                .active
+                .get(&lower.node)
+                .is_some_and(|connection| connection.close_reason().is_none()
+                    && connection.stable_id() == fallback_higher.stable_id())
+        );
+
+        // Once the higher end admits the preferred connection, its actor acts
+        // on it; the lower end sees that and closes the fallback.
+        higher.switch_to(preferred_higher.clone(), lower.node, ConnectionOrigin::Inbound)?;
+        lower
+            .await_peer_activity(higher.node, preferred_lower.stable_id())
+            .await?;
+        tokio::time::timeout(Duration::from_secs(5), fallback_higher.closed())
+            .await
+            .map_err(|_| "the fallback stayed open after both ends switched")?;
+        assert!(fallback_lower.close_reason().is_some());
+        assert!(preferred_lower.close_reason().is_none());
+        assert!(preferred_higher.close_reason().is_none());
+
+        lower.tasks.shutdown().await;
+        higher.tasks.shutdown().await;
+        lower.endpoint.close(0_u8.into(), b"test complete");
+        higher.endpoint.close(0_u8.into(), b"test complete");
+        drop(lower);
+        drop(higher);
+        Ok(())
+    })
+}
+
+/// A tunnel the peer opens on the fallback before it switches is not cut off
+/// when it does: the held fallback moves to the drain slot, refuses further
+/// tunnels, and closes once the tunnel ends.
+#[test]
+fn a_tunnel_opened_on_a_held_fallback_completes_after_the_peer_switches() -> Result<(), Box<dyn std::error::Error>> {
+    crate::transport::build_runtime()?.block_on(async {
+        let root = RootIdentity::generate()?;
+        let revocations = SignedRevocationList::empty(&root, 1)?;
+        let page = SyncPage {
+            contacts: Vec::new(),
+            reachability: Vec::new(),
+            revocations: revocations.clone(),
+        };
+        let mut lower = HandoverEnd::new(NodeId::from_bytes([1; 32]), page.clone())?;
+        let mut higher = HandoverEnd::new(NodeId::from_bytes([2; 32]), page)?;
+        let (preferred_lower, preferred_higher) = lower.dial(&higher).await?;
+        let (fallback_higher, fallback_lower) = higher.dial(&lower).await?;
+        assert!(
+            lower
+                .register(fallback_lower.clone(), higher.node, ConnectionOrigin::Inbound)?
+                .is_none()
+        );
+        assert!(
+            higher
+                .register(fallback_higher.clone(), lower.node, ConnectionOrigin::Outbound)?
+                .is_none()
+        );
+        let admission = std::sync::Arc::clone(
+            &lower
+                .active
+                .get(&higher.node)
+                .ok_or("the fallback was not registered")?
+                .tunnel_admission,
+        );
+        lower.switch_to(preferred_lower.clone(), higher.node, ConnectionOrigin::Outbound)?;
+
+        // The higher end, still on the fallback, opens a tunnel over it; the
+        // lower end admits it on the held connection.
+        let tunnel = std::sync::Arc::clone(&admission).try_acquire_owned()?;
+        higher.switch_to(preferred_higher.clone(), lower.node, ConnectionOrigin::Inbound)?;
+        lower
+            .await_peer_activity(higher.node, preferred_lower.stable_id())
+            .await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), fallback_higher.closed())
+                .await
+                .is_err(),
+            "the tunnel opened on the fallback was cut off when the peer switched"
+        );
+        assert!(lower.draining.contains(higher.node));
+        assert!(
+            std::sync::Arc::clone(&admission).try_acquire_owned().is_err(),
+            "the draining fallback admitted another tunnel"
+        );
+
+        // Once the tunnel ends, the next reap closes the fallback.
+        drop(tunnel);
+        lower.draining.reap(&revocations, tokio::time::Instant::now());
+        tokio::time::timeout(Duration::from_secs(5), fallback_higher.closed())
+            .await
+            .map_err(|_| "the drained fallback stayed open")?;
+        assert!(!lower.draining.contains(higher.node));
+        assert!(preferred_lower.close_reason().is_none());
+
+        lower.tasks.shutdown().await;
+        higher.tasks.shutdown().await;
+        lower.endpoint.close(0_u8.into(), b"test complete");
+        higher.endpoint.close(0_u8.into(), b"test complete");
+        drop(lower);
+        drop(higher);
+        Ok(())
+    })
+}

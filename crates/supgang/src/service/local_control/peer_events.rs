@@ -24,6 +24,32 @@ pub(in crate::service) struct PeerEventState<'a> {
     pub(in crate::service) gang_share: &'a tokio::sync::watch::Sender<crate::service::gang_names::GangNameShare>,
 }
 
+/// Whether an event may be processed: it has no source connection, or comes
+/// from the peer's current authorized one. Every sourced event is the peer
+/// acting on that connection, which it does only once it has admitted it, so
+/// an accepted one also releases any fallback this end replaced with it.
+pub(super) fn accept_source(
+    event: &PeerEvent,
+    active: &mut BTreeMap<NodeId, ActiveConnection>,
+    local_state: &LocalState,
+    draining: &mut crate::service::draining::DrainingConnections,
+) -> bool {
+    let Some((peer, connection_id)) = event.source() else {
+        return true;
+    };
+    if !source_is_authorized(
+        active,
+        local_state,
+        peer,
+        connection_id,
+        unix_time().unwrap_or(u64::MAX),
+    ) {
+        return false;
+    }
+    draining.successor_in_use(peer, connection_id);
+    true
+}
+
 pub(in crate::service) fn process_peer_events(
     receiver: &mut tokio::sync::mpsc::Receiver<PeerEvent>,
     state: PeerEventState<'_>,
@@ -47,15 +73,7 @@ pub(in crate::service) fn process_peer_events(
     } = state;
     let mut directory_changed = false;
     while let Ok(event) = receiver.try_recv() {
-        if event.source().is_some_and(|(peer, connection_id)| {
-            !source_is_authorized(
-                active,
-                local_state,
-                peer,
-                connection_id,
-                unix_time().unwrap_or(u64::MAX),
-            )
-        }) {
+        if !accept_source(&event, active, local_state, draining) {
             continue;
         }
         match event {

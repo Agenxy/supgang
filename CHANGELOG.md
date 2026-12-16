@@ -27,6 +27,14 @@ All notable project changes are recorded here.
   receipt's identifier, this medium's member index and the 2-of-3 parameters. No share content is printed.
   The unattended receipt now records each share's public SLIP-39 identifier and member index. Identity
   backups never enter the ceremony VM.
+- Keep the startup fallback connection open until the peer has also moved to the preferred one. Both
+  computers dial at startup and each replaces the fallback when it admits the preferred connection; the
+  first to do so closed the fallback while the other still relied on it, so that computer briefly reported
+  the peer disconnected, and lost it outright if the path failed in that moment. The fallback now closes
+  once the peer is seen acting on the preferred connection, or after the longest time the peer could still
+  take to admit it. The same applies when a better path, such as a direct one replacing a relayed session,
+  replaces a connection without tunnels. A tunnel the peer opened on the old connection before switching
+  now drains to completion, under the usual drain bounds, instead of being cut off.
 - Run `invite`, `publish`, `import`, `name set`, `advertise` and `unadvertise` through the running
   service instead of failing with "exclusive local state ownership failed" (ADR 0017, P1). The CLI
   validates and reads its owner-only files, the service re-validates and commits as state owner, and
