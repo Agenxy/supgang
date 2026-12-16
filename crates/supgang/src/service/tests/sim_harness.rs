@@ -234,6 +234,16 @@ impl Fleet {
         .ok_or_else(|| "the service loop never reached the stall".into())
     }
 
+    /// Makes one running computer's service loop pause after every control
+    /// transaction it answers.
+    pub(super) fn linger_after_control(&self, index: usize, linger: Duration) -> Result<(), Error> {
+        self.computer(index)?
+            .controls
+            .linger_after_control_millis
+            .store(u64::try_from(linger.as_millis())?, Ordering::Release);
+        Ok(())
+    }
+
     /// Installs a join bundle on a candidate.
     pub(super) fn install(&self, index: usize, bundle: &JoinBundle, hive: crate::ids::HiveId) -> Result<(), Error> {
         drop(state::install_join_bundle(&self.computer(index)?.path, bundle, hive)?);

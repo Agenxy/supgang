@@ -4,6 +4,10 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Never refuse a root operation as `root_operation_busy` because the previous one has only just
+  replied. The running service freed its one root-operation slot after writing the reply, so a
+  script running `name set` then `publish` could find the slot still held; it is now freed once the
+  operation, its re-sign and the published snapshot are complete, before the reply is written.
 - MCP `initialize` now follows legacy version negotiation: a client requesting a revision Supgang
   does not serve, such as 2025-06-18, gets the normal initialize result carrying `2025-11-25` and
   decides whether to continue, instead of a `-32022` refusal. A missing or non-string
