@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::PeerRow;
 use crate::{
+    error_class::{CommandError, ErrorClass},
     gang_name::{GangNameBook, GangNameLookup},
     ids::NodeId,
 };
@@ -31,20 +32,26 @@ pub struct PeerSelectorMatch {
 ///
 /// Refuses removed and revoked gang names, unknown selectors, and selectors
 /// several computers match.
-pub fn resolve_peer_selector(rows: &[PeerRow], book: &GangNameBook, selector: &str) -> Result<NodeId, String> {
+pub fn resolve_peer_selector(rows: &[PeerRow], book: &GangNameBook, selector: &str) -> Result<NodeId, CommandError> {
     if NodeId::from_str(selector).is_err() {
         match book.lookup(selector) {
             GangNameLookup::Bound(node_id) => return Ok(node_id),
             GangNameLookup::Revoked(_) => {
-                return Err(format!(
-                    "gang name {} is bound to a revoked computer; Supgang refuses to route to it",
-                    selector.to_ascii_lowercase()
+                return Err(CommandError::new(
+                    ErrorClass::PeerRevoked,
+                    format!(
+                        "gang name {} is bound to a revoked computer; Supgang refuses to route to it",
+                        selector.to_ascii_lowercase()
+                    ),
                 ));
             }
             GangNameLookup::Removed => {
-                return Err(format!(
-                    "gang name {} was removed by the owner; Supgang refuses it rather than matching another computer's name or tag",
-                    selector.to_ascii_lowercase()
+                return Err(CommandError::new(
+                    ErrorClass::GangNameRemoved,
+                    format!(
+                        "gang name {} was removed by the owner; Supgang refuses it rather than matching another computer's name or tag",
+                        selector.to_ascii_lowercase()
+                    ),
                 ));
             }
             GangNameLookup::Unknown => {}
@@ -55,20 +62,26 @@ pub fn resolve_peer_selector(rows: &[PeerRow], book: &GangNameBook, selector: &s
 
 /// Resolves a node ID, fingerprint, exact tag, or exact device name, then a
 /// unique significant fuzzy match. Several matches fail closed.
-pub fn resolve_selector_from_rows(rows: &[PeerRow], selector: &str) -> Result<NodeId, String> {
+pub fn resolve_selector_from_rows(rows: &[PeerRow], selector: &str) -> Result<NodeId, CommandError> {
     let candidates = selector_matches_from_rows(rows, selector)?;
     match candidates.as_slice() {
         [selected] => Ok(selected.node_id),
-        [] => Err("no known peer significantly matches that name, tag, or fingerprint".to_owned()),
-        _ => Err(format!(
-            "{} peers match; run `supgang {selector}` to inspect them, then use a gang name, tag, or fingerprint",
-            candidates.len()
+        [] => Err(CommandError::new(ErrorClass::PeerUnknown, NO_SIGNIFICANT_MATCH)),
+        _ => Err(CommandError::new(
+            ErrorClass::SelectorAmbiguous,
+            format!(
+                "{} peers match; run `supgang {selector}` to inspect them, then use a gang name, tag, or fingerprint",
+                candidates.len()
+            ),
         )),
     }
 }
 
+/// What a selector that matches no known computer is told.
+pub const NO_SIGNIFICANT_MATCH: &str = "no known peer significantly matches that name, tag, or fingerprint";
+
 /// Returns every exact match, or every significantly ranked fuzzy match.
-pub fn selector_matches_from_rows(rows: &[PeerRow], selector: &str) -> Result<Vec<PeerSelectorMatch>, String> {
+pub fn selector_matches_from_rows(rows: &[PeerRow], selector: &str) -> Result<Vec<PeerSelectorMatch>, CommandError> {
     if let Ok(node_id) = NodeId::from_str(selector) {
         return rows
             .iter()
@@ -79,10 +92,13 @@ pub fn selector_matches_from_rows(rows: &[PeerRow], selector: &str) -> Result<Ve
                 matched_by: "node-id",
                 exact: true,
             }])
-            .ok_or_else(|| "no known peer matches that node ID".to_owned());
+            .ok_or_else(|| CommandError::new(ErrorClass::PeerUnknown, "no known peer matches that node ID"));
     }
     if selector.len() < 2 || selector.len() > crate::profile::MAX_PEER_NAME_BYTES || !selector.is_ascii() {
-        return Err("peer selector must be 2 through 63 ASCII characters, or a full node ID".to_owned());
+        return Err(CommandError::new(
+            ErrorClass::SelectorInvalid,
+            "peer selector must be 2 through 63 ASCII characters, or a full node ID",
+        ));
     }
     let normalized = selector.to_ascii_lowercase();
     let gang_named = rows

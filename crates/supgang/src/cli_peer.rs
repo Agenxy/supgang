@@ -10,6 +10,7 @@ use crate::{
     candidate::{CandidateKind, CandidateTransport, EndpointCandidate},
     contact::{MAX_CONTACT_BYTES, PeerContact, decode_contact, encode_contact},
     endpoint_config::EndpointConfig,
+    error_class::{CommandError, ErrorClass},
     gang_name::GangNameBook,
     ids::NodeId,
     network::InterfaceNetwork,
@@ -31,7 +32,9 @@ mod selector;
 #[cfg(test)]
 use resolution::resolved_candidates;
 use resolution::{resolved_peer_candidates, resolved_with_preference};
-pub use selector::{resolve_peer_selector, resolve_selector_from_rows, selector_matches_from_rows};
+pub use selector::{
+    NO_SIGNIFICANT_MATCH, resolve_peer_selector, resolve_selector_from_rows, selector_matches_from_rows,
+};
 
 /// Machine-readable result of publishing this computer's signed contact.
 #[derive(Debug, Serialize)]
@@ -178,26 +181,29 @@ pub fn peers_read_only(state_directory: &Path) -> Result<PeersOutput, String> {
 }
 
 /// Resolves a peer from validating snapshots without repairing durable state.
-pub fn resolve_read_only(state_directory: &Path, selector: &str) -> Result<ResolveOutput, String> {
-    let local_state = state::open_read_only(state_directory).map_err(|error| error.to_string())?;
+pub fn resolve_read_only(state_directory: &Path, selector: &str) -> Result<ResolveOutput, CommandError> {
+    let local_state = state::open_read_only(state_directory).map_err(CommandError::local_state)?;
     let directory = PeerDirectory::open_read_only(
         state_directory,
         local_state.identity().root_verifying_key,
         local_state.identity().device.node_id(),
         local_state.revocations(),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(CommandError::local_state)?;
     let mut rows = peer_rows_from_directory(&directory, &local_state.identity().root_verifying_key, unix_time()?);
-    rows.push(stopped_local_row_read_only(state_directory, &local_state)?);
-    apply_tags_to_rows(state_directory, &mut rows)?;
+    rows.push(stopped_local_row_read_only(state_directory, &local_state).map_err(CommandError::local_state)?);
+    apply_tags_to_rows(state_directory, &mut rows).map_err(CommandError::local_state)?;
     let book = book_from_state(&local_state);
     apply_gang_names_to_rows(&book, &mut rows);
     let node_id = resolve_peer_selector(&rows, &book, selector)?;
     if node_id == local_state.identity().device.node_id() {
-        return Err("this computer's service is stopped; start it to resolve its advertised addresses".to_owned());
+        return Err(CommandError::new(
+            ErrorClass::ServiceUnavailable,
+            "this computer's service is stopped; start it to resolve its advertised addresses",
+        ));
     }
     let mut result = resolve_from_directory(&directory, node_id, unix_time()?)?;
-    apply_tags_to_resolve(state_directory, &mut result)?;
+    apply_tags_to_resolve(state_directory, &mut result).map_err(CommandError::local_state)?;
     apply_gang_name_to_resolve(&book, &mut result);
     Ok(result)
 }
@@ -331,14 +337,33 @@ pub fn resolve_local_live(contact: &PeerContact, directory: &PeerDirectory, now:
     result
 }
 
-pub fn resolve(state_directory: &Path, selector: &str) -> Result<ResolveOutput, String> {
+pub fn resolve(state_directory: &Path, selector: &str) -> Result<ResolveOutput, CommandError> {
     resolve_read_only(state_directory, selector)
 }
 
-pub fn resolve_from_directory(directory: &PeerDirectory, node_id: NodeId, now: u64) -> Result<ResolveOutput, String> {
-    let contact = directory
-        .usable(&node_id, now)
-        .ok_or_else(|| "peer has no fresh, non-conflicted signed endpoint record".to_owned())?;
+/// Resolves one peer's fresh signed record.
+///
+/// # Errors
+///
+/// Tells a revoked peer, one no verified record names, and one whose record
+/// is stale or conflicted apart, each by its class.
+pub fn resolve_from_directory(
+    directory: &PeerDirectory,
+    node_id: NodeId,
+    now: u64,
+) -> Result<ResolveOutput, CommandError> {
+    let contact = directory.usable(&node_id, now).ok_or_else(|| {
+        if directory.is_revoked(&node_id) {
+            CommandError::new(ErrorClass::PeerRevoked, "the peer is revoked")
+        } else if directory.entries().contains_key(&node_id) {
+            CommandError::new(
+                ErrorClass::PeerRecordUnavailable,
+                "peer has no fresh, non-conflicted signed endpoint record",
+            )
+        } else {
+            CommandError::new(ErrorClass::PeerUnknown, "no known peer matches that node ID")
+        }
+    })?;
     let record = &contact.endpoint.record;
     let local_networks = crate::network::interface_networks().unwrap_or_default();
     let candidates = resolved_peer_candidates(directory, node_id, &record.candidates, &local_networks, now, true);

@@ -35,8 +35,10 @@ acknowledging the change. No public TCP SSH port or arbitrary destination proxy 
 For an SSH `ProxyCommand`, `connect` exits 0 after a completed tunnel, 75 when the peer session
 or local service is temporarily unavailable after its bounded 45-second setup wait, and 3 for a
 peer refusal or misconfiguration. It keeps the reason on stderr. `supgang --json capabilities`
-reports the binary-only `connect-exit-codes-v1` and `caller-identity-preamble-v1` capabilities without reading state or contacting a
-service; automation can use it to distinguish this contract from older builds of the same version.
+reports the binary-only `connect-exit-codes-v1`, `caller-identity-preamble-v1` and `error-codes-v1`
+capabilities without reading state or contacting a service; automation can use it to distinguish
+these contracts from older builds of the same version. With `error-codes-v1`, a `--json` failure
+carries a stable `code` beside its message ([error codes](docs/integration/error-codes.md)).
 `supgang expose NAME --unix PATH` targets an owner-only Unix socket instead, and
 `--identity-preamble v1` makes the target write one fixed frame naming the authenticated caller
 before any caller byte ([ADR 0015](docs/architecture/0015-caller-identity-preamble.md)). Any local
