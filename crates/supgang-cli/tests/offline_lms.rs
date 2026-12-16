@@ -240,7 +240,14 @@ fn unattended_share_ceremony_refuses_malformed_duplicate_and_missing_inputs() ->
     let receipt = directory.0.join("receipt.json");
     let receipt = receipt.to_str().ok_or("non-UTF-8 path")?;
     let upper = RECIPIENTS[1].to_ascii_uppercase();
-    let cases: [([&str; 3], &str); 5] = [
+    // `age-keygen` 1.3+ writes post-quantum hybrid recipients by default.
+    let post_quantum = format!("age1pq1{}", "q".repeat(1953));
+    let cases: [([&str; 3], &str); 6] = [
+        (
+            [RECIPIENTS[0], post_quantum.as_str(), RECIPIENTS[2]],
+            "--recipient-b: post-quantum age1pq recipients are not supported; generate the identity with \
+             `age-keygen -pq=false`",
+        ),
         (["age1bogus", RECIPIENTS[1], RECIPIENTS[2]], "--recipient-a"),
         ([RECIPIENTS[0], upper.as_str(), RECIPIENTS[2]], "--recipient-b"),
         ([RECIPIENTS[0], RECIPIENTS[1], "ssh-ed25519 AAAA"], "--recipient-c"),
@@ -488,5 +495,40 @@ fn medium_check_runs_without_a_terminal_and_refuses_a_tampered_share() -> Result
     let output = check_medium(&kit)?;
     assert_eq!(output.status.code(), Some(3));
     assert!(String::from_utf8(output.stdout)?.contains("SHA-256 does not match the receipt"));
+    Ok(())
+}
+
+/// Offline LMS commands refuse `--state-dir`, so their help must not offer it.
+#[test]
+fn offline_lms_help_hides_the_refused_state_directory() -> Result<(), Box<dyn std::error::Error>> {
+    let help = |command: &str| -> Result<String, Box<dyn std::error::Error>> {
+        let output = Command::new(env!("CARGO_BIN_EXE_supgang"))
+            .args([command, "--help"])
+            .stdin(Stdio::null())
+            .output()?;
+        assert_eq!(output.status.code(), Some(0), "{command}");
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    for command in [
+        "lms-keygen",
+        "lms-escrow-verify",
+        "lms-derive-public",
+        "lms-share-ceremony",
+        "lms-share-check-medium",
+        "lms-share-verify",
+    ] {
+        let text = help(command)?;
+        assert!(!text.contains("--state-dir"), "{command}: {text}");
+        assert!(text.contains("--json"), "{command}: {text}");
+    }
+    assert!(help("status")?.contains("--state-dir"));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_supgang"))
+        .args(["lms-share-verify", "primary", "--state-dir", "/nonexistent"])
+        .args(["--share", "a", "--share", "b"])
+        .stdin(Stdio::null())
+        .output()?;
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8(output.stderr)?.contains("takes no peer or state directory"));
     Ok(())
 }

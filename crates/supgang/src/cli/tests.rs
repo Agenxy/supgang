@@ -3,7 +3,7 @@ use super::{doctor::reachability_check, run};
 #[test]
 fn every_command_name_is_reserved_against_new_tags() {
     use clap::CommandFactory;
-    let mut command = super::Cli::command();
+    let mut command = crate::cli_args::Cli::command();
     command.build();
     for subcommand in command.get_subcommands() {
         assert!(

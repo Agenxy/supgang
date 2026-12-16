@@ -28,6 +28,18 @@ const STANZA_INFO: &[u8] = b"age-encryption.org/v1/X25519";
 const HEADER_PREFIX: &[u8] = b"age-encryption.org/v1\n-> X25519 ";
 /// Longest accepted recipient text. A canonical X25519 recipient is 62 characters.
 pub const MAX_RECIPIENT_CHARS: usize = 90;
+const PQ_RECIPIENT_PREFIX: &str = "age1pq1";
+const PQ_IDENTITY_PREFIX: &str = "AGE-SECRET-KEY-PQ-1";
+/// Refusal for an age 1.3+ post-quantum hybrid recipient.
+pub const PQ_RECIPIENT_REFUSAL: &str =
+    "post-quantum age1pq recipients are not supported; generate the identity with `age-keygen -pq=false`";
+const PQ_IDENTITY_REFUSAL: &str =
+    "post-quantum AGE-SECRET-KEY-PQ identities are not supported; generate the identity with `age-keygen -pq=false`";
+
+fn starts_with_ignoring_case(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
 
 /// A validated age v1 X25519 recipient (`age1...`), public material only.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,6 +56,11 @@ impl Recipient {
     /// another human-readable part (such as a plugin recipient), a bad checksum,
     /// a payload other than 32 bytes, a noncanonical encoding, and a low-order point.
     pub fn parse(text: &str) -> Result<Self, &'static str> {
+        // age 1.3+ `age-keygen` defaults to ML-KEM hybrid keys (HRP `age1pq`). Match the
+        // separator too: `1` is no Bech32 data character, so no X25519 key starts `age1pq1`.
+        if starts_with_ignoring_case(text, PQ_RECIPIENT_PREFIX) {
+            return Err(PQ_RECIPIENT_REFUSAL);
+        }
         if text.len() > MAX_RECIPIENT_CHARS {
             return Err("age recipient is too long");
         }
@@ -230,6 +247,9 @@ impl Identity {
     /// # Errors
     /// Refuses another human-readable part, a bad checksum, and a payload other than 32 bytes.
     pub fn parse(text: &str) -> Result<Self, &'static str> {
+        if starts_with_ignoring_case(text, PQ_IDENTITY_PREFIX) {
+            return Err(PQ_IDENTITY_REFUSAL);
+        }
         let (hrp, mut data) = bech32::decode(text).map_err(|_| "malformed age identity")?;
         if hrp != SECRET_HRP {
             data.zeroize();

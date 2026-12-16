@@ -4,6 +4,13 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Make the NC0 share ceremony tooling easier to rehearse, from lab-tech's dry run. `age-keygen` 1.3+
+  defaults to post-quantum `age1pq1...` keys; the ceremony now names them ("post-quantum age1pq recipients
+  are not supported; generate the identity with `age-keygen -pq=false`") instead of saying the recipient is
+  too long, and identity files say the same for `AGE-SECRET-KEY-PQ-1...`. `lms-share-check-medium` with
+  another medium's identity says which medium the identity belongs to, and an identity outside the receipt
+  says so, instead of reporting a SHA-256 mismatch. Offline LMS commands no longer show the `--state-dir`
+  they refuse in `--help`. ADR 0010's runbook uses `age-keygen -pq=false` and gains a macOS RAM-disk dry run.
 - Add an unattended form of the NC0 product-root share ceremony for a network-less VM:
   `supgang lms-share-ceremony --unattended --recipient-a/-b/-c AGE_RECIPIENT --medium-a/-b/-c DIR --receipt FILE.json`.
   Each SLIP-39 share is wrapped to its medium's age X25519 recipient instead of a typed passphrase, so no

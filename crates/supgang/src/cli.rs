@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-use clap::{Parser, error::ErrorKind};
+use clap::error::ErrorKind;
 use serde::Serialize;
 
 use crate::{
@@ -24,7 +24,7 @@ use crate::{
     profile, service, state, storage,
 };
 
-use crate::cli_args::{Cli, Command};
+use crate::cli_args::Command;
 pub(crate) use crate::cli_args::{ConfigCommand, NameCommand};
 
 mod doctor;
@@ -94,7 +94,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = match Cli::try_parse_from(arguments) {
+    let cli = match crate::cli_lms_escrow::parse_arguments(arguments) {
         Ok(cli) => cli,
         Err(parse_error) => {
             if matches!(parse_error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
