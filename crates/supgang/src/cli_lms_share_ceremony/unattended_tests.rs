@@ -472,11 +472,14 @@ fn a_wrong_identity_is_refused_by_the_medium_check() -> TestResult {
     let problem = check_medium(medium_a, &stranger_file, &receipt)
         .err()
         .ok_or("expected refusal")?;
-    assert!(problem.contains("not listed in the receipt"), "{problem}");
+    assert_eq!(problem, "this identity is not a recipient in this receipt");
     let problem = check_medium(medium_a, keys.get(1).ok_or("key")?, &receipt)
         .err()
         .ok_or("expected refusal")?;
-    assert!(problem.contains("does not match the receipt"), "{problem}");
+    assert!(
+        problem.starts_with("this identity belongs to medium B, not the medium this receipt assigns to this directory"),
+        "{problem}"
+    );
 
     // A receipt that names the stranger for medium A reaches decryption, which refuses.
     let text = fs::read_to_string(&receipt)?;
@@ -513,7 +516,7 @@ fn a_tampered_share_or_another_ceremony_s_receipt_is_refused() -> TestResult {
     let problem = check_medium(medium_c, &other_key_c, &other_receipt)
         .err()
         .ok_or("expected refusal")?;
-    assert!(problem.contains("not listed in the receipt"), "{problem}");
+    assert_eq!(problem, "this identity is not a recipient in this receipt");
     let problem = check_medium(other.media.get(2).ok_or("medium")?, keys.get(2).ok_or("key")?, &receipt)
         .err()
         .ok_or("expected refusal")?;
@@ -526,5 +529,41 @@ fn a_tampered_share_or_another_ceremony_s_receipt_is_refused() -> TestResult {
         fs::read_to_string(&receipt)?.replace(RECEIPT_SCHEMA, "other/v1"),
     )?;
     assert!(check_medium(medium_c, keys.get(2).ok_or("key")?, &wrong_schema).is_err());
+    Ok(())
+}
+
+#[test]
+fn every_wrong_identity_and_medium_pairing_names_both_media_before_any_hash_check() -> TestResult {
+    let (bench, receipt, keys) = ceremony_with_identity_files()?;
+    let labels = ["A", "B", "C"];
+    for (dir_idx, medium) in bench.media.iter().enumerate() {
+        for (key_idx, key) in keys.iter().enumerate() {
+            if dir_idx == key_idx {
+                continue;
+            }
+            let problem = check_medium(medium, key, &receipt).err().ok_or("expected refusal")?;
+            let expected = format!(
+                "this identity belongs to medium {}, not the medium this receipt assigns to this directory (medium {})",
+                labels.get(key_idx).ok_or("label")?,
+                labels.get(dir_idx).ok_or("label")?
+            );
+            assert_eq!(problem, expected);
+        }
+    }
+
+    // A directory that matches no medium falls through to the precise per-file failure.
+    let medium_a = bench.media.first().ok_or("medium")?;
+    let target = medium_a.join(PRIMARY_SHARE_FILE);
+    let mut bytes = fs::read(&target)?;
+    *bytes.last_mut().ok_or("empty")? ^= 1;
+    fs::write(&target, &bytes)?;
+    let problem = check_medium(medium_a, keys.first().ok_or("key")?, &receipt)
+        .err()
+        .ok_or("expected refusal")?;
+    assert!(problem.contains("SHA-256 does not match the receipt"), "{problem}");
+    let problem = check_medium(medium_a, keys.get(1).ok_or("key")?, &receipt)
+        .err()
+        .ok_or("expected refusal")?;
+    assert!(problem.contains("SHA-256 does not match the receipt"), "{problem}");
     Ok(())
 }

@@ -284,6 +284,47 @@ fn ceremony(
     Ok(())
 }
 
+/// Offline LMS subcommands, which refuse `--state-dir` and so do not show it in their help.
+const OFFLINE_COMMANDS: [&str; 6] = [
+    "lms-keygen",
+    "lms-escrow-verify",
+    "lms-derive-public",
+    "lms-share-ceremony",
+    "lms-share-check-medium",
+    "lms-share-verify",
+];
+
+/// Parse the command line, with the global `--state-dir` hidden from offline LMS help.
+///
+/// Building first copies global arguments into every subcommand, so the copy
+/// on each offline command can be hidden. The flag still parses there and is
+/// still refused by [`dispatch_offline`].
+///
+/// # Errors
+/// Returns clap's usage, help or version error.
+pub fn parse_arguments<I, T>(arguments: I) -> Result<crate::cli_args::Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    use clap::{CommandFactory, FromArgMatches};
+    let mut command = crate::cli_args::Cli::command();
+    command.build();
+    for name in OFFLINE_COMMANDS {
+        command = command.mut_subcommand(name, |offline| {
+            offline.mut_args(|arg| {
+                if arg.get_id() == "state_dir" {
+                    arg.hide(true)
+                } else {
+                    arg
+                }
+            })
+        });
+    }
+    let matches = command.try_get_matches_from(arguments)?;
+    crate::cli_args::Cli::from_arg_matches(&matches)
+}
+
 pub fn dispatch_offline(cli: &crate::cli_args::Cli, output: &mut dyn Write, error: &mut dyn Write) -> Option<ExitCode> {
     use crate::cli_args::Command;
     match cli.command.as_ref()? {

@@ -160,3 +160,31 @@ fn two_encodings_of_one_point_reduce_to_one_canonical_u_and_only_the_canonical_o
     }
     Ok(())
 }
+
+#[test]
+fn post_quantum_keys_are_refused_with_a_keygen_hint_before_any_length_check() -> Result<(), Box<dyn std::error::Error>>
+{
+    // age 1.3+ `age-keygen` writes ML-KEM-768 hybrid recipients of about 1960 characters.
+    let pq_recipient = format!("age1pq1{}", "q".repeat(1953));
+    for text in [pq_recipient.as_str(), "age1pq1", "AGE1PQ1QQQQ"] {
+        assert_eq!(Recipient::parse(text), Err(super::PQ_RECIPIENT_REFUSAL), "{text}");
+    }
+    assert!(super::PQ_RECIPIENT_REFUSAL.contains("age-keygen -pq=false"));
+    let pq_identity = format!("AGE-SECRET-KEY-PQ-1{}", "Q".repeat(58));
+    let refusal = Identity::parse(&pq_identity).err().ok_or("expected refusal")?;
+    assert!(refusal.contains("age-keygen -pq=false"), "{refusal}");
+
+    // A classic key whose Bech32 data happens to begin `pq` still parses: the
+    // first byte 0x08 encodes as `p`, the next five zero bits as `q`.
+    let mut key = [1_u8; 32];
+    key[0] = 0x08;
+    key[1] = 0x00;
+    let classic = bech32::encode("age", &key)?;
+    assert!(
+        classic.starts_with("age1pq") && !classic.starts_with("age1pq1"),
+        "{classic}"
+    );
+    assert_eq!(classic.len(), 62);
+    assert_eq!(Recipient::parse(&classic)?.as_str(), classic);
+    Ok(())
+}

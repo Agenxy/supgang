@@ -1,9 +1,11 @@
 use super::{doctor::reachability_check, run};
 
+mod error_codes;
+
 #[test]
 fn every_command_name_is_reserved_against_new_tags() {
     use clap::CommandFactory;
-    let mut command = super::Cli::command();
+    let mut command = crate::cli_args::Cli::command();
     command.build();
     for subcommand in command.get_subcommands() {
         // An alias is typed the same way as the name, so it is reserved too.
@@ -53,7 +55,7 @@ fn capabilities_are_static_and_work_without_state() -> Result<(), Box<dyn std::e
         serde_json::json!({
             "schema": "supgang.capabilities/v1",
             "version": crate::VERSION,
-            "capabilities": ["connect-exit-codes-v1", "caller-identity-preamble-v1"],
+            "capabilities": ["connect-exit-codes-v1", "caller-identity-preamble-v1", "error-codes-v1"],
         })
     );
     assert!(!std::path::Path::new(missing).exists());
