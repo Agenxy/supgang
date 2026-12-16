@@ -1,7 +1,8 @@
 # ADR 0017: Central management of a sovereign fleet
 
-Status: Proposed. Nothing in this ADR is implemented. Phases P1 to P5 below are each
-independently shippable; none is scheduled until the owner accepts this direction.
+Status: Proposed. P1 (root operations through the running service, and #85) is implemented;
+P2 to P5 are not. Each phase below is independently shippable; none after P1 is scheduled until
+the owner accepts this direction.
 
 Date: 2026-12-15
 

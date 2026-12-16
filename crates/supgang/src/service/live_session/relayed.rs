@@ -21,11 +21,12 @@ use crate::{
 pub(in crate::service) fn schedule_remembered_peer(
     endpoint: &Endpoint,
     dial_cursor: &mut usize,
+    fresh: &mut crate::service::fresh_peers::FreshPeers,
     device: &Arc<DeviceIdentity>,
     tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
     live: &mut LiveSessionState<'_>,
 ) -> Option<RememberedPeerSchedule> {
-    let scheduled = schedule_direct_peer(endpoint, dial_cursor, device, tasks, live)?;
+    let scheduled = schedule_direct_peer(endpoint, dial_cursor, fresh, device, tasks, live)?;
     if tasks.len() < MAX_PENDING_OUTBOUND_SESSIONS {
         schedule_relayed_peer(scheduled.target, device, tasks, live);
     }

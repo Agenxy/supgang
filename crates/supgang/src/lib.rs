@@ -22,6 +22,7 @@ pub(crate) mod cli_peer;
 pub(crate) mod cli_peer_types;
 pub(crate) mod cli_profile;
 pub(crate) mod cli_relay;
+pub(crate) mod cli_root;
 pub(crate) mod cli_service;
 pub(crate) mod cli_settings;
 pub(crate) mod cli_ssh_agent;

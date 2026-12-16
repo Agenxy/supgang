@@ -12,6 +12,18 @@ All notable project changes are recorded here.
   take to admit it. The same applies when a better path, such as a direct one replacing a relayed session,
   replaces a connection without tunnels. A tunnel the peer opened on the old connection before switching
   now drains to completion, under the usual drain bounds, instead of being cut off.
+- Run `invite`, `publish`, `import`, `name set`, `advertise` and `unadvertise` through the running
+  service instead of failing with "exclusive local state ownership failed" (ADR 0017, P1). The CLI
+  validates and reads its owner-only files, the service re-validates and commits as state owner, and
+  a join bundle or contact comes back in the bounded reply for the CLI to write owner-only, never over
+  an existing path. One root operation runs at a time, and `relay grant` and `relay revoke` share
+  that slot; a second is refused with the stable code `root_operation_busy`. `revoke` is never
+  refused as busy: it waits its turn on the service loop. With no service running, the exclusive-lock path is unchanged; an older
+  service gets an "update the service" error. Fix #85: a peer that becomes known or authorized while
+  the service runs is dialled at the next shared retry boundary instead of waiting its turn behind
+  every switched-off member, and `connect` calls a peer never connected since start "not yet
+  connected" rather than "reconnecting". A `connect` from an older CLI does not know that message and
+  fails at once instead of waiting; the CLI and the service ship as one binary.
 - Add owner-assigned gang names (ADR 0014): `supgang gang-name set|remove` root-signs a DNS-label name
   for one member, `supgang gang-names` lists them, and the signed map reaches every running member over
   authenticated sessions. An exact gang name wins in `resolve`, `connect`, `forward` and MCP `resolve`; a

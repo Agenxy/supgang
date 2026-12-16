@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{LimitChanges, connect_failure_code, limits, wait_for_peer};
+use super::{LimitChanges, connect_failure_code, limits, wait_for_peer, waiting_announcement};
 use crate::{control, state, tunnel_policy};
 
 const SHORT: Duration = Duration::from_millis(1);
@@ -19,17 +19,33 @@ fn connect_waits_through_a_reconnect_and_announces_once() {
         || {
             attempts.set(attempts.get() + 1);
             match attempts.get() {
-                1 => Err(control::PEER_NOT_CONNECTED.to_owned()),
+                1 => Err(control::PEER_NOT_YET_CONNECTED.to_owned()),
                 2 => Err(control::PEER_AUTHORIZATION_LAPSED.to_owned()),
                 3 => Err(control::PEER_SESSION_FAILED.to_owned()),
                 4 => Err(control::LEGACY_SETUP_FAILED.to_owned()),
                 _ => Ok("stream"),
             }
         },
-        || announcements.set(announcements.get() + 1),
+        |_| announcements.set(announcements.get() + 1),
     );
     assert_eq!(result, Ok("stream"));
     assert_eq!((attempts.get(), announcements.get()), (5, 1));
+}
+
+#[test]
+fn a_never_connected_peer_is_announced_as_not_yet_connected() {
+    assert_eq!(
+        waiting_announcement("mini", control::PEER_NOT_YET_CONNECTED),
+        "mini is not yet connected; waiting up to 45 s"
+    );
+    assert_eq!(
+        waiting_announcement("mini", control::PEER_NOT_CONNECTED),
+        "mini is reconnecting; waiting up to 45 s"
+    );
+    assert_eq!(
+        connect_failure_code(control::PEER_NOT_YET_CONNECTED),
+        ExitCode::from(75)
+    );
 }
 
 #[test]
@@ -79,7 +95,7 @@ fn connect_returns_any_other_refusal_at_once() {
                 attempts.set(attempts.get() + 1);
                 Err(refusal.to_owned())
             },
-            || {},
+            |_| {},
         );
         assert!(result.is_err());
         assert_eq!(attempts.get(), 1, "{refusal}");
@@ -96,7 +112,7 @@ fn connect_stops_waiting_at_its_bound() {
             attempts.set(attempts.get() + 1);
             Err(control::PEER_NOT_CONNECTED.to_owned())
         },
-        || {},
+        |_| {},
     );
     assert_eq!(result, Err(control::PEER_NOT_CONNECTED.to_owned()));
     assert!((2..=8).contains(&attempts.get()), "{}", attempts.get());
