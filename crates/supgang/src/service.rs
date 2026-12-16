@@ -36,6 +36,7 @@ mod connection;
 mod contact_state;
 mod draining;
 mod events;
+mod fresh_peers;
 mod gang_names;
 mod gateway_reachability;
 mod history;
@@ -301,6 +302,7 @@ async fn service_loop(
     getrandom::fill(&mut instance_bytes).map_err(|_| ServiceError::InvalidConfiguration)?;
     let instance_id = hex::encode(instance_bytes);
     let mut restart_requested = false;
+    let mut fresh_peers = fresh_peers::FreshPeers::new(directory);
     let mut next_dial =
         tokio::time::Instant::now() + aligned_retry_delay(hive_id, system_time_since_epoch()?, config.retry_interval);
     let refresh_delay = config.record_lifetime / 2;
@@ -527,6 +529,7 @@ async fn service_loop(
             local_state,
             &mut gossip_cursor,
         )?;
+        fresh_peers.observe(directory, &active);
         let now = tokio::time::Instant::now();
         // Anchors must participate in outbound recovery too. Besides recovering
         // through an open peer firewall, synchronized outbound rounds are the
@@ -537,6 +540,7 @@ async fn service_loop(
                 && let Some(scheduled) = schedule_remembered_peer(
                     &endpoint,
                     &mut dial_cursor,
+                    &mut fresh_peers,
                     &network_identity,
                     &mut outbound_tasks,
                     &mut LiveSessionState {
@@ -608,6 +612,8 @@ async fn service_loop(
                 config: &mut config,
                 transport_identity: &transport_identity,
                 publisher: &control_publisher,
+                fresh_peers: &mut fresh_peers,
+                connected_before: history.connected_before(),
             },
         )
         .await?;

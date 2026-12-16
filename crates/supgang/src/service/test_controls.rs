@@ -57,6 +57,9 @@ pub(super) struct SimControls {
     pub(super) stall_loop_millis: AtomicU64,
     /// Whether the loop thread is inside a requested stall right now.
     pub(super) loop_stalled: AtomicBool,
+    /// A peer the recovery round robin visits last, so a test can prove a
+    /// newly known peer is dialled ahead of its turn, not by its luck.
+    pub(super) dial_last: Mutex<Option<NodeId>>,
 }
 
 #[derive(Clone, Copy)]
@@ -183,6 +186,23 @@ pub(super) fn record_recovery(
             }
         }
     });
+}
+
+/// Orders the recovery round robin with the test's chosen peer last.
+pub(super) fn round_robin_order(mut peers: Vec<NodeId>) -> Vec<NodeId> {
+    let last = ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .and_then(|controls| controls.dial_last.lock().ok().and_then(|last| *last))
+    });
+    if let Some(last) = last
+        && let Some(position) = peers.iter().position(|peer| *peer == last)
+    {
+        let peer = peers.remove(position);
+        peers.push(peer);
+    }
+    peers
 }
 
 pub(super) fn reject_duplicate() -> bool {

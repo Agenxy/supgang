@@ -18,22 +18,17 @@ use tokio::{
 
 use crate::{cli_peer, ids::NodeId, storage, tunnel_policy::ExposureSnapshot};
 
+mod messages;
+mod runtime;
+pub use messages::{
+    LEGACY_SETUP_FAILED, PEER_AT_CAPACITY, PEER_AUTHORIZATION_LAPSED, PEER_NOT_CONNECTED, PEER_NOT_YET_CONNECTED,
+    PEER_SESSION_FAILED, PEER_UPSTREAM_UNAVAILABLE,
+};
+pub use runtime::{ConnectionEvent, ControlStatus, RelayRequesterCount, RelayRuntime};
+
 /// Filename of the private local-control socket inside protected state.
 pub const CONTROL_SOCKET_FILE_NAME: &str = "control.sock";
 pub const STARTUP_ID_ENV: &str = "SUPGANG_STARTUP_ID";
-/// Tunnel refusals that end on their own once the service reconnects the peer.
-pub const PEER_NOT_CONNECTED: &str = "the peer is not connected right now; Supgang keeps reconnecting on its own. Retry shortly, or check `supgang peers`";
-pub const PEER_AUTHORIZATION_LAPSED: &str = "the peer's session authorization has lapsed; Supgang renews it on its next contact. Retry shortly, or check `supgang peers`";
-pub const PEER_SESSION_FAILED: &str = "the session to the peer failed during tunnel setup; Supgang reconnects on its own. Retry shortly, or check `supgang peers`";
-/// Immediate refusal when the remote peer has no free per-peer or total tunnel slot.
-pub const PEER_AT_CAPACITY: &str =
-    "the peer has reached its tunnel limit; close idle sessions or raise its limit with `supgang tunnel-limits`";
-/// The peer exposes the service, but nothing on its loopback port accepted the
-/// connection: the target's own server is down or its listen backlog is full.
-pub const PEER_UPSTREAM_UNAVAILABLE: &str = "the peer exposes the service, but could not connect to its local server; check that the server on the peer is running and accepting connections";
-/// Older services send this ambiguous reply for both refusal and setup timeout; current services do not emit it.
-pub const LEGACY_SETUP_FAILED: &str =
-    "peer refused the service or service setup timed out; check target exposure and runtime version";
 
 pub fn startup_id() -> String {
     std::env::var(STARTUP_ID_ENV)
@@ -63,8 +58,26 @@ const REQUEST_RELAY_STATUS: u8 = 17;
 const REQUEST_GANG_NAME_SET: u8 = 18;
 const REQUEST_GANG_NAME_REMOVE: u8 = 19;
 const REQUEST_GANG_NAMES: u8 = 20;
-const MAX_REQUEST_BYTES: usize = 4700;
+const REQUEST_INVITE: u8 = 21;
+const REQUEST_PUBLISH: u8 = 22;
+const REQUEST_IMPORT: u8 = 23;
+const REQUEST_NAME_SET: u8 = 24;
+const REQUEST_ADVERTISE: u8 = 25;
+const REQUEST_UNADVERTISE: u8 = 26;
+/// Largest request frame: a root operation carries at most a signed contact.
+pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// Largest join bundle or contact file a root-operation reply carries, before
+/// hex encoding; the encoded reply stays inside the response ceiling.
+pub const MAX_ROOT_REPLY_FILE_BYTES: usize = 16 * 1024;
+const _: () = assert!(crate::invitation::MAX_JOIN_BUNDLE_BYTES <= MAX_ROOT_REPLY_FILE_BYTES);
+const _: () = assert!(crate::contact::MAX_CONTACT_BYTES <= MAX_ROOT_REPLY_FILE_BYTES);
+const _: () = assert!(crate::contact::MAX_CONTACT_BYTES + 64 <= MAX_REQUEST_BYTES);
+const _: () = assert!(2 * MAX_ROOT_REPLY_FILE_BYTES + 1024 <= MAX_RESPONSE_BYTES);
+/// What an older service answers to a request it cannot decode.
+pub const INVALID_REQUEST_MESSAGE: &str = "local control request is invalid";
+/// What a newer client tells the owner when the running service is older.
+pub const SERVICE_TOO_OLD: &str = "the running Supgang service is older than this command and cannot do it while running; update the service with `supgang service refresh`, or stop it and retry";
 
 /// One bounded local request.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -129,6 +142,35 @@ pub enum ControlRequest {
     },
     /// Root-sign the removal of one gang name.
     GangNameRemove(crate::gang_name::GangName),
+    /// Root-authorize one verified join request; the reply carries the bundle.
+    Invite {
+        /// Exact joining-computer identity confirmed out of band.
+        expected_node: NodeId,
+        /// Membership lifetime, 1 through 3650 days.
+        days: u16,
+        /// Whether the member may introduce two authenticated peers.
+        introducer: bool,
+        /// Canonical join-request bytes, at most `MAX_JOIN_REQUEST_BYTES`.
+        request: Vec<u8>,
+    },
+    /// Sign this computer's contact from the running service's endpoints.
+    Publish {
+        /// Contact lifetime, 1 through 168 hours.
+        hours: u16,
+        /// The UDP port the owner expects the contact to name.
+        port: u16,
+    },
+    /// Verify and remember one signed peer contact.
+    Import {
+        /// Canonical contact bytes, at most `MAX_CONTACT_BYTES`.
+        contact: Vec<u8>,
+    },
+    /// Change this computer's signed display name.
+    NameSet { name: crate::profile::PeerName },
+    /// Add or replace one advertised service.
+    Advertise { advert: crate::record::ServiceAdvert },
+    /// Remove one advertised service by name.
+    Unadvertise { name: crate::record::ServiceName },
     /// Root-authorize delivery of one exact prepared update bundle to one peer.
     Update {
         /// Exact authenticated receiver.
@@ -138,118 +180,26 @@ pub enum ControlRequest {
     },
 }
 
-/// Non-secret status returned by a running service.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ControlStatus {
-    /// Version compiled into the running executable.
-    #[serde(default)]
-    pub version: String,
-    /// Source commit compiled into the running executable (40 hex or `"unknown"`).
-    #[serde(default)]
-    pub commit: String,
-    /// Operating-system process serving this response.
-    #[serde(default)]
-    pub process_id: u32,
-    /// Supervisor challenge for this specific child startup; not a credential.
-    #[serde(default)]
-    pub startup_id: String,
-    /// Random identifier for this running process, used to observe a completed restart.
-    #[serde(default)]
-    pub instance_id: String,
-    /// Whether a supervisor will restore this payload after a local restart request.
-    #[serde(default)]
-    pub restart_supported: bool,
-    /// Device-signed human label.
-    pub name: String,
-    /// Hive identifier.
-    pub hive_id: String,
-    /// This device's stable identifier.
-    pub node_id: String,
-    /// Actual bound QUIC socket.
-    pub listen: String,
-    /// Number of currently authenticated neighbors.
-    pub active_peers: usize,
-    /// Number of cryptographically known peer records.
-    pub known_peers: usize,
-    /// Current local-gateway mapping state.
-    pub router_mapping: String,
-    /// Honest summary of this computer's advertised Internet path.
-    pub internet_reachability: String,
-    /// Automatic connection recovery methods available in this runtime.
-    #[serde(default = "legacy_connection_recovery")]
-    pub connection_recovery: String,
-    /// Runtime role selected by the local owner.
-    #[serde(default = "device_mode")]
-    pub mode: String,
-    /// Number of root-authorized hive members.
-    pub member_count: usize,
-    /// Number of verified authoritative state events.
-    pub event_count: usize,
-    /// The most recent connections made and ended, oldest first; bounded.
-    #[serde(default)]
-    pub recent_connections: Vec<ConnectionEvent>,
-    /// Advisory release awareness from live authenticated peers; never triggers an update.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update_notice: Option<crate::release::UpdateNotice>,
-}
-
-/// One connection made or ended. It names the path's kind, never its address.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ConnectionEvent {
-    /// Unix seconds.
-    pub at: u64,
-    /// The peer's short fingerprint.
-    pub peer: String,
-    /// `connected` or `ended`.
-    pub event: String,
-    /// `private-ipv4`, `private-ipv6`, `internet-ipv4`, `internet-ipv6`, or
-    /// `relayed` for a session carried by a granted member relay.
-    pub path: String,
-    /// Why it ended; empty for a connection made.
-    pub reason: String,
-}
-
-/// Live relay state of one computer (ADR 0016). It names members by node
-/// identity only and never carries an address.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct RelayRuntime {
-    /// `on` (granted and enabled), `no-grant`, or `off` (the owner's local opt-out).
-    pub serving: String,
-    /// Whether sustained timer lag has stopped relaying on this computer.
-    pub load_guard_tripped: bool,
-    /// Whether the load or byte-rate guard is shedding relayed flows.
-    pub shedding: bool,
-    /// Relayed flows this computer splices now.
-    pub active_flows: usize,
-    /// The grant's concurrent-flow limit; zero without a grant.
-    pub flow_limit: u16,
-    /// The grant's byte-rate limit in bytes per second; zero without a grant.
-    pub byte_rate_limit: u64,
-    /// Admitted flows per requesting member.
-    pub requesters: Vec<RelayRequesterCount>,
-    /// Flows other relays deliver to this computer now.
-    pub relayed_inbound_flows: usize,
-    /// Flows ended to shed load since the service started.
-    pub shed: u64,
-    /// Refusals and relay-ended flows by stable code since the service started.
-    pub refusals: std::collections::BTreeMap<String, u64>,
-}
-
-/// Relayed flows one requester holds at this relay.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct RelayRequesterCount {
-    /// The requester's node identity.
-    pub node_id: String,
-    /// Its admitted flows.
-    pub flows: usize,
-}
-
-fn legacy_connection_recovery() -> String {
-    "remembered-addresses-only".to_owned()
-}
-
-fn device_mode() -> String {
-    "device".to_owned()
+impl ControlRequest {
+    /// Whether this request changes root-authorized or signed local state and
+    /// is therefore one of the root operations a service runs one at a time.
+    /// Revocation is the emergency path and is never refused as busy: it
+    /// waits its turn on the service loop instead.
+    #[must_use]
+    pub const fn is_root_operation(&self) -> bool {
+        matches!(
+            self,
+            Self::Invite { .. }
+                | Self::Publish { .. }
+                | Self::Import { .. }
+                | Self::NameSet { .. }
+                | Self::Advertise { .. }
+                | Self::Unadvertise { .. }
+                | Self::Relay(_)
+                | Self::GangNameSet { .. }
+                | Self::GangNameRemove(_)
+        )
+    }
 }
 
 /// Versioned response from the local service.
@@ -336,6 +286,34 @@ pub enum ControlReply {
         /// Whether this request advanced the root map.
         changed: bool,
     },
+    /// A join request was root-authorized; the bundle is for the CLI to write.
+    Invited {
+        /// Hive the bundle joins.
+        hive_id: String,
+        /// Authorized member identity.
+        node_id: String,
+        /// Canonical join-bundle bytes, lowercase hex.
+        bundle: String,
+    },
+    /// This computer's contact was signed; the contact is for the CLI to write.
+    Published {
+        node_id: String,
+        sequence: u64,
+        expires_at: u64,
+        candidate_count: usize,
+        /// Canonical contact bytes, lowercase hex.
+        contact: String,
+    },
+    /// A signed peer contact was verified against the running directory.
+    Imported {
+        node_id: String,
+        /// `inserted`, `updated`, `unchanged` or the directory's own word.
+        decision: String,
+    },
+    /// The running service signed its new display name.
+    NameChanged { name: String },
+    /// The running service signed its new set of advertised services.
+    ServicesChanged { services: Vec<cli_peer::ServiceRow> },
     /// A root-authorized update delivery was durably queued for its peer.
     UpdateQueued {
         /// Exact receiver node identity.
@@ -398,6 +376,8 @@ pub enum ErrorCode {
     UpstreamUnavailable,
     /// The service name is invalid; final.
     InvalidName,
+    /// Another root or state-changing operation is in flight; retry once it ends.
+    RootOperationBusy,
     /// A class this client does not know, sent by a newer service.
     #[serde(other)]
     Unknown,
@@ -667,7 +647,11 @@ mod client;
 
 #[cfg(test)]
 use client::request_within;
-pub use client::{connect_service, connect_service_by, probe, request, request_keygen, request_observed, request_sign};
+pub use client::{
+    connect_service, connect_service_by, probe, request, request_keygen, request_observed, request_root, request_sign,
+};
 
+#[cfg(test)]
+mod root_tests;
 #[cfg(test)]
 mod tests;

@@ -20,6 +20,7 @@ struct LoopState {
     tunnel_tasks: tokio::task::JoinSet<()>,
     sign_tasks: tokio::task::JoinSet<()>,
     restart: bool,
+    fresh_peers: super::super::fresh_peers::FreshPeers,
 }
 
 impl LoopState {
@@ -36,6 +37,7 @@ impl LoopState {
             local_state.revocations(),
         )?;
         directory.import(peer_contact, 50)?;
+        let fresh_peers = super::super::fresh_peers::FreshPeers::new(&directory);
         let relay_grants =
             super::super::relay_grants::RelayGrantRuntime::load(path, &local_state.identity().root_verifying_key);
         Ok(Self {
@@ -57,6 +59,7 @@ impl LoopState {
             transport_identity: crate::transport::TransportIdentity::generate()?,
             tunnel_tasks: tokio::task::JoinSet::new(),
             sign_tasks: tokio::task::JoinSet::new(),
+            fresh_peers,
             restart: false,
         })
     }
@@ -105,6 +108,8 @@ impl LoopState {
                 config: &mut self.config,
                 transport_identity: &self.transport_identity,
                 publisher,
+                fresh_peers: &mut self.fresh_peers,
+                connected_before: &std::collections::BTreeSet::new(),
             },
         )
         .await
@@ -121,6 +126,7 @@ fn forwarded_pair(
         super::ForwardedControl {
             stream: service,
             request,
+            root_permit: None,
         },
         tokio::net::UnixStream::from_std(client)?,
     ))

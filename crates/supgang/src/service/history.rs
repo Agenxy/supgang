@@ -2,7 +2,7 @@
 //! after the fact has a timeline. It keeps the kind of path and the reason a
 //! connection ended, never an address, and only the most recent events.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use quinn::ConnectionError;
 
@@ -18,6 +18,9 @@ const MAX_REASON_BYTES: usize = 48;
 pub(super) struct ConnectionHistory {
     seen: BTreeMap<NodeId, ActiveConnection>,
     events: VecDeque<ConnectionEvent>,
+    /// Peers connected at least once since this service started, bounded by
+    /// the hive's member ceiling.
+    connected_before: BTreeSet<NodeId>,
 }
 
 impl ConnectionHistory {
@@ -42,8 +45,16 @@ impl ConnectionHistory {
                 continue;
             }
             self.seen.insert(*peer, connection.clone());
+            if self.connected_before.len() < crate::state::MAX_HIVE_MEMBERS {
+                self.connected_before.insert(*peer);
+            }
             self.push(event(now, *peer, "connected", connection, String::new()));
         }
+    }
+
+    /// Peers connected at least once since this service started.
+    pub(super) const fn connected_before(&self) -> &BTreeSet<NodeId> {
+        &self.connected_before
     }
 
     pub(super) fn events(&self) -> Vec<ConnectionEvent> {

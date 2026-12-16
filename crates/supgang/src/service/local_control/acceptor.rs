@@ -6,6 +6,9 @@
 //! loop is blocked in a journal write or awaiting a network reset. Every other
 //! request is handed, with its stream, to the loop over a bounded queue and is
 //! refused at once when that queue is full. The loop alone mutates state.
+//! A root operation (invite, publish, import, name, advertisements) also
+//! takes the one root slot, held until the loop replies; a second one while
+//! the slot is taken is refused at once with a stable code, never queued.
 
 use std::{io, sync::Arc, time::Duration};
 
@@ -16,7 +19,7 @@ use tokio::{
 
 use super::snapshot::SnapshotReceiver;
 use crate::{
-    control::{self, ControlError, ControlListener, ControlReply, ControlRequest},
+    control::{self, ControlError, ControlListener, ControlReply, ControlRequest, ErrorCode},
     service::ServiceError,
 };
 
@@ -28,15 +31,21 @@ pub(in crate::service) const CONTROL_FORWARD_QUEUE: usize = 64;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const REPLY_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(50);
-const INVALID_REQUEST: &str = "local control request is invalid";
+const INVALID_REQUEST: &str = control::INVALID_REQUEST_MESSAGE;
 const LOOP_BUSY: &str = "the local Supgang service has too many pending changes; retry shortly";
 const LOOP_STOPPING: &str = "the local Supgang service is stopping; retry shortly";
+/// Root operations the service runs at once; a further one is refused, not queued.
+pub(in crate::service) const MAX_ROOT_OPERATIONS: usize = 1;
+const ROOT_BUSY: &str =
+    "another root or state-changing operation is in progress on this computer; retry when it finishes";
 
 /// One accepted request that only the service loop may answer.
 pub(in crate::service) struct ForwardedControl {
     /// Detached from the acceptor's runtime; the loop registers it with its own.
     pub(super) stream: std::os::unix::net::UnixStream,
     pub(super) request: ControlRequest,
+    /// Held until the loop has replied to a root operation.
+    pub(super) root_permit: Option<OwnedSemaphorePermit>,
 }
 
 /// Running acceptor thread; dropping it stops the thread and removes the socket.
@@ -113,6 +122,7 @@ async fn serve(
     mut stopped: oneshot::Receiver<()>,
 ) {
     let permits = Arc::new(Semaphore::new(MAX_CONTROL_CLIENTS));
+    let root = Arc::new(Semaphore::new(MAX_ROOT_OPERATIONS));
     let mut clients = tokio::task::JoinSet::new();
     loop {
         while clients.try_join_next().is_some() {}
@@ -125,7 +135,13 @@ async fn serve(
         };
         match accepted {
             Ok(stream) => {
-                clients.spawn(answer_client(stream, snapshots.clone(), forward.clone(), permit));
+                clients.spawn(answer_client(
+                    stream,
+                    snapshots.clone(),
+                    forward.clone(),
+                    Arc::clone(&root),
+                    permit,
+                ));
             }
             Err(error) => {
                 drop(permit);
@@ -154,6 +170,7 @@ async fn answer_client(
     mut stream: UnixStream,
     snapshots: SnapshotReceiver,
     forward: mpsc::Sender<ForwardedControl>,
+    root: Arc<Semaphore>,
     _permit: OwnedSemaphorePermit,
 ) {
     let Ok(Ok(request)) = tokio::time::timeout(REQUEST_READ_TIMEOUT, control::read_request(&mut stream)).await else {
@@ -165,12 +182,26 @@ async fn answer_client(
         write_reply(stream, &reply).await;
         return;
     }
+    let root_permit = if request.is_root_operation() {
+        if let Ok(permit) = root.try_acquire_owned() {
+            Some(permit)
+        } else {
+            write_reply(stream, &ControlReply::coded(ErrorCode::RootOperationBusy, ROOT_BUSY)).await;
+            return;
+        }
+    } else {
+        None
+    };
     let refusal = match forward.try_reserve() {
         Ok(slot) => {
             // A stream that cannot be detached is closed; its client sees the
             // connection end without a reply, which it already reports.
             if let Ok(stream) = stream.into_std() {
-                slot.send(ForwardedControl { stream, request });
+                slot.send(ForwardedControl {
+                    stream,
+                    request,
+                    root_permit,
+                });
             }
             return;
         }

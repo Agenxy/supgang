@@ -77,20 +77,21 @@ fn wait_for_peer<T>(
     deadline: Instant,
     retry: Duration,
     mut attempt: impl FnMut() -> Result<T, String>,
-    mut announce: impl FnMut(),
+    mut announce: impl FnMut(&str),
 ) -> Result<T, String> {
     let mut announced = false;
     loop {
         match attempt() {
             Err(message)
                 if (message == control::PEER_NOT_CONNECTED
+                    || message == control::PEER_NOT_YET_CONNECTED
                     || message == control::PEER_AUTHORIZATION_LAPSED
                     || message == control::PEER_SESSION_FAILED
                     || message == control::LEGACY_SETUP_FAILED)
                     && Instant::now() + retry < deadline =>
             {
                 if !announced {
-                    announce();
+                    announce(&message);
                     announced = true;
                 }
                 std::thread::sleep(retry);
@@ -105,6 +106,7 @@ pub fn connect_failure_code(message: &str) -> ExitCode {
     if matches!(
         message,
         control::PEER_NOT_CONNECTED
+            | control::PEER_NOT_YET_CONNECTED
             | control::PEER_AUTHORIZATION_LAPSED
             | control::PEER_SESSION_FAILED
             | control::LEGACY_SETUP_FAILED
@@ -133,14 +135,21 @@ pub fn wait_for_tunnel(
         deadline,
         RECONNECT_RETRY,
         || control::connect_service_by(directory, target, name, deadline),
-        || {
-            let _write = writeln!(
-                error,
-                "{peer} is reconnecting; waiting up to {} s",
-                RECONNECT_WAIT.as_secs()
-            );
+        |message| {
+            let _write = writeln!(error, "{}", waiting_announcement(peer, message));
         },
     )
+}
+
+/// What `connect` says once while it waits: a peer this service has never
+/// connected is not yet connected, not reconnecting.
+fn waiting_announcement(peer: &str, message: &str) -> String {
+    let state = if message == control::PEER_NOT_YET_CONNECTED {
+        "is not yet connected"
+    } else {
+        "is reconnecting"
+    };
+    format!("{peer} {state}; waiting up to {} s", RECONNECT_WAIT.as_secs())
 }
 
 pub fn connect(directory: &Path, peer: &str, name: &str, json: bool, error: &mut dyn Write) -> ExitCode {
