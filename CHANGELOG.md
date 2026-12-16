@@ -4,6 +4,13 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Reach a restarted peer again within seconds. Recovery dialled one remembered peer per shared retry
+  boundary in turn, so a peer whose session had just ended, and a computer that had just restarted,
+  waited behind every switched-off member: minutes with the 15 s default interval. A peer whose session
+  ends is now redialled at once, then 4, 12 and 28 s later, over its signed candidates in turn, before
+  the round robin takes over again. At start, every remembered peer is dialled once at once, the most
+  recently connected first, using at most half of the pending-session pool. These dials run beside
+  the round robin and share its bounded pool.
 - Answer a tunnel opened just after a peer restarts within its setup deadline. A computer that still
   held its session to the peer's previous run admitted the new session only after the peer's first
   periodic contact sync, a retry interval (15 s by default) after the peer started, and held the new

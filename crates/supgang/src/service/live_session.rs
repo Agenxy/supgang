@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    net::SocketAddr,
     sync::Arc,
     time::Duration,
 };
@@ -26,9 +27,11 @@ use super::{
 use super::make_local_contact;
 
 mod completion;
+mod owed;
 mod recovery;
 mod relayed;
 pub(super) use completion::{cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions};
+pub(super) use owed::schedule_owed_peers;
 #[cfg(test)]
 use recovery::eligible_hints;
 use recovery::{on_link_bypass_candidates, recovery_candidates};
@@ -418,7 +421,6 @@ impl LiveSessionState<'_> {
 fn schedule_direct_peer(
     endpoint: &Endpoint,
     dial_cursor: &mut usize,
-    fresh: &mut super::fresh_peers::FreshPeers,
     device: &Arc<DeviceIdentity>,
     tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
     live: &mut LiveSessionState<'_>,
@@ -454,15 +456,12 @@ fn schedule_direct_peer(
     }
     let round = *dial_cursor;
     let peer_count = peers.len();
-    // A peer that became known or authorized while running is dialled at
-    // this boundary, ahead of the round robin, and does not advance it.
-    let owed = fresh.take(&peers);
     let order = peers.keys().copied().collect::<Vec<_>>();
     #[cfg(test)]
     let order = super::test_controls::round_robin_order(order);
-    let selected = owed.or_else(|| order.get(round % peer_count.max(1)).copied())?;
+    let selected = order.get(round % peer_count.max(1)).copied()?;
     let (target, hints) = peers.get_key_value(&selected)?;
-    let peer_cycle = if owed.is_some() { 0 } else { round / peer_count.max(1) };
+    let peer_cycle = round / peer_count.max(1);
     let bypass_record = live.directory.usable(target, unix_now).and_then(|contact| {
         let record = &contact.endpoint.record;
         let version = (record.generation, record.sequence);
@@ -488,9 +487,7 @@ fn schedule_direct_peer(
                 && (quality_replacement || networks.iter().any(|network| network.contains(ip)))
         });
     }
-    if owed.is_none() {
-        *dial_cursor = dial_cursor.wrapping_add(1);
-    }
+    *dial_cursor = dial_cursor.wrapping_add(1);
     if quality_replacement {
         live.quality.mark_attempt(*target, now);
     }
@@ -512,9 +509,26 @@ fn schedule_direct_peer(
     {
         super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::OnLinkDial);
     }
+    spawn_dial(endpoint, device, tasks, live, (*target, candidates), true);
+    Some(RememberedPeerSchedule {
+        target: *target,
+        direct_started: true,
+    })
+}
+
+/// Dials `target` over `candidates` in a session task. A dial that claims the
+/// round's outbound slot releases it when it completes.
+fn spawn_dial(
+    endpoint: &Endpoint,
+    device: &Arc<DeviceIdentity>,
+    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    live: &LiveSessionState<'_>,
+    (target, candidates): (NodeId, Vec<(PeerContact, SocketAddr)>),
+    claims_outbound_slot: bool,
+) {
     let endpoint = endpoint.clone();
     let snapshot = live.snapshot(device);
-    let capped_address = live.quality.capped_address(*target);
+    let capped_address = live.quality.capped_address(target);
     tasks.spawn(async move {
         let authenticated = dial_peer(
             &endpoint,
@@ -531,17 +545,13 @@ fn schedule_direct_peer(
         .await;
         completed(
             ConnectionOrigin::Outbound,
-            true,
+            claims_outbound_slot,
             authenticated,
             &snapshot.registered,
             &snapshot.recent_admissions,
         )
         .await
     });
-    Some(RememberedPeerSchedule {
-        target: *target,
-        direct_started: true,
-    })
 }
 
 #[cfg(test)]

@@ -44,6 +44,12 @@ impl PeerDirectory {
             .collect()
     }
 
+    /// When this device last authenticated a direct session to `peer`, as
+    /// its own signed route history records; `None` if it never did.
+    pub(crate) fn last_authenticated(&self, peer: NodeId) -> Option<u64> {
+        self.routes.last_observed(peer)
+    }
+
     pub(crate) fn remember_authenticated_route(
         &mut self,
         device: &crate::identity::DeviceIdentity,

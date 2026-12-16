@@ -75,7 +75,7 @@ use interface_refresh::{
 };
 use live_session::{
     LiveSessionState, PendingReplacement, ReplacementResult, SessionTaskResult, finish_ready_replacements,
-    finish_ready_sessions, schedule_remembered_peer, schedule_rendezvous_offers,
+    finish_ready_sessions, schedule_owed_peers, schedule_remembered_peer, schedule_rendezvous_offers,
 };
 use local_control::{
     ControlActivity, ControlView, PeerEventState, import_received, import_received_reachability,
@@ -530,38 +530,46 @@ async fn service_loop(
             &mut gossip_cursor,
         )?;
         fresh_peers.observe(directory, &active);
+        let retry_interval = config.retry_interval;
+        let mut live = LiveSessionState {
+            update: Some(&update_context),
+            local_node,
+            local_state,
+            directory,
+            config: &mut config,
+            local_contact: &mut local_contact,
+            active: &mut active,
+            draining: &mut draining,
+            replacements: &mut replacements,
+            replacement_tasks: &mut replacement_tasks,
+            quality: &mut path_quality,
+            noncanonical_outbound: &mut noncanonical_outbound,
+            known_networks: &known_networks,
+            page_sender: &page_sender,
+            event_sender: &event_sender,
+            actor_tasks: &mut actor_tasks,
+            gossip_cursor: &mut gossip_cursor,
+        };
+        schedule_owed_peers(
+            &endpoint,
+            &mut fresh_peers,
+            &network_identity,
+            &mut outbound_tasks,
+            &live,
+        );
         let now = tokio::time::Instant::now();
         // Anchors must participate in outbound recovery too. Besides recovering
         // through an open peer firewall, synchronized outbound rounds are the
         // only sovereign chance of crossing compatible NATs without a relay.
         if now >= next_dial && !outbound_in_flight {
-            let retry_round = retry_epoch(system_time_since_epoch()?, config.retry_interval);
+            let retry_round = retry_epoch(system_time_since_epoch()?, retry_interval);
             if outbound_tasks.len() < MAX_PENDING_OUTBOUND_SESSIONS
                 && let Some(scheduled) = schedule_remembered_peer(
                     &endpoint,
                     &mut dial_cursor,
-                    &mut fresh_peers,
                     &network_identity,
                     &mut outbound_tasks,
-                    &mut LiveSessionState {
-                        update: Some(&update_context),
-                        local_node,
-                        local_state,
-                        directory,
-                        config: &mut config,
-                        local_contact: &mut local_contact,
-                        active: &mut active,
-                        draining: &mut draining,
-                        replacements: &mut replacements,
-                        replacement_tasks: &mut replacement_tasks,
-                        quality: &mut path_quality,
-                        noncanonical_outbound: &mut noncanonical_outbound,
-                        known_networks: &known_networks,
-                        page_sender: &page_sender,
-                        event_sender: &event_sender,
-                        actor_tasks: &mut actor_tasks,
-                        gossip_cursor: &mut gossip_cursor,
-                    },
+                    &mut live,
                 )
             {
                 outbound_in_flight = scheduled.direct_started;
