@@ -4,6 +4,12 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Keep the startup fallback connection open until the peer has also moved to the preferred one. Both
+  computers dial at startup and each replaces the fallback when it admits the preferred connection; the
+  first to do so closed the fallback while the other still relied on it, so that computer briefly reported
+  the peer disconnected, and lost it outright if the path failed in that moment. The fallback now closes
+  once the peer is seen acting on the preferred connection, or after the longest time the peer could still
+  take to admit it.
 - Add the root-signed member-relay grant (ADR 0016, part 1): `supgang relay grant PEER`,
   `supgang relay revoke PEER` and `supgang relay status`. A grant names one member, expires (30
   days by default, at most 366) and carries its own flow and byte-rate caps; no member relays

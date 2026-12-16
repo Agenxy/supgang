@@ -341,7 +341,7 @@ impl LiveSessionState<'_> {
         );
         if let Some(replaced) = replaced_fallback {
             self.draining
-                .supersede(exchange.peer, replaced, b"preferred connection replaced fallback");
+                .supersede_fallback(exchange.peer, replaced, connection_id, tokio::time::Instant::now());
         }
         let admitted = self
             .active
