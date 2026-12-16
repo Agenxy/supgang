@@ -168,6 +168,8 @@ pub enum ControlRequest {
 impl ControlRequest {
     /// Whether this request changes root-authorized or signed local state and
     /// is therefore one of the root operations a service runs one at a time.
+    /// Revocation is the emergency path and is never refused as busy: it
+    /// waits its turn on the service loop instead.
     #[must_use]
     pub const fn is_root_operation(&self) -> bool {
         matches!(
@@ -178,7 +180,6 @@ impl ControlRequest {
                 | Self::NameSet { .. }
                 | Self::Advertise { .. }
                 | Self::Unadvertise { .. }
-                | Self::Revoke(_)
                 | Self::Relay(_)
         )
     }

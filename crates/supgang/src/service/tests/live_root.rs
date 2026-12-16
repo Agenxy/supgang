@@ -213,17 +213,7 @@ fn a_relay_grant_is_refused_while_an_invite_is_in_flight() -> Result<(), Error> 
             max_mbit: 10,
         })
     };
-    fleet.stall(0, Duration::from_secs(3))?;
-    let invite = ControlRequest::Invite {
-        expected_node: node,
-        days: 30,
-        introducer: false,
-        request: crate::invitation::encode_join_request(&request)?,
-    };
-    let invite_path = path.clone();
-    let first =
-        std::thread::spawn(move || control::request_root(&invite_path, invite).map_err(|error| error.to_string()));
-    std::thread::sleep(Duration::from_millis(500));
+    let first = invite_in_flight(&fleet, &request)?;
     let started = Instant::now();
     let refused = control::request_root(&path, grant())?;
     assert!(
@@ -248,5 +238,46 @@ fn a_relay_grant_is_refused_while_an_invite_is_in_flight() -> Result<(), Error> 
         Ok(matches!(reply, Some(ControlReply::RelayGrants { changed: true, .. })).then_some(()))
     })?;
     assert!(granted.is_some(), "the relay grant did not run after the invite");
+    Ok(())
+}
+
+/// Stalls the root holder's loop and sends an invite that holds the root
+/// slot while it waits; the caller joins the handle for the invite's reply.
+fn invite_in_flight(
+    fleet: &Fleet,
+    request: &crate::invitation::JoinRequest,
+) -> Result<std::thread::JoinHandle<Result<Option<ControlReply>, String>>, Error> {
+    let invite = ControlRequest::Invite {
+        expected_node: crate::ids::NodeId::from_verifying_key(&request.device_verifying_key),
+        days: 30,
+        introducer: false,
+        request: crate::invitation::encode_join_request(request)?,
+    };
+    let path = fleet.computer(0)?.path.clone();
+    fleet.stall(0, Duration::from_secs(3))?;
+    let handle = std::thread::spawn(move || control::request_root(&path, invite).map_err(|error| error.to_string()));
+    // The invite is accepted and waits for the stalled loop, holding the slot.
+    std::thread::sleep(Duration::from_millis(500));
+    Ok(handle)
+}
+
+/// Revocation is the emergency path: an invite in flight may delay it on
+/// the service loop, but never has it refused as busy.
+#[test]
+fn a_revoke_while_an_invite_is_in_flight_waits_and_succeeds() -> Result<(), Error> {
+    let (network, lab, mut fleet) = running_root(1, 89)?;
+    let member = fleet.computer(1)?.node;
+    let (_index, request) = fleet.add_candidate(network.add_host(Some(lab))?)?;
+    let path = fleet.computer(0)?.path.clone();
+    let first = invite_in_flight(&fleet, &request)?;
+    // Sent as `supgang revoke` sends it to a running service.
+    let revoked = control::request(&path, ControlRequest::Revoke(member))?;
+    assert!(matches!(revoked, Some(ControlReply::Revoked { .. })), "{revoked:?}");
+    let first = first.join().map_err(|_| "invite panicked")??;
+    assert!(matches!(first, Some(ControlReply::Invited { .. })), "{first:?}");
+    assert!(
+        crate::state::open_read_only(&path)?.revocations().contains(&member),
+        "the revocation was not committed"
+    );
     Ok(())
 }
