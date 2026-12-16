@@ -20,6 +20,8 @@ pub(in crate::service) struct PeerEventState<'a> {
     pub(in crate::service) local_release: &'a crate::release::ReleaseIdentity,
     pub(in crate::service) release_log: &'a mut crate::release::ReleaseNoticeLog,
     pub(in crate::service) relay_grants: &'a crate::service::relay_grants::RelayGrantRuntime,
+    pub(in crate::service) gang_fetches: &'a mut crate::service::gang_names::GangNameFetches,
+    pub(in crate::service) gang_share: &'a tokio::sync::watch::Sender<crate::service::gang_names::GangNameShare>,
 }
 
 /// Whether an event may be processed: it has no source connection, or comes
@@ -66,6 +68,8 @@ pub(in crate::service) fn process_peer_events(
         local_release,
         release_log,
         relay_grants,
+        gang_fetches,
+        gang_share,
     } = state;
     let mut directory_changed = false;
     while let Ok(event) = receiver.try_recv() {
@@ -226,6 +230,18 @@ pub(in crate::service) fn process_peer_events(
                     );
                 }
             }
+            PeerEvent::GangNameAnnounce {
+                peer,
+                connection_id,
+                serial,
+            } => gang_fetches.on_announce(
+                is_current_connection(active, peer, connection_id)
+                    .then(|| active.get(&peer))
+                    .flatten(),
+                peer,
+                serial,
+                local_state,
+            ),
             PeerEvent::Closed { peer, connection_id } => {
                 if is_current_connection(active, peer, connection_id) {
                     if let Some(connection) = active.remove(&peer) {
@@ -238,6 +254,7 @@ pub(in crate::service) fn process_peer_events(
     }
     prune_unauthorized(active, local_state, unix_time()?);
     noncanonical_outbound.retain(|peer| active.contains_key(peer));
+    gang_fetches.after_events(local_state, active, gang_share)?;
     Ok(directory_changed)
 }
 

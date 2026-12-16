@@ -77,6 +77,9 @@ pub(super) struct PeerUpdateContext {
     pub(super) tunnels: Option<super::tunnel::TunnelRuntime>,
     pub(super) relay_grants: Option<tokio::sync::watch::Receiver<super::relay_grants::HeldGrants>>,
     pub(super) relay: Option<super::relay_path::RelayPath>,
+    /// This member's current root-signed gang-name map, announced and served
+    /// on every session.
+    pub(super) gang_names: Option<Arc<tokio::sync::watch::Sender<super::gang_names::GangNameShare>>>,
 }
 
 impl PeerUpdateContext {
@@ -92,6 +95,7 @@ impl PeerUpdateContext {
             tunnels: None,
             relay_grants: None,
             relay: None,
+            gang_names: None,
         }
     }
 }
@@ -302,6 +306,10 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
                         super::relay_path::dispatch(update.as_ref(), &mut relay_tasks, (&connection, peer, &authorization), send, receive);
                         continue;
                     }
+                    StreamKind::GangNames => {
+                        super::gang_names::spawn_serve(&mut sign_tasks, send, update.as_ref().and_then(|context| context.gang_names.as_deref()));
+                        continue;
+                    }
                     StreamKind::AgentKeygen => {
                         super::agent_keygen::spawn(&mut sign_tasks, update.as_ref(), &connection, (send, receive), peer, &authorization, &events);
                         continue;
@@ -401,12 +409,18 @@ async fn supervise_connection(context: PeerActorContext) {
     let relay_held = context.update.as_ref().and_then(|update| update.relay_grants.clone());
     let relay_capable = Arc::clone(&context.relay_capable);
     let (announcements, announced) = tokio::sync::mpsc::channel(1);
+    let gang_share = context
+        .update
+        .as_ref()
+        .and_then(|update| update.gang_names.as_ref())
+        .map(|share| share.subscribe());
     let reason: &'static [u8] = tokio::select! {
         reason = peer_actor(context) => reason,
         () = revocation_listener(connection.clone(), peer, events.clone()) => b"revocation stream ended",
         () = rendezvous::listener(connection.clone(), peer, events.clone(), announcements) => b"rendezvous stream ended",
         () = super::relay_grants::sync_if_held(connection.clone(), peer, relay_held, announced, (events.clone(), relay_capable)) => b"relay grant sync ended",
         () = super::release_awareness::announce_loop(connection.clone(), local_release) => b"release gossip ended",
+        () = super::gang_names::announce_loop(connection.clone(), gang_share) => b"gang-name gossip ended",
         () = authorization.wait_until_invalid(now) => b"session authorization lapsed",
     };
     let _first = ended.set(reason);

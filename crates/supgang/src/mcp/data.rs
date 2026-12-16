@@ -40,6 +40,7 @@ pub(super) fn fleet_data(state_directory: &Path) -> Result<cli_peer::PeersOutput
         Err(error) => Err(error.to_string()),
     }?;
     cli_peer::apply_tags(state_directory, &mut fleet)?;
+    cli_peer::apply_gang_names(&cli_peer::gang_name_book(state_directory)?, &mut fleet);
     Ok(fleet)
 }
 
@@ -101,12 +102,13 @@ fn running_status(value: ControlStatus) -> McpStatusOutput {
 }
 
 pub(super) fn resolve_data(state_directory: &Path, selector: &str) -> Result<cli_peer::ResolveOutput, String> {
+    let book = cli_peer::gang_name_book(state_directory)?;
     let node_id = if let Ok(node_id) = NodeId::from_str(selector) {
         node_id
     } else {
         let mut fleet = fleet_data(state_directory)?;
         fleet.peers.extend(fleet.this_computer.take());
-        cli_peer::resolve_selector_from_rows(&fleet.peers, selector)?
+        cli_peer::resolve_peer_selector(&fleet.peers, &book, selector)?
     };
     let mut resolution = match control::request(state_directory, ControlRequest::Resolve(node_id)) {
         Ok(Some(ControlReply::Resolve { value })) => Ok(value),
@@ -116,5 +118,6 @@ pub(super) fn resolve_data(state_directory: &Path, selector: &str) -> Result<cli
         Err(error) => Err(error.to_string()),
     }?;
     cli_peer::apply_tags_to_resolve(state_directory, &mut resolution)?;
+    cli_peer::apply_gang_name_to_resolve(&book, &mut resolution);
     Ok(resolution)
 }

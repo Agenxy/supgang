@@ -60,6 +60,9 @@ const REQUEST_EXPOSE_TARGET: u8 = 14;
 const REQUEST_RELAY_GRANT: u8 = 15;
 const REQUEST_RELAY_REVOKE: u8 = 16;
 const REQUEST_RELAY_STATUS: u8 = 17;
+const REQUEST_GANG_NAME_SET: u8 = 18;
+const REQUEST_GANG_NAME_REMOVE: u8 = 19;
+const REQUEST_GANG_NAMES: u8 = 20;
 const MAX_REQUEST_BYTES: usize = 4700;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -99,6 +102,8 @@ pub enum ControlRequest {
     },
     /// Read the running exposure policy and effective admission ceiling.
     Exposures,
+    /// Read the verified owner-assigned gang names.
+    GangNames,
     /// Restart an installed supervisor payload, available only to the local owner.
     Restart,
     /// Return non-secret service and identity status.
@@ -113,6 +118,17 @@ pub enum ControlRequest {
     Relay(crate::relay_grant::GrantRequest),
     /// Read this computer's live relay counters (ADR 0016).
     RelayStatus,
+    /// Root-sign a gang name for exactly one member.
+    GangNameSet {
+        /// Canonical gang name.
+        name: crate::gang_name::GangName,
+        /// Exact member to bind.
+        target: NodeId,
+        /// Allow moving the name or renaming the member.
+        replace: bool,
+    },
+    /// Root-sign the removal of one gang name.
+    GangNameRemove(crate::gang_name::GangName),
     /// Root-authorize delivery of one exact prepared update bundle to one peer.
     Update {
         /// Exact authenticated receiver.
@@ -278,6 +294,11 @@ pub enum ControlReply {
         /// Stable CLI peer result.
         value: cli_peer::PeersOutput,
     },
+    /// Verified owner-assigned gang names.
+    GangNames {
+        /// Stable CLI gang-name list.
+        value: crate::cli_peer_types::GangNamesOutput,
+    },
     /// Explicit address resolution.
     Resolve {
         /// Stable CLI resolution result.
@@ -302,6 +323,17 @@ pub enum ControlReply {
         /// Serial of the held list; zero when none was ever issued.
         serial: u64,
         /// Whether this request issued a new serial.
+        changed: bool,
+    },
+    /// Root gang-name change result.
+    GangNameChanged {
+        /// Canonical gang name.
+        name: String,
+        /// Bound member, or absent once removed.
+        node_id: Option<String>,
+        /// Current root gang-name map serial.
+        serial: u64,
+        /// Whether this request advanced the root map.
         changed: bool,
     },
     /// A root-authorized update delivery was durably queued for its peer.
