@@ -480,7 +480,7 @@ fn a_replaced_fallback_is_never_read_as_a_disconnection() -> Result<(), Box<dyn 
         assert_eq!(replaced.stable_id(), fallback.stable_id());
         service
             .draining
-            .supersede(peer, replaced, b"preferred connection replaced fallback");
+            .supersede_fallback(peer, replaced, preferred.stable_id(), tokio::time::Instant::now());
         // Not yet published: a read now still finds the peer connected.
         assert!(
             snapshot_reports_connected(&snapshots, peer)?,
@@ -488,11 +488,58 @@ fn a_replaced_fallback_is_never_read_as_a_disconnection() -> Result<(), Box<dyn 
         );
         assert!(fallback.close_reason().is_none());
 
-        // The next publication lists the successor, and only then is the
-        // replaced connection closed.
+        // The next publication lists the successor. The fallback stays open
+        // until the peer is seen on the preferred connection, then closes.
         let _idle = service
             .poll_active(&mut forwarded, std::future::ready(()), &publisher, &mut active)
             .await?;
+        assert!(snapshot_reports_connected(&snapshots, peer)?);
+        assert!(
+            fallback.close_reason().is_none(),
+            "the fallback closed before the peer switched"
+        );
+        // A relay-grant list pulled over the replaced fallback is not the
+        // peer acting on the preferred connection: it neither counts as
+        // that connection's activity nor releases the fallback.
+        let grants = |connection: &quinn::Connection| -> Result<_, Box<dyn std::error::Error>> {
+            let list = crate::relay_grant::issue(
+                None,
+                &root,
+                crate::relay_grant::GrantChange::Grant(crate::relay_grant::RelayGrant {
+                    node_id: peer,
+                    not_after: now.saturating_add(86_400),
+                    max_flows: 4,
+                    max_bytes_per_second: 1_000_000,
+                }),
+                now,
+            )?
+            .signed
+            .ok_or("grant issued no list")?;
+            Ok(crate::service::PeerEvent::RelayGrants {
+                peer,
+                connection_id: connection.stable_id(),
+                grants: Box::new(list),
+            })
+        };
+        let local_state = &service.local_state;
+        let draining = &mut service.draining;
+        assert!(!super::peer_events::accept_source(
+            &grants(&fallback)?,
+            &mut active,
+            local_state,
+            draining
+        ));
+        assert!(
+            fallback.close_reason().is_none(),
+            "a grant event on the fallback released it"
+        );
+        // The same event on the preferred connection is the causal signal.
+        assert!(super::peer_events::accept_source(
+            &grants(&preferred)?,
+            &mut active,
+            local_state,
+            draining
+        ));
         assert!(fallback.close_reason().is_some(), "the replaced fallback was left open");
         assert!(preferred.close_reason().is_none());
         assert!(snapshot_reports_connected(&snapshots, peer)?);

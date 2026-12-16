@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use super::sim_harness::{Error, Fleet, eventually, request, wait_connected};
+use super::sim_harness::{Error, Fleet, PORT, add_mapped, eventually, request, wait_connected, wait_mapped};
 use crate::{
     cli_peer_types::{PeerConnection, PeerRoute},
     control::{ControlReply, ControlRequest},
@@ -29,7 +29,8 @@ const PAIRING: Duration = Duration::from_secs(30);
 const RELAYED: Duration = Duration::from_secs(90);
 const LAB: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 10);
 const HOME_A: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 20);
-const HOME_C: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 30);
+/// Global, so C's owner can publish a port forward on it.
+const HOME_C: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 30);
 
 fn home(public: Ipv4Addr, lan: Ipv4Addr) -> SiteSpec {
     SiteSpec {
@@ -125,6 +126,36 @@ fn a_member_reaches_an_unreachable_member_through_a_granted_relay() -> Result<()
     assert_eq!(value.serving, "on");
     assert!(value.active_flows >= 1, "{value:?}");
     assert_eq!(value.flow_limit, 8);
+
+    // C's owner forwards its port. A direct session then replaces the
+    // working relayed one on both sides, without either reporting the other
+    // disconnected in between, and the relayed connection closes, so its
+    // flow at the relay ends rather than being held open.
+    network.forward_udp(site_c, PORT, hosts[2], PORT)?;
+    let mapped = std::net::SocketAddrV4::new(HOME_C, PORT);
+    add_mapped(fleet.computer(2)?, mapped)?;
+    wait_mapped(&fleet, 1, 2, mapped)?;
+    let mut gaps = 0_usize;
+    let direct = eventually(RELAYED, || {
+        let at_a = connection(&fleet, 1, c)?;
+        let at_c = connection(&fleet, 2, a)?;
+        gaps += usize::from(at_a.is_none()) + usize::from(at_c.is_none());
+        Ok(at_a
+            .zip(at_c)
+            .filter(|(at_a, at_c)| at_a.route == Some(PeerRoute::Direct) && at_c.route == Some(PeerRoute::Direct)))
+    })?;
+    assert!(direct.is_some(), "the direct session never replaced the relayed one");
+    assert_eq!(gaps, 0, "a side read the relayed-to-direct handover as a disconnection");
+    let released = eventually(RELAYED, || {
+        Ok(match request(&fleet.computer(0)?.path, ControlRequest::RelayStatus)? {
+            Some(ControlReply::RelayRuntime { value }) if value.active_flows == 0 => Some(()),
+            _ => None,
+        })
+    })?;
+    assert!(
+        released.is_some(),
+        "the replaced relayed connection kept its relay flow"
+    );
 
     // Strict mode: every datagram any computer sent went to a member's own
     // address or its home gateway, never to a relayed flow's synthetic

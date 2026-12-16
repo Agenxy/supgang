@@ -344,7 +344,7 @@ impl LiveSessionState<'_> {
         );
         if let Some(replaced) = replaced_fallback {
             self.draining
-                .supersede(exchange.peer, replaced, b"preferred connection replaced fallback");
+                .supersede_fallback(exchange.peer, replaced, connection_id, tokio::time::Instant::now());
         }
         let admitted = self
             .active
@@ -362,7 +362,8 @@ impl LiveSessionState<'_> {
         self.quality
             .note_admitted(exchange.peer, connection_id, tokio::time::Instant::now());
         if let Some(old) = old {
-            self.draining.begin(exchange.peer, old, tokio::time::Instant::now());
+            self.draining
+                .begin(exchange.peer, old, connection_id, tokio::time::Instant::now());
         }
         if let Some(active) = self.active.get_mut(&exchange.peer) {
             if let Some(contact) = authenticated_contact.as_ref() {
