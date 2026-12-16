@@ -203,5 +203,5 @@ fn target_node(state_directory: &Path, selector: &str) -> Result<crate::ids::Nod
     let (peers, book) = fleet_snapshot(state_directory)?;
     let mut rows = peers.peers;
     rows.extend(peers.this_computer);
-    crate::cli_peer::resolve_peer_selector(&rows, &book, selector)
+    Ok(crate::cli_peer::resolve_peer_selector(&rows, &book, selector)?)
 }

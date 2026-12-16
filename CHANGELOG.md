@@ -4,6 +4,17 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Give `--json` failures an optional, additive `code` in the `supgang.error/v1` envelope, so a
+  consumer can tell this computer's busy or unreachable Supgang (`service_unresponsive`,
+  `service_busy`, `service_unavailable`, `local_state_invalid`) from an answer about the peer
+  (`peer_unknown`, `selector_ambiguous`, `selector_invalid`, `peer_revoked`,
+  `gang_name_removed`, `peer_record_unavailable`) without parsing messages. `resolve` never
+  emits a peer code for a transient condition, so a busy local service can no longer make a
+  consumer such as Remap evict a good cached record. `supgang --json capabilities` lists
+  `error-codes-v1`. `connect` now picks its exit status from the class instead of the message
+  text; tunnel refusal codes on the control socket are unchanged, and a busy or stopping service
+  still answers stream requests without a code. The contract, including which codes keep and
+  which evict a cached record, is in docs/integration/error-codes.md.
 - `supgang fleet` is now an alias for `supgang peers`, named as the MCP tool is; before, it was read
   as a peer name and failed with "no known peer significantly matches". `fleet` is reserved against
   new local tags. A tag `fleet` saved earlier, or a gang name `fleet`, still routes through `resolve`,

@@ -63,13 +63,6 @@ struct DoctorCheck {
 }
 
 #[derive(Debug, Serialize)]
-struct ErrorOutput<'a> {
-    schema: &'static str,
-    status: &'static str,
-    error: &'a str,
-}
-
-#[derive(Debug, Serialize)]
 struct JoinOutput {
     schema: &'static str,
     status: &'static str,
@@ -367,7 +360,7 @@ where
 }
 
 fn capabilities(json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
-    const CAPABILITIES: [&str; 2] = ["connect-exit-codes-v1", "caller-identity-preamble-v1"];
+    const CAPABILITIES: [&str; 3] = ["connect-exit-codes-v1", "caller-identity-preamble-v1", "error-codes-v1"];
     if json {
         render_json(
             &serde_json::json!({
@@ -659,26 +652,17 @@ pub(crate) fn render_json<T: Serialize>(value: &T, output: &mut dyn Write, error
 }
 
 pub(crate) fn render_error(json: bool, message: &str, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
-    let rendered = if json {
-        render_json(
-            &ErrorOutput {
-                schema: "supgang.error/v1",
-                status: "error",
-                error: message,
-            },
-            output,
-            error,
-        )
-    } else if writeln!(error, "error: {message}").is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(EXIT_FAILURE)
-    };
-    if rendered == ExitCode::SUCCESS {
-        ExitCode::from(EXIT_FAILURE)
-    } else {
-        rendered
-    }
+    crate::error_class::render(json, message, None, output, error)
+}
+
+/// Renders a failure with its stable class, the `code` of the JSON envelope.
+pub(crate) fn render_command_error(
+    json: bool,
+    failure: &crate::error_class::CommandError,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+) -> ExitCode {
+    crate::error_class::render(json, &failure.message, failure.class, output, error)
 }
 
 /// Test-only entry point exercising the share-ceremony medium verification

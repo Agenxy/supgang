@@ -205,12 +205,56 @@ async fn answer_client(
             }
             return;
         }
-        Err(mpsc::error::TrySendError::Full(())) => LOOP_BUSY,
-        Err(mpsc::error::TrySendError::Closed(())) => LOOP_STOPPING,
+        Err(mpsc::error::TrySendError::Full(())) => (ErrorCode::ServiceBusy, LOOP_BUSY),
+        Err(mpsc::error::TrySendError::Closed(())) => (ErrorCode::ServiceStopping, LOOP_STOPPING),
     };
-    write_reply(stream, &ControlReply::error(refusal.to_owned())).await;
+    write_reply(stream, &loop_refusal(&request, refusal)).await;
+}
+
+/// A refusal because the loop cannot take the request now. It is coded, so a
+/// local consumer can tell this computer's busy service from an answer about
+/// a peer, except on a stream request: there a code an older client does not
+/// know reads as final, and the uncoded reply it already retries is kept.
+fn loop_refusal(request: &ControlRequest, (code, message): (ErrorCode, &str)) -> ControlReply {
+    if request.opens_stream() {
+        ControlReply::error(message.to_owned())
+    } else {
+        ControlReply::coded(code, message)
+    }
 }
 
 async fn write_reply(mut stream: UnixStream, reply: &ControlReply) {
     let _write = tokio::time::timeout(REPLY_WRITE_TIMEOUT, control::write_reply(&mut stream, reply)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOOP_BUSY, loop_refusal};
+    use crate::control::{ControlReply, ControlRequest, ErrorCode};
+
+    /// The code a refusal carries, or `Err` when the reply is no refusal.
+    fn refusal_code(request: &ControlRequest, code: ErrorCode) -> Result<Option<ErrorCode>, String> {
+        match loop_refusal(request, (code, LOOP_BUSY)) {
+            ControlReply::Error { code, message } if message == LOOP_BUSY => Ok(code),
+            other => Err(format!("not the loop refusal: {other:?}")),
+        }
+    }
+
+    #[test]
+    fn a_full_loop_is_coded_except_where_a_code_would_read_as_final() -> Result<(), String> {
+        assert_eq!(
+            refusal_code(&ControlRequest::Peers, ErrorCode::ServiceBusy)?,
+            Some(ErrorCode::ServiceBusy)
+        );
+        let stream = ControlRequest::Connect {
+            target: crate::ids::NodeId::from_bytes([3; 32]),
+            name: [0; 16],
+        };
+        assert!(stream.opens_stream());
+        // A stream client reads a code it does not know as final, and has
+        // always retried this uncoded reply.
+        assert_eq!(refusal_code(&stream, ErrorCode::ServiceBusy)?, None);
+        assert_eq!(refusal_code(&stream, ErrorCode::ServiceStopping)?, None);
+        Ok(())
+    }
 }
