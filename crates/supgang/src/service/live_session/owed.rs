@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use quinn::Endpoint;
 
-use super::{LiveSessionState, SessionTaskResult, recovery::recovery_candidates, spawn_dial};
+use super::{LiveSessionState, OutboundDials, SessionTaskResult, recovery::recovery_candidates, spawn_dial};
 use crate::{
     identity::DeviceIdentity,
     ids::NodeId,
@@ -20,12 +20,13 @@ use crate::{
 };
 
 /// Starts every owed dial that is due, while the pending-session pool has
-/// room. A peer is eligible while it has no direct session and no
-/// replacement in progress.
+/// room. A peer is eligible while it has no direct session, no replacement
+/// in progress and no dial in flight: a second dial would only spend the
+/// peer's per-source admission allowance on a duplicate session.
 pub(in crate::service) fn schedule_owed_peers(
     endpoint: &Endpoint,
     fresh: &mut FreshPeers,
-    device: &Arc<DeviceIdentity>,
+    (device, dials): (&Arc<DeviceIdentity>, &mut OutboundDials),
     tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
     live: &LiveSessionState<'_>,
 ) {
@@ -37,7 +38,7 @@ pub(in crate::service) fn schedule_owed_peers(
     let mut peers = BTreeMap::<NodeId, Vec<_>>::new();
     for hint in live.directory.dial_hints(unix_now) {
         let peer = hint.contact().endpoint.record.node_id;
-        if !live.replacements.contains_key(&peer) && should_attempt_peer(live.active, peer) {
+        if !live.replacements.contains_key(&peer) && !dials.dialing(&peer) && should_attempt_peer(live.active, peer) {
             peers.entry(peer).or_default().push(hint);
         }
     }
@@ -51,7 +52,14 @@ pub(in crate::service) fn schedule_owed_peers(
         // attempts cover every signed candidate of the peer.
         let candidates = recovery_candidates(hints, &networks, attempt);
         if !candidates.is_empty() {
-            spawn_dial(endpoint, device, tasks, live, (target, candidates), false);
+            spawn_dial(
+                endpoint,
+                (device, &mut *dials),
+                tasks,
+                live,
+                (target, candidates),
+                false,
+            );
         }
     }
 }

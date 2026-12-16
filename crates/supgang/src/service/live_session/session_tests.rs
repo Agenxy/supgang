@@ -59,7 +59,8 @@ fn network_change_drains_obsolete_handshakes_in_every_lane() -> Result<(), Box<d
         priority.spawn(std::future::pending::<super::SessionTaskResult>());
         let mut active = BTreeMap::new();
         let mut noncanonical = BTreeSet::new();
-        let mut in_flight = true;
+        let mut in_flight = super::OutboundDials::default();
+        in_flight.start(crate::ids::NodeId::from_bytes([5; 32]), true);
         let mut known_networks = Vec::new();
         super::reset_network_recovery(
             &mut active,
@@ -69,7 +70,8 @@ fn network_change_drains_obsolete_handshakes_in_every_lane() -> Result<(), Box<d
             &mut known_networks,
         )
         .await;
-        assert!(!in_flight);
+        assert!(!in_flight.round_in_flight());
+        assert!(!in_flight.dialing(&crate::ids::NodeId::from_bytes([5; 32])));
         assert!(tasks.is_empty());
         assert!(tasks.try_join_next().is_none());
         assert!(inbound.try_join_next().is_none());

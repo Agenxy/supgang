@@ -65,13 +65,24 @@ fn tunnel_recovery(fleet: &Fleet, restarted: Instant) -> Result<Duration, Error>
     let laptop = fleet.computer(LAPTOP)?;
     let payload = b"after the restart".to_vec();
     let echo = expose_echo(solis, "site")?;
+    let mut errors = Vec::new();
     let recovered = eventually(RESTART_BOUND, || {
-        Ok(tunnel_round_trip(laptop, solis.node, "site", &payload)
-            .ok()
-            .filter(|returned| *returned == payload)
-            .map(|_| restarted.elapsed()))
+        Ok(match tunnel_round_trip(laptop, solis.node, "site", &payload) {
+            Ok(returned) => (returned == payload).then(|| restarted.elapsed()),
+            Err(error) => {
+                errors.push(format!("{:?} {error}", restarted.elapsed()));
+                None
+            }
+        })
     })?;
-    let elapsed = recovered.ok_or_else(|| format!("no tunnel within {RESTART_BOUND:?} of the restart"))?;
+    let elapsed = recovered.ok_or_else(|| {
+        format!(
+            "no tunnel within {RESTART_BOUND:?} of the restart; errors {errors:?}; laptop history {:?}; \
+             Solis history {:?}",
+            history(laptop),
+            history(solis),
+        )
+    })?;
     echo.join().map_err(|_| "echo server panicked")??;
     Ok(elapsed)
 }
@@ -103,4 +114,16 @@ fn a_crashed_and_restarted_peer_is_reached_again_within_seconds() -> Result<(), 
     let elapsed = tunnel_recovery(&fleet, restarted)?;
     assert!(elapsed < RESTART_BOUND, "{elapsed:?}");
     Ok(())
+}
+
+/// The computer's recent connection events, for a failure message.
+fn history(computer: &super::sim_harness::Computer) -> Vec<String> {
+    match crate::control::request(&computer.path, crate::control::ControlRequest::Status) {
+        Ok(Some(crate::control::ControlReply::Status { value })) => value
+            .recent_connections
+            .iter()
+            .map(|event| format!("{} {} {} {}", event.at, event.event, event.path, event.reason))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
