@@ -4,6 +4,10 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- `supgang fleet` is now an alias for `supgang peers`, named as the MCP tool is; before, it was read
+  as a peer name and failed with "no known peer significantly matches". `fleet` is reserved against
+  new local tags. A tag `fleet` saved earlier, or a gang name `fleet`, still routes through `resolve`,
+  `connect` and `forward`.
 - Keep the startup fallback connection open until the peer has also moved to the preferred one. Both
   computers dial at startup and each replaces the fallback when it admits the preferred connection; the
   first to do so closed the fallback while the other still relied on it, so that computer briefly reported
