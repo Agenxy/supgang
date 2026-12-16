@@ -104,13 +104,20 @@ fn an_announced_newer_list_is_pulled_and_offered_to_the_state_owner() -> TestRes
         let (events, mut received) = tokio::sync::mpsc::channel(4);
         let (announcements, announced) = tokio::sync::mpsc::channel(1);
         let (_held_sender, held_receiver) = tokio::sync::watch::channel(None);
+        let capable = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let listener = tokio::spawn(rendezvous::listener(
             puller.clone(),
             peer,
             events.clone(),
             announcements,
         ));
-        let syncing = tokio::spawn(sync_loop(puller.clone(), peer, held_receiver, announced, events));
+        let syncing = tokio::spawn(sync_loop(
+            puller.clone(),
+            peer,
+            held_receiver,
+            announced,
+            (events, std::sync::Arc::clone(&capable)),
+        ));
         let PeerEvent::RelayGrants {
             peer: from,
             connection_id,
@@ -125,6 +132,8 @@ fn an_announced_newer_list_is_pulled_and_offered_to_the_state_owner() -> TestRes
         assert_eq!(connection_id, puller.stable_id());
         assert_eq!(*grants, signed);
         assert!(puller.close_reason().is_none(), "sync closed the session");
+        // An announcing peer is a runtime that accepts relay streams.
+        assert!(capable.load(std::sync::atomic::Ordering::Acquire));
         drop(serving.await??);
         listener.abort();
         syncing.abort();

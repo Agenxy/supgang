@@ -30,6 +30,7 @@ const TEMPORARY_ATTEMPTS: usize = 8;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
     address_history: usize,
+    relay_serving: bool,
 }
 
 impl Settings {
@@ -39,12 +40,21 @@ impl Settings {
     pub const fn address_history(self) -> usize {
         self.address_history
     }
+
+    /// Whether this computer may serve as a relay when the hive root grants it
+    /// the role (ADR 0016). Off refuses every relay request, even when granted;
+    /// no remote input can change it.
+    #[must_use]
+    pub const fn relay_serving(self) -> bool {
+        self.relay_serving
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             address_history: DEFAULT_ADDRESS_HISTORY,
+            relay_serving: true,
         }
     }
 }
@@ -54,6 +64,16 @@ impl Default for Settings {
 struct SettingsDocument {
     version: u16,
     network: NetworkSettings,
+    /// Written only when it differs from the default, so a settings file that
+    /// never turned relay serving off stays readable by older releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<RelaySettings>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RelaySettings {
+    serving: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -69,6 +89,7 @@ impl From<Settings> for SettingsDocument {
             network: NetworkSettings {
                 address_history: settings.address_history,
             },
+            relay: (!settings.relay_serving).then_some(RelaySettings { serving: false }),
         }
     }
 }
@@ -111,25 +132,56 @@ pub fn load(state_directory: &Path) -> Result<Settings, SettingsError> {
 /// Rejects out-of-range values, unsafe storage, concurrent mutation, malformed
 /// existing settings, and persistence failures.
 pub fn set_address_history(state_directory: &Path, address_history: usize) -> Result<Settings, SettingsError> {
-    let settings = validated_settings(address_history)?;
+    update(state_directory, Some(address_history), None)
+}
+
+/// Atomically changes the local relay-serving opt-out (ADR 0016).
+///
+/// # Errors
+///
+/// Rejects unsafe storage, concurrent mutation, malformed existing settings,
+/// and persistence failures.
+pub fn set_relay_serving(state_directory: &Path, serving: bool) -> Result<Settings, SettingsError> {
+    update(state_directory, None, Some(serving))
+}
+
+/// Atomically changes any of the bounded settings, keeping the others.
+///
+/// # Errors
+///
+/// Rejects out-of-range values, unsafe storage, concurrent mutation, malformed
+/// existing settings, and persistence failures.
+pub fn update(
+    state_directory: &Path,
+    address_history: Option<usize>,
+    relay_serving: Option<bool>,
+) -> Result<Settings, SettingsError> {
+    if let Some(history) = address_history {
+        validated_settings(history, true)?;
+    }
     let (directory, _lock) = SettingsLock::acquire(state_directory)?;
     let path = directory.join(SETTINGS_FILE_NAME);
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {
-            let _existing = load_path(&path)?;
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    let existing = match fs::symlink_metadata(&path) {
+        Ok(_) => load_path(&path)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Settings::default(),
         Err(error) => return Err(error.into()),
-    }
+    };
+    let settings = validated_settings(
+        address_history.unwrap_or(existing.address_history),
+        relay_serving.unwrap_or(existing.relay_serving),
+    )?;
     replace_path(&directory, &path, settings)?;
     Ok(settings)
 }
 
-fn validated_settings(address_history: usize) -> Result<Settings, SettingsError> {
+fn validated_settings(address_history: usize, relay_serving: bool) -> Result<Settings, SettingsError> {
     if !(MIN_ADDRESS_HISTORY..=MAX_ADDRESS_HISTORY).contains(&address_history) {
         return Err(SettingsError::InvalidAddressHistory);
     }
-    Ok(Settings { address_history })
+    Ok(Settings {
+        address_history,
+        relay_serving,
+    })
 }
 
 fn load_path(path: &Path) -> Result<Settings, SettingsError> {
@@ -155,7 +207,11 @@ fn load_path(path: &Path) -> Result<Settings, SettingsError> {
     if document.version != SETTINGS_VERSION {
         return Err(SettingsError::InvalidFile);
     }
-    validated_settings(document.network.address_history).map_err(|_| SettingsError::InvalidFile)
+    validated_settings(
+        document.network.address_history,
+        document.relay.is_none_or(|relay| relay.serving),
+    )
+    .map_err(|_| SettingsError::InvalidFile)
 }
 
 fn replace_path(directory: &Path, path: &Path, settings: Settings) -> Result<(), SettingsError> {
@@ -270,6 +326,25 @@ mod tests {
             set_address_history(&state_path, 7),
             Err(SettingsError::InvalidAddressHistory)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn relay_serving_is_on_by_default_and_an_off_switch_keeps_other_settings() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temporary = crate::storage::test_tempdir()?;
+        let state_path = temporary.path().join("state");
+        drop(state::initialize(&state_path)?);
+        assert!(load(&state_path)?.relay_serving());
+        set_address_history(&state_path, 24)?;
+        // The default is not written, so older releases still read the file.
+        assert!(!fs::read_to_string(state_path.join(SETTINGS_FILE_NAME))?.contains("relay"));
+        let off = super::set_relay_serving(&state_path, false)?;
+        assert!(!off.relay_serving());
+        assert_eq!(off.address_history(), 24);
+        assert!(!load(&state_path)?.relay_serving());
+        assert!(super::set_relay_serving(&state_path, true)?.relay_serving());
+        assert!(!fs::read_to_string(state_path.join(SETTINGS_FILE_NAME))?.contains("relay"));
         Ok(())
     }
 

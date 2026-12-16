@@ -72,8 +72,12 @@ for limits, router prerequisites and acceptance still required.
 (default 30) with `--max-flows` and `--max-mbit` caps; `supgang relay revoke pro` removes it and
 `supgang relay status` shows every grant and whether it is current. Only the hive root holder can
 grant or revoke. No member relays without a grant. The root-signed grant list spreads to every
-member over authenticated sessions. This release carries the grant only: the relay data path is
-part 2 of the [member relay design](docs/architecture/0016-member-relay.md).
+member over authenticated sessions. When a member stays unreachable for two retry rounds, another
+member tries one relayed attempt through a connected, granted member; the two ends still run their
+own end-to-end authenticated session, so the relay sees no plaintext. `peers` shows such a
+connection as `relay pro (relayed connection)`. A granted member's owner can refuse relaying with
+`supgang config set --relay-serving off`. See the
+[member relay design](docs/architecture/0016-member-relay.md).
 
 - One self-certifying hive root and stable Ed25519 identity per computer.
 - Recipient-generated, proof-of-possession join requests. A private device key never leaves the
@@ -538,6 +542,9 @@ retry budget for the next service start with:
 supgang config set --address-history 32
 supgang config
 ```
+
+`supgang config set --relay-serving off` stops this computer relaying for other members even when
+it holds a relay grant; it applies at once.
 
 Signed-contact history retains its original device signature and transport-key pin. Separately,
 Supgang keeps a bounded, locally signed history of routes that completed fresh peer authentication.

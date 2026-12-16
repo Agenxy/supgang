@@ -26,7 +26,7 @@ pub(in crate::service) struct PeerEventState<'a> {
 /// from the peer's current authorized one. Every sourced event is the peer
 /// acting on that connection, which it does only once it has admitted it, so
 /// an accepted one also releases any fallback this end replaced with it.
-fn accept_source(
+pub(super) fn accept_source(
     event: &PeerEvent,
     active: &mut BTreeMap<NodeId, ActiveConnection>,
     local_state: &LocalState,

@@ -58,6 +58,7 @@ fn relay_grant_requests_round_trip_and_refuse_out_of_range_limits() -> Result<()
     for request in [
         ControlRequest::Relay(grant),
         ControlRequest::Relay(GrantRequest::Revoke(NodeId::from_bytes([4_u8; 32]))),
+        ControlRequest::RelayStatus,
     ] {
         assert_eq!(decode_request(&encode_request(request.clone()))?, request);
     }

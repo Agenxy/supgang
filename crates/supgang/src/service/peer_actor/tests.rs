@@ -251,6 +251,7 @@ fn reconciliation_failure_closes_the_transport_and_all_sibling_listeners() -> Re
             ended: std::sync::Arc::new(std::sync::OnceLock::new()),
             deferred: VecDeque::new(),
             local_release: crate::release::ReleaseIdentity::local(),
+            relay_capable: std::sync::Arc::default(),
         }));
 
         let (mut malformed, _receive) = client_connection.open_bi().await?;
@@ -483,6 +484,80 @@ fn the_first_end_to_switch_keeps_the_fallback_until_the_peer_switches() -> Resul
         assert!(fallback_lower.close_reason().is_some());
         assert!(preferred_lower.close_reason().is_none());
         assert!(preferred_higher.close_reason().is_none());
+
+        lower.tasks.shutdown().await;
+        higher.tasks.shutdown().await;
+        lower.endpoint.close(0_u8.into(), b"test complete");
+        higher.endpoint.close(0_u8.into(), b"test complete");
+        drop(lower);
+        drop(higher);
+        Ok(())
+    })
+}
+
+/// A tunnel the peer opens on the fallback before it switches is not cut off
+/// when it does: the held fallback moves to the drain slot, refuses further
+/// tunnels, and closes once the tunnel ends.
+#[test]
+fn a_tunnel_opened_on_a_held_fallback_completes_after_the_peer_switches() -> Result<(), Box<dyn std::error::Error>> {
+    crate::transport::build_runtime()?.block_on(async {
+        let root = RootIdentity::generate()?;
+        let revocations = SignedRevocationList::empty(&root, 1)?;
+        let page = SyncPage {
+            contacts: Vec::new(),
+            reachability: Vec::new(),
+            revocations: revocations.clone(),
+        };
+        let mut lower = HandoverEnd::new(NodeId::from_bytes([1; 32]), page.clone())?;
+        let mut higher = HandoverEnd::new(NodeId::from_bytes([2; 32]), page)?;
+        let (preferred_lower, preferred_higher) = lower.dial(&higher).await?;
+        let (fallback_higher, fallback_lower) = higher.dial(&lower).await?;
+        assert!(
+            lower
+                .register(fallback_lower.clone(), higher.node, ConnectionOrigin::Inbound)?
+                .is_none()
+        );
+        assert!(
+            higher
+                .register(fallback_higher.clone(), lower.node, ConnectionOrigin::Outbound)?
+                .is_none()
+        );
+        let admission = std::sync::Arc::clone(
+            &lower
+                .active
+                .get(&higher.node)
+                .ok_or("the fallback was not registered")?
+                .tunnel_admission,
+        );
+        lower.switch_to(preferred_lower.clone(), higher.node, ConnectionOrigin::Outbound)?;
+
+        // The higher end, still on the fallback, opens a tunnel over it; the
+        // lower end admits it on the held connection.
+        let tunnel = std::sync::Arc::clone(&admission).try_acquire_owned()?;
+        higher.switch_to(preferred_higher.clone(), lower.node, ConnectionOrigin::Inbound)?;
+        lower
+            .await_peer_activity(higher.node, preferred_lower.stable_id())
+            .await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), fallback_higher.closed())
+                .await
+                .is_err(),
+            "the tunnel opened on the fallback was cut off when the peer switched"
+        );
+        assert!(lower.draining.contains(higher.node));
+        assert!(
+            std::sync::Arc::clone(&admission).try_acquire_owned().is_err(),
+            "the draining fallback admitted another tunnel"
+        );
+
+        // Once the tunnel ends, the next reap closes the fallback.
+        drop(tunnel);
+        lower.draining.reap(&revocations, tokio::time::Instant::now());
+        tokio::time::timeout(Duration::from_secs(5), fallback_higher.closed())
+            .await
+            .map_err(|_| "the drained fallback stayed open")?;
+        assert!(!lower.draining.contains(higher.node));
+        assert!(preferred_lower.close_reason().is_none());
 
         lower.tasks.shutdown().await;
         higher.tasks.shutdown().await;

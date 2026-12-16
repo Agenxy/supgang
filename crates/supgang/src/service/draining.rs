@@ -1,6 +1,6 @@
 //! At most one bounded old tunnel-bearing connection per peer during handover,
-//! and the superseded connections awaiting the snapshot that replaces them or,
-//! for a replaced fallback, the peer's own switch to the preferred connection.
+//! and the superseded connections awaiting the snapshot that replaces them and
+//! the peer's own switch to their successor.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -20,19 +20,18 @@ struct Drain {
 /// Superseded connections held at once; beyond this a superseded connection
 /// is closed immediately, as before publication existed.
 const MAX_SUPERSEDED: usize = MAX_ANCHOR_PEERS;
-/// Longest a replaced fallback waits for the peer to switch: the most the peer
-/// can still spend completing the preferred connection's handshake and session
+/// Longest a replaced connection waits for the peer to switch: the most the
+/// peer can still spend completing the successor's handshake and session
 /// exchange before it either admits that connection or abandons it.
-const FALLBACK_HANDOVER_LIMIT: Duration =
-    Duration::from_secs(super::CONNECT_TIMEOUT_SECONDS + super::SESSION_TIMEOUT_SECONDS);
+const HANDOVER_LIMIT: Duration = Duration::from_secs(super::CONNECT_TIMEOUT_SECONDS + super::SESSION_TIMEOUT_SECONDS);
 
 struct Superseded {
     peer: NodeId,
     connection: ActiveConnection,
     reason: &'static [u8],
-    /// For a replaced fallback: the preferred connection's stable ID, which
-    /// the peer must be seen using before the fallback closes.
-    awaiting: Option<usize>,
+    /// The successor's stable ID, which the peer must be seen using before
+    /// this connection closes.
+    awaiting: usize,
     /// Whether a snapshot no longer listing this connection was published.
     published: bool,
     deadline: Instant,
@@ -49,15 +48,25 @@ impl DrainingConnections {
         self.slots.contains_key(&peer)
     }
 
-    pub(super) fn begin(&mut self, peer: NodeId, connection: ActiveConnection, now: Instant) {
-        connection.begin_draining();
+    /// Retires `connection`, which the loop just replaced with `successor`.
+    /// Its tunnels drain; without any it is held like a replaced fallback,
+    /// since the peer may not have switched yet and may still open tunnels
+    /// on it.
+    pub(super) fn begin(&mut self, peer: NodeId, connection: ActiveConnection, successor: usize, now: Instant) {
         if let Some(previous) = self.slots.remove(&peer) {
             previous.connection.invalidate(b"newer tunnel drain replaced old drain");
         }
         if !connection.has_tunnels() {
-            self.supersede(peer, connection, b"superseded path has no tunnels");
+            self.supersede_until_switch(peer, connection, b"superseded path has no tunnels", successor, now);
             return;
         }
+        self.drain(peer, connection, now);
+    }
+
+    /// Moves a connection with tunnels into the peer's drain slot. The caller
+    /// has made sure the slot is free.
+    fn drain(&mut self, peer: NodeId, connection: ActiveConnection, now: Instant) {
+        connection.begin_draining();
         if self.slots.len() >= MAX_ANCHOR_PEERS
             && let Some(oldest) = self
                 .slots
@@ -77,28 +86,17 @@ impl DrainingConnections {
         );
     }
 
-    /// Holds a connection the loop has just replaced in its active set until
-    /// [`Self::close_superseded`] runs after the next snapshot is published.
-    ///
-    /// Closing it at once would make the published snapshot, which still
-    /// lists it, report the peer disconnected while its successor is not yet
-    /// published: a read in that window sees neither connection. The loop
-    /// publishes before it next awaits, so the connection stays open only for
-    /// the rest of the current turn.
-    pub(super) fn supersede(&mut self, peer: NodeId, connection: ActiveConnection, reason: &'static [u8]) {
-        self.hold(peer, connection, reason, None, Instant::now());
-    }
-
     /// Holds a fallback connection that the preferred connection `successor`
     /// replaced here, until the peer is seen using `successor` (see
-    /// [`Self::successor_in_use`]) or [`FALLBACK_HANDOVER_LIMIT`] passes.
+    /// [`Self::successor_in_use`]) or [`HANDOVER_LIMIT`] passes.
     ///
     /// Both ends dial at startup and both replace the fallback once they admit
     /// the preferred connection, but not at the same moment. Closing it as soon
     /// as this end switches ends the peer's only registered connection before
     /// the peer has admitted the preferred one: its owner briefly sees no
     /// connection, and a path lost in that window leaves it with none. The
-    /// fallback is out of the active set meanwhile, so nothing new uses it here.
+    /// fallback is out of the active set meanwhile, so nothing new uses it here,
+    /// but the peer may still open tunnels on it until it switches.
     pub(super) fn supersede_fallback(
         &mut self,
         peer: NodeId,
@@ -106,21 +104,61 @@ impl DrainingConnections {
         successor: usize,
         now: Instant,
     ) {
+        self.supersede_until_switch(
+            peer,
+            connection,
+            b"preferred connection replaced fallback",
+            successor,
+            now,
+        );
+    }
+
+    /// Holds a connection replaced by `successor` until a snapshot without it
+    /// is published and the peer is seen using `successor`, or until
+    /// [`HANDOVER_LIMIT`] passes. Closing it before publication would make the
+    /// published snapshot, which still lists it, report the peer disconnected;
+    /// closing it before the peer switches would do the same on the peer.
+    fn supersede_until_switch(
+        &mut self,
+        peer: NodeId,
+        connection: ActiveConnection,
+        reason: &'static [u8],
+        successor: usize,
+        now: Instant,
+    ) {
         // One handover per peer: a newer one replaces the older outright.
         self.superseded.retain(|held| {
-            let older = held.peer == peer && held.awaiting.is_some();
+            let older = held.peer == peer;
             if older {
                 held.connection.invalidate(held.reason);
             }
             !older
         });
-        self.hold(
-            peer,
-            connection,
-            b"preferred connection replaced fallback",
-            Some(successor),
-            now,
-        );
+        self.hold(peer, connection, reason, successor, now);
+    }
+
+    /// Ends a held connection. A tunnel the peer opened on it before it
+    /// switched moves to the drain slot and completes, bounded like any
+    /// other drain, unless the peer already has one.
+    fn release(&mut self, held: Superseded, now: Instant) {
+        if held.connection.has_tunnels() && !self.slots.contains_key(&held.peer) {
+            self.drain(held.peer, held.connection, now);
+        } else {
+            held.connection.invalidate(held.reason);
+        }
+    }
+
+    /// Removes and ends every held connection `done` selects.
+    fn release_where(&mut self, now: Instant, mut done: impl FnMut(&mut Superseded) -> bool) {
+        let mut index = 0;
+        while let Some(held) = self.superseded.get_mut(index) {
+            if done(held) {
+                let held = self.superseded.swap_remove(index);
+                self.release(held, now);
+            } else {
+                index += 1;
+            }
+        }
     }
 
     fn hold(
@@ -128,7 +166,7 @@ impl DrainingConnections {
         peer: NodeId,
         connection: ActiveConnection,
         reason: &'static [u8],
-        awaiting: Option<usize>,
+        awaiting: usize,
         now: Instant,
     ) {
         if self.superseded.len() >= MAX_SUPERSEDED {
@@ -141,7 +179,7 @@ impl DrainingConnections {
             reason,
             awaiting,
             published: false,
-            deadline: now + FALLBACK_HANDOVER_LIMIT,
+            deadline: now + HANDOVER_LIMIT,
         });
     }
 
@@ -150,37 +188,24 @@ impl DrainingConnections {
     /// Call only after publishing.
     pub(super) fn close_superseded(&mut self) {
         let now = Instant::now();
-        self.superseded.retain_mut(|held| {
+        self.release_where(now, |held| {
             held.published = true;
-            let done = held.awaiting.is_none() || now >= held.deadline;
-            if done {
-                held.connection.invalidate(held.reason);
-            }
-            !done
+            now >= held.deadline
         });
     }
 
     /// The peer sent on its connection `connection_id`, which its actor does
-    /// only once it has admitted that connection: a fallback this end replaced
-    /// with it is no longer the peer's connection and closes, once published.
+    /// only once it has admitted that connection: a connection this end
+    /// replaced with it is no longer the peer's connection and ends, once
+    /// published.
     pub(super) fn successor_in_use(&mut self, peer: NodeId, connection_id: usize) {
-        self.superseded.retain(|held| {
-            let done = held.published && held.peer == peer && held.awaiting == Some(connection_id);
-            if done {
-                held.connection.invalidate(held.reason);
-            }
-            !done
+        self.release_where(Instant::now(), |held| {
+            held.published && held.peer == peer && held.awaiting == connection_id
         });
     }
 
     pub(super) fn reap(&mut self, revocations: &SignedRevocationList, now: Instant) {
-        self.superseded.retain(|held| {
-            let done = held.published && now >= held.deadline;
-            if done {
-                held.connection.invalidate(held.reason);
-            }
-            !done
-        });
+        self.release_where(now, |held| held.published && now >= held.deadline);
         self.slots.retain(|peer, drain| {
             let reason = if revocations.contains(peer) {
                 Some(b"peer revoked".as_slice())

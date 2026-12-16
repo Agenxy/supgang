@@ -98,6 +98,7 @@ impl LoopState {
                 anchor_mode: false,
                 tunnels: &self.tunnels,
                 relay_grants: &self.relay_grants,
+                relay_path: None,
                 tunnel_tasks: &mut self.tunnel_tasks,
                 sign_tasks: &mut self.sign_tasks,
                 recent_connections: Vec::new(),
@@ -491,7 +492,48 @@ fn a_replaced_fallback_is_never_read_as_a_disconnection() -> Result<(), Box<dyn 
             fallback.close_reason().is_none(),
             "the fallback closed before the peer switched"
         );
-        service.draining.successor_in_use(peer, preferred.stable_id());
+        // A relay-grant list pulled over the replaced fallback is not the
+        // peer acting on the preferred connection: it neither counts as
+        // that connection's activity nor releases the fallback.
+        let grants = |connection: &quinn::Connection| -> Result<_, Box<dyn std::error::Error>> {
+            let list = crate::relay_grant::issue(
+                None,
+                &root,
+                crate::relay_grant::GrantChange::Grant(crate::relay_grant::RelayGrant {
+                    node_id: peer,
+                    not_after: now.saturating_add(86_400),
+                    max_flows: 4,
+                    max_bytes_per_second: 1_000_000,
+                }),
+                now,
+            )?
+            .signed
+            .ok_or("grant issued no list")?;
+            Ok(crate::service::PeerEvent::RelayGrants {
+                peer,
+                connection_id: connection.stable_id(),
+                grants: Box::new(list),
+            })
+        };
+        let local_state = &service.local_state;
+        let draining = &mut service.draining;
+        assert!(!super::peer_events::accept_source(
+            &grants(&fallback)?,
+            &mut active,
+            local_state,
+            draining
+        ));
+        assert!(
+            fallback.close_reason().is_none(),
+            "a grant event on the fallback released it"
+        );
+        // The same event on the preferred connection is the causal signal.
+        assert!(super::peer_events::accept_source(
+            &grants(&preferred)?,
+            &mut active,
+            local_state,
+            draining
+        ));
         assert!(fallback.close_reason().is_some(), "the replaced fallback was left open");
         assert!(preferred.close_reason().is_none());
         assert!(snapshot_reports_connected(&snapshots, peer)?);

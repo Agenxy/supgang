@@ -112,6 +112,10 @@ pub(super) fn import_received_reachability(
         .into_iter()
         .take(crate::reachability::MAX_REACHABILITY_CLAIMS.saturating_add(1))
     {
+        // A relayed flow's synthetic address is never reachability evidence.
+        if crate::relay_flow::socket::is_flow_address(claim.address) {
+            continue;
+        }
         changed |= directory.import_reachability(claim, now).unwrap_or(false);
     }
     changed
@@ -209,6 +213,7 @@ pub(super) struct ControlView<'a> {
     pub anchor_mode: bool,
     pub tunnels: &'a super::tunnel::TunnelRuntime,
     pub relay_grants: &'a super::relay_grants::RelayGrantRuntime,
+    pub relay_path: Option<&'a super::relay_path::RelayPath>,
     pub tunnel_tasks: &'a mut tokio::task::JoinSet<()>,
     pub sign_tasks: &'a mut tokio::task::JoinSet<()>,
     pub recent_connections: Vec<crate::control::ConnectionEvent>,
@@ -237,6 +242,7 @@ impl ControlView<'_> {
             router_mapping: self.router_mapping,
             exposures: self.tunnels.exposure_view(),
             recent_connections: self.recent_connections.clone(),
+            relay_path: self.relay_path,
         });
         self.draining.close_superseded();
         snapshot
@@ -413,6 +419,7 @@ async fn handle_control(
         | ControlRequest::Peers
         | ControlRequest::Resolve(_)
         | ControlRequest::Exposures
+        | ControlRequest::RelayStatus
         | ControlRequest::Connect { .. }
         | ControlRequest::AgentSign { .. }
         | ControlRequest::AgentKeygen { .. } => None.into_unchanged(),

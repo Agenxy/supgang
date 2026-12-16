@@ -477,11 +477,24 @@ pub enum NameCommand {
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Change bounded runtime preferences.
+    #[command(group(clap::ArgGroup::new("setting").required(true).multiple(true)))]
     Set {
         /// Historically signed addresses retried per peer, from 8 through 64.
-        #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u8).range(8..=64))]
-        address_history: u8,
+        #[arg(long, value_name = "COUNT", group = "setting", value_parser = clap::value_parser!(u8).range(8..=64))]
+        address_history: Option<u8>,
+        /// Serve as a relay when the hive root grants the role (on), or refuse
+        /// every relay request even when granted (off). Takes effect at once.
+        #[arg(long, value_name = "on|off", group = "setting", value_parser = parse_on_off)]
+        relay_serving: Option<bool>,
     },
+}
+
+fn parse_on_off(value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("expected on or off".to_owned()),
+    }
 }
 
 #[derive(Debug, Subcommand)]

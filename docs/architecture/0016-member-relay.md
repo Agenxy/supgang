@@ -1,8 +1,8 @@
 # ADR 0016: Member relay
 
 Status: Proposed. Part 1 (the signed relay grant, its CLI and its sync) is implemented on
-`feat/member-relay`. Part 2 (the relay data path, selection and path labelling) is specified here
-and not yet built. Physical acceptance is pending.
+`feat/member-relay`. Part 2 (the relay data path, selection, path labelling and the owner's local
+opt-out) is implemented on `feat/member-relay-path`. Physical acceptance is pending.
 
 Date: 2026-12-15
 
@@ -168,6 +168,8 @@ Status codes, also exposed as local-control error codes:
 | 6 | `unsupported_version` | unknown preface version | final |
 | 7 | `target_refused` | T refused; `detail` carries T's status | per detail |
 | 8 | `invalid_target` | T is A or R | final |
+| 9 | `relay_idle` | an accepted flow carried no bytes for 120 s (reset code only) | retry later |
+| 10 | `relay_disabled_locally` | R's owner turned relay serving off, grant or not | final until the owner turns it on |
 
 A refusal is always an explicit reply followed by a clean finish. A flow ended by the relay after it
 was accepted is ended with a QUIC stream reset whose application code is the status (`3`, `4`, or
@@ -175,7 +177,9 @@ was accepted is ended with a QUIC stream reset whose application code is the sta
 
 ### What each party checks
 
-R, before opening the second leg: its own grant is current; A's session is authorized now and A is
+R, before opening the second leg: its owner has not turned relay serving off
+(`supgang config set --relay-serving off`, a local setting no remote input can change, checked
+again every 5 s for running flows, which end with code 10); its own grant is current; A's session is authorized now and A is
 not revoked; T is not A or R; R has a live, authorized session to T; the flow budget and the
 byte-rate guard have room. T, before accepting: R holds a current grant in T's own held list (an
 ungranted member cannot push relayed flows at T); A has a current membership in T's directory and is

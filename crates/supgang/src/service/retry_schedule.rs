@@ -11,7 +11,10 @@ pub(super) fn should_attempt_peer(
     // A receiver behind a stateful firewall may need its own outbound packet
     // before any peer packet can enter. Identity ordering selects the retained
     // connection, never which device is allowed to participate in recovery.
-    !active.contains_key(&peer)
+    // A relayed session keeps direct attempts going: a direct path replaces it.
+    active
+        .get(&peer)
+        .is_none_or(super::active::ActiveConnection::is_relayed)
 }
 
 /// A wall-clock refresh resets network discovery and the fleet retry epoch.

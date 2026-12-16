@@ -46,7 +46,7 @@ pub(super) async fn dial_observed_peer(
     dial_addresses(endpoint, authentication, expected, &[address]).await
 }
 
-async fn dial_addresses(
+pub(super) async fn dial_addresses(
     endpoint: &Endpoint,
     authentication: &SessionAuthentication<'_>,
     expected: &PeerContact,

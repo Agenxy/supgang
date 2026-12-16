@@ -61,6 +61,8 @@ struct PeerActorContext {
     ended: Arc<std::sync::OnceLock<&'static [u8]>>,
     deferred: VecDeque<DeferredStream>,
     local_release: crate::release::ReleaseIdentity,
+    /// Set when the peer announces relay-grant support (ADR 0016).
+    relay_capable: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -74,6 +76,7 @@ pub(super) struct PeerUpdateContext {
     pub(super) authority_commit: Arc<std::sync::Mutex<()>>,
     pub(super) tunnels: Option<super::tunnel::TunnelRuntime>,
     pub(super) relay_grants: Option<tokio::sync::watch::Receiver<super::relay_grants::HeldGrants>>,
+    pub(super) relay: Option<super::relay_path::RelayPath>,
 }
 
 impl PeerUpdateContext {
@@ -88,6 +91,7 @@ impl PeerUpdateContext {
             authority_commit: Arc::new(std::sync::Mutex::new(())),
             tunnels: None,
             relay_grants: None,
+            relay: None,
         }
     }
 }
@@ -146,6 +150,7 @@ pub(super) fn register_connection(
     )
     .with_tunnel_admission(tunnel_admission.clone(), limit);
     let ended = registered.retired_slot();
+    let relay_capable = registered.relay_capable_flag();
     let draining = registered.drain_signal();
     registry.active.insert(peer, registered);
     if preferred {
@@ -167,6 +172,7 @@ pub(super) fn register_connection(
         ended,
         deferred,
         local_release: registry.local_release.clone(),
+        relay_capable,
     }));
     replaced
 }
@@ -184,6 +190,20 @@ pub(super) fn reap_ready_tasks(tasks: &mut tokio::task::JoinSet<()>) -> Result<(
 /// the silence probe and QUIC's idle timeout.
 const MAX_SYNC_FAILURES: u32 = 3;
 
+/// Drops the results of finished stream tasks without waiting.
+fn reap_finished<T, S>(
+    tunnels: &mut tokio::task::JoinSet<T>,
+    sign_tasks: &mut tokio::task::JoinSet<S>,
+    relay_tasks: &mut tokio::task::JoinSet<()>,
+) where
+    T: 'static,
+    S: 'static,
+{
+    while tunnels.try_join_next().is_some() {}
+    while sign_tasks.try_join_next().is_some() {}
+    while relay_tasks.try_join_next().is_some() {}
+}
+
 /// Runs one peer's authenticated session until it ends, and says why.
 async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
     let PeerActorContext {
@@ -200,16 +220,17 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
         ended: _,
         mut deferred,
         local_release: _,
+        relay_capable: _,
     } = context;
     let peer = caller.node();
     let connection_id = connection.stable_id();
     let mut tunnels = tokio::task::JoinSet::new();
     let mut tunnel_refusals = tokio::task::JoinSet::new();
     let mut sign_tasks = tokio::task::JoinSet::new();
+    let mut relay_tasks = tokio::task::JoinSet::new();
     let mut sync_failures = 0_u32;
     loop {
-        while tunnels.try_join_next().is_some() {}
-        while sign_tasks.try_join_next().is_some() {}
+        reap_finished(&mut tunnels, &mut sign_tasks, &mut relay_tasks);
         if *draining.borrow() {
             // The connection remains authorized for already admitted tunnel
             // tasks, but does no further sync or stream admission while it
@@ -275,6 +296,10 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
                             .and_then(|context| context.relay_grants.as_ref())
                             .and_then(|held| held.borrow().clone());
                         super::relay_grants::serve(send, receive, held).await;
+                        continue;
+                    }
+                    StreamKind::Relay => {
+                        super::relay_path::dispatch(update.as_ref(), &mut relay_tasks, (&connection, peer, &authorization), send, receive);
                         continue;
                     }
                     StreamKind::AgentKeygen => {
@@ -374,12 +399,13 @@ async fn supervise_connection(context: PeerActorContext) {
     let ended = Arc::clone(&context.ended);
     let local_release = context.local_release.clone();
     let relay_held = context.update.as_ref().and_then(|update| update.relay_grants.clone());
+    let relay_capable = Arc::clone(&context.relay_capable);
     let (announcements, announced) = tokio::sync::mpsc::channel(1);
     let reason: &'static [u8] = tokio::select! {
         reason = peer_actor(context) => reason,
         () = revocation_listener(connection.clone(), peer, events.clone()) => b"revocation stream ended",
         () = rendezvous::listener(connection.clone(), peer, events.clone(), announcements) => b"rendezvous stream ended",
-        () = super::relay_grants::sync_if_held(connection.clone(), peer, relay_held, announced, events.clone()) => b"relay grant sync ended",
+        () = super::relay_grants::sync_if_held(connection.clone(), peer, relay_held, announced, (events.clone(), relay_capable)) => b"relay grant sync ended",
         () = super::release_awareness::announce_loop(connection.clone(), local_release) => b"release gossip ended",
         () = authorization.wait_until_invalid(now) => b"session authorization lapsed",
     };
