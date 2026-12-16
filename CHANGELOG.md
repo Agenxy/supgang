@@ -4,6 +4,10 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Never refuse a root operation as `root_operation_busy` because the previous one has only just
+  replied. The running service freed its one root-operation slot after writing the reply, so a
+  script running `name set` then `publish` could find the slot still held; it is now freed once the
+  operation, its re-sign and the published snapshot are complete, before the reply is written.
 - Make the NC0 share ceremony tooling easier to rehearse, from lab-tech's dry run. `age-keygen` 1.3+
   defaults to post-quantum `age1pq1...` keys; the ceremony now names them ("post-quantum age1pq recipients
   are not supported; generate the identity with `age-keygen -pq=false`") instead of saying the recipient is

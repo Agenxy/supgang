@@ -60,6 +60,10 @@ pub(super) struct SimControls {
     /// A peer the recovery round robin visits last, so a test can prove a
     /// newly known peer is dialled ahead of its turn, not by its luck.
     pub(super) dial_last: Mutex<Option<NodeId>>,
+    /// A synchronous pause of the service loop after every forwarded control
+    /// transaction, in milliseconds, so a test can widen the moment between
+    /// one reply and the loop's next turn.
+    pub(super) linger_after_control_millis: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +137,18 @@ pub(super) fn stall_loop_if_requested() {
         controls.loop_stalled.store(true, Ordering::Release);
         std::thread::sleep(Duration::from_millis(millis));
         controls.loop_stalled.store(false, Ordering::Release);
+    }
+}
+
+/// Pauses the loop thread after a forwarded control transaction when a test
+/// asked for it; the root slot must already be free by then.
+pub(super) fn linger_after_control() {
+    let Some(controls) = ACTIVE.with(|active| active.borrow().clone()) else {
+        return;
+    };
+    let millis = controls.linger_after_control_millis.load(Ordering::Acquire);
+    if millis > 0 {
+        std::thread::sleep(Duration::from_millis(millis));
     }
 }
 
