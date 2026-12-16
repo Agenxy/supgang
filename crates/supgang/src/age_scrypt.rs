@@ -15,10 +15,10 @@ const SCRYPT_SALT_PREFIX: &[u8] = b"age-encryption.org/v1/scrypt";
 const WRITE_LOG_N: u8 = 20;
 const MIN_READ_LOG_N: u8 = 18;
 const MAX_READ_LOG_N: u8 = 22;
-const MAX_PLAINTEXT: usize = 12_000;
+pub const MAX_PLAINTEXT: usize = 12_000;
 pub const MAX_FILE: usize = MAX_PLAINTEXT + 512;
 
-fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, &'static str> {
+pub fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, &'static str> {
     let mut bytes = Zeroizing::new([0; N]);
     getrandom::fill(bytes.as_mut()).map_err(|_| "could not obtain operating-system randomness")?;
     Ok(bytes)
@@ -35,7 +35,7 @@ fn derive(passphrase: &[u8], salt: &[u8; 16], log_n: u8) -> Result<Zeroizing<[u8
     Ok(key)
 }
 
-fn hkdf(file_key: &[u8; 16], salt: &[u8], info: &[u8]) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+pub fn hkdf(file_key: &[u8; 16], salt: &[u8], info: &[u8]) -> Result<Zeroizing<[u8; 32]>, &'static str> {
     let mut key = Zeroizing::new([0_u8; 32]);
     hkdf::Hkdf::<Sha256>::new(Some(salt), file_key)
         .expand(info, key.as_mut())
@@ -43,15 +43,15 @@ fn hkdf(file_key: &[u8; 16], salt: &[u8], info: &[u8]) -> Result<Zeroizing<[u8; 
     Ok(key)
 }
 
-fn cipher(key: &[u8; 32]) -> Result<ChaCha20Poly1305, &'static str> {
+pub fn cipher(key: &[u8; 32]) -> Result<ChaCha20Poly1305, &'static str> {
     ChaCha20Poly1305::new_from_slice(key).map_err(|_| "age cipher key failed")
 }
 
-fn b64(bytes: &[u8]) -> String {
+pub fn b64(bytes: &[u8]) -> String {
     STANDARD_NO_PAD.encode(bytes)
 }
 
-fn decode_exact<const N: usize>(bytes: &[u8]) -> Result<[u8; N], &'static str> {
+pub fn decode_exact<const N: usize>(bytes: &[u8]) -> Result<[u8; N], &'static str> {
     let decoded = STANDARD_NO_PAD.decode(bytes).map_err(|_| "invalid age base64")?;
     if decoded.len() != N || b64(&decoded).as_bytes() != bytes {
         return Err("noncanonical age base64");
@@ -59,14 +59,14 @@ fn decode_exact<const N: usize>(bytes: &[u8]) -> Result<[u8; N], &'static str> {
     decoded.try_into().map_err(|_| "invalid age field length")
 }
 
-fn mac(file_key: &[u8; 16], header: &[u8]) -> Result<[u8; 32], &'static str> {
+pub fn mac(file_key: &[u8; 16], header: &[u8]) -> Result<[u8; 32], &'static str> {
     let key = hkdf(file_key, &[], b"header")?;
     let mut hmac = Hmac::<Sha256>::new_from_slice(key.as_ref()).map_err(|_| "age MAC key failed")?;
     hmac.update(header);
     Ok(hmac.finalize().into_bytes().into())
 }
 
-fn verify_mac(file_key: &[u8; 16], header: &[u8], expected: &[u8; 32]) -> Result<(), &'static str> {
+pub fn verify_mac(file_key: &[u8; 16], header: &[u8], expected: &[u8; 32]) -> Result<(), &'static str> {
     let key = hkdf(file_key, &[], b"header")?;
     let mut hmac = Hmac::<Sha256>::new_from_slice(key.as_ref()).map_err(|_| "age MAC key failed")?;
     hmac.update(header);

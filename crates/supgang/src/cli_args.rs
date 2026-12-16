@@ -93,7 +93,24 @@ pub enum Command {
         /// Test-only override when a default route is present.
         #[arg(long)]
         i_confirm_offline: bool,
+        /// Run without a terminal, wrapping each share to an age X25519 recipient instead of a passphrase.
+        #[arg(long)]
+        unattended: bool,
+        /// Medium A custody recipient (`age1...`, public key); requires --unattended.
+        #[arg(long = "recipient-a", value_name = "AGE_RECIPIENT")]
+        recipient_a: Option<String>,
+        /// Medium B custody recipient (`age1...`, public key); requires --unattended.
+        #[arg(long = "recipient-b", value_name = "AGE_RECIPIENT")]
+        recipient_b: Option<String>,
+        /// Medium C custody recipient (`age1...`, public key); requires --unattended.
+        #[arg(long = "recipient-c", value_name = "AGE_RECIPIENT")]
+        recipient_c: Option<String>,
+        /// New FILE.json for the canonical public receipt (FILE.txt is written beside it); requires --unattended.
+        #[arg(long = "receipt", value_name = "FILE")]
+        receipt: Option<PathBuf>,
     },
+    /// Check one unattended-ceremony medium with its own age identity against the ceremony receipt.
+    LmsShareCheckMedium(crate::cli_lms_share_ceremony::medium_check::MediumCheckArgs),
     /// Recombine two age-encrypted SLIP-39 share files read-only and verify the derived NC0 LMS public key.
     LmsShareVerify {
         /// NC0 product root role (`primary` or `recovery`).
@@ -102,6 +119,10 @@ pub enum Command {
         /// Age-encrypted SLIP-39 share file; repeat exactly twice from two distinct media.
         #[arg(long = "share", value_name = "FILE", required = true)]
         share: Vec<PathBuf>,
+        /// age X25519 identity file (`age-keygen` output, mode 0600) for the matching --share, in the same order;
+        /// repeat exactly twice for X25519-wrapped shares. Without it, each share's passphrase is prompted.
+        #[arg(long = "age-identity", value_name = "FILE")]
+        age_identity: Vec<PathBuf>,
         /// Expected lowercase 64-character SHA-256 fingerprint of the derived 56-byte public key.
         #[arg(long = "expect-fingerprint", value_name = "HEX")]
         expect_fingerprint: Option<String>,

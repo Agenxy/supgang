@@ -304,6 +304,48 @@ fn random_identifier() -> Result<u16, Slip39Error> {
     Ok(u16::from_be_bytes(bytes) & 0x7FFF)
 }
 
+/// Public metadata of one SLIP-39 share; carries no share value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShareMetadata {
+    /// Random 15-bit identifier common to every share of one split.
+    pub identifier: u16,
+    /// Extendable-backup flag.
+    pub extendable: bool,
+    /// PBKDF2 iteration exponent.
+    pub iteration_exponent: u8,
+    /// Group index of this share.
+    pub group_index: u8,
+    /// Number of groups required.
+    pub group_threshold: u8,
+    /// Number of groups.
+    pub group_count: u8,
+    /// Member index of this share within its group.
+    pub member_index: u8,
+    /// Number of members required within the group.
+    pub member_threshold: u8,
+    /// Length in bytes of the share value, equal to the master secret length.
+    pub value_len: usize,
+}
+
+/// Parse and checksum-verify one mnemonic, returning only its public metadata.
+///
+/// # Errors
+/// Refuses oversized input, unknown words, bad length, padding, checksum or parameters.
+pub fn share_metadata(mnemonic: &str) -> Result<ShareMetadata, Slip39Error> {
+    let share = Share::from_mnemonic(mnemonic)?;
+    Ok(ShareMetadata {
+        identifier: share.identifier,
+        extendable: share.extendable,
+        iteration_exponent: share.iteration_exponent,
+        group_index: share.group_index,
+        group_threshold: share.group_threshold,
+        group_count: share.group_count,
+        member_index: share.member_index,
+        member_threshold: share.member_threshold,
+        value_len: share.value.len(),
+    })
+}
+
 /// Split a 32-byte NC0 master secret into three 2-of-3 single-group SLIP-39
 /// shares with an empty SLIP-39 passphrase and standard iteration exponent.
 ///
