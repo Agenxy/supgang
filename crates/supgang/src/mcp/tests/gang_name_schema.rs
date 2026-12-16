@@ -17,12 +17,26 @@ fn a_gang_name_row_validates_against_the_fleet_and_resolve_schemas() -> Result<(
     let row = serde_json::to_value(crate::cli_peer_types::PeerRow {
         name: "Basement".to_owned(),
         name_source: "device-signed".to_owned(),
-        gang_name: Some("nas".to_owned()),
+        gang_name: Some("nas".into()),
         tags: vec!["home".to_owned()],
         fingerprint: "01010101".to_owned(),
         node_id: "01".repeat(32),
         connected: Some(true),
-        connection: None,
+        // A relayed connection, so one row carries both peers/v7 additions.
+        connection: Some(crate::cli_peer_types::PeerConnection {
+            remote_address: None,
+            route: Some(crate::cli_peer_types::PeerRoute::Relayed {
+                relay: crate::cli_peer_types::RelayIdentity {
+                    node_id: "ab".repeat(32),
+                    name: Some("pro".to_owned()),
+                },
+            }),
+            received_datagrams: 1,
+            sent_datagrams: 1,
+            path: None,
+            active_tunnels: Some(0),
+            tunnel_limit: Some(1),
+        }),
         status: "fresh".to_owned(),
         generation: 0,
         sequence: 1,
@@ -33,6 +47,7 @@ fn a_gang_name_row_validates_against_the_fleet_and_resolve_schemas() -> Result<(
         release: None,
     })?;
     assert_eq!(row.get("gang_name"), Some(&json!("nas")));
+    assert_eq!(row.pointer("/connection/route/kind"), Some(&json!("relayed")));
     let declared = fleet
         .pointer("/outputSchema/$defs/PeerRow/properties")
         .and_then(Value::as_object)
@@ -41,6 +56,21 @@ fn a_gang_name_row_validates_against_the_fleet_and_resolve_schemas() -> Result<(
         assert!(
             declared.contains_key(key),
             "PeerRow.{key} is not in the fleet output schema"
+        );
+    }
+    let connection_schema = fleet
+        .pointer("/outputSchema/$defs/PeerConnection/properties")
+        .and_then(Value::as_object)
+        .ok_or("missing PeerConnection schema")?;
+    for key in row
+        .get("connection")
+        .and_then(Value::as_object)
+        .ok_or("missing connection")?
+        .keys()
+    {
+        assert!(
+            connection_schema.contains_key(key),
+            "PeerConnection.{key} is not in the fleet output schema"
         );
     }
     for declared_type in [

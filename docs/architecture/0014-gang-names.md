@@ -47,13 +47,13 @@ can be addressed as `supgang+http://<gang-name>/<service>`.
 
 - `supgang gang-name set <name> <peer> [--replace]` resolves `<peer>` with the
   ordinary selector rules, then root-signs the binding. With the service running
-  the change is a mutation on the control socket (requests 14 and 15), forwarded
+  the change is a mutation on the control socket (requests 18 and 19), forwarded
   to the service loop, which publishes a new control snapshot before it replies.
   Otherwise it is applied to local state directly, as `revoke` is.
 - `supgang gang-name remove <name>` marks the name removed. The name stays in the
   map, reserved: selectors refuse it (below). Setting it again rebinds it.
 - `supgang gang-names` lists every name with `bound`, `revoked` or `removed`.
-  With the service running it is a read (request 16) answered from the control
+  With the service running it is a read (request 20) answered from the control
   snapshot, which holds the verified map beside the directory; otherwise it
   reads local state read-only. The snapshot's `peers` and `resolve` replies
   carry `gang_name` too.
@@ -85,10 +85,11 @@ The map rides on authenticated sessions, never on a third party:
    the local map changes, and every five minutes.
 2. A member whose own serial is lower fetches the map from the peer that
    announced it over a new typed stream (`StreamKind::GangNames`, header
-   `[0, 1, 6]`), verifies it against the root, and merges it. A newer map then
+   `[0, 1, 8]`), verifies it against the root, and merges it. A newer map then
    triggers its own announcement, so a change floods the connected hive.
 3. Older members ignore the datagram (neither the rendezvous nor the release
-   decoder accepts it), and a stream is opened only towards a peer that
+   decoder accepts it, nor the relay-grant announcement decoder, whose frame
+   has four fields), and a stream is opened only towards a peer that
    announced, so an older member never receives a stream kind it would treat
    as a protocol violation. Mixed-version hives keep working; older members
    just do not learn gang names.

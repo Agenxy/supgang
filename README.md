@@ -35,9 +35,13 @@ acknowledging the change. No public TCP SSH port or arbitrary destination proxy 
 For an SSH `ProxyCommand`, `connect` exits 0 after a completed tunnel, 75 when the peer session
 or local service is temporarily unavailable after its bounded 45-second setup wait, and 3 for a
 peer refusal or misconfiguration. It keeps the reason on stderr. `supgang --json capabilities`
-reports the binary-only `connect-exit-codes-v1` capability without reading state or contacting a
+reports the binary-only `connect-exit-codes-v1` and `caller-identity-preamble-v1` capabilities without reading state or contacting a
 service; automation can use it to distinguish this contract from older builds of the same version.
-`supgang exposures` lists named loopback ports and tunnel limits without changing policy;
+`supgang expose NAME --unix PATH` targets an owner-only Unix socket instead, and
+`--identity-preamble v1` makes the target write one fixed frame naming the authenticated caller
+before any caller byte ([ADR 0015](docs/architecture/0015-caller-identity-preamble.md)). Any local
+process can forge that frame on loopback TCP, so authorize by it only on a Unix socket.
+`supgang exposures` lists named exposures, their preamble setting and tunnel limits without changing policy;
 `supgang --json exposures` emits the versioned `supgang.exposures/v1` schema. It reads the
 running service when available and protected saved state otherwise. The listing omits peer
 addresses and owner-mapped endpoints. If the saved total differs from the running admission
@@ -63,6 +67,17 @@ For an owner-configured IPv4 UDP forward, write its public socket to an owner-on
 gossips this declaration. `supgang doctor --peer solis` reports signed public endpoint presence and
 expiry without claiming WAN reachability. See the [service tunnel design](docs/architecture/0003-opt-in-service-tunnels.md)
 for limits, router prerequisites and acceptance still required.
+
+`supgang relay grant pro` lets one named member relay traffic for other members, for `--days`
+(default 30) with `--max-flows` and `--max-mbit` caps; `supgang relay revoke pro` removes it and
+`supgang relay status` shows every grant and whether it is current. Only the hive root holder can
+grant or revoke. No member relays without a grant. The root-signed grant list spreads to every
+member over authenticated sessions. When a member stays unreachable for two retry rounds, another
+member tries one relayed attempt through a connected, granted member; the two ends still run their
+own end-to-end authenticated session, so the relay sees no plaintext. `peers` shows such a
+connection as `relay pro (relayed connection)`. A granted member's owner can refuse relaying with
+`supgang config set --relay-serving off`. See the
+[member relay design](docs/architecture/0016-member-relay.md).
 
 - One self-certifying hive root and stable Ed25519 identity per computer.
 - Recipient-generated, proof-of-possession join requests. A private device key never leaves the
@@ -548,6 +563,9 @@ retry budget for the next service start with:
 supgang config set --address-history 32
 supgang config
 ```
+
+`supgang config set --relay-serving off` stops this computer relaying for other members even when
+it holds a relay grant; it applies at once.
 
 Signed-contact history retains its original device signature and transport-key pin. Separately,
 Supgang keeps a bounded, locally signed history of routes that completed fresh peer authentication.

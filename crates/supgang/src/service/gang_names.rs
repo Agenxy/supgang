@@ -128,6 +128,27 @@ impl GangNameFetches {
         }
     }
 
+    /// Handles one announcement; `current` is the session it arrived on,
+    /// or `None` when that session was already replaced.
+    pub(super) fn on_announce(
+        &mut self,
+        current: Option<&super::ActiveConnection>,
+        peer: NodeId,
+        serial: u64,
+        local_state: &LocalState,
+    ) {
+        if let Some(connection) = current {
+            let local = local_state.gang_names().map(|signed| signed.map.serial);
+            self.request(
+                peer,
+                connection.connection(),
+                serial,
+                local,
+                tokio::time::Instant::now(),
+            );
+        }
+    }
+
     /// Fetches from `peer` when it announced a newer serial than the local
     /// one and the per-peer and global budgets allow.
     pub(super) fn request(

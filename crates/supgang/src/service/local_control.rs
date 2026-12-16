@@ -112,6 +112,10 @@ pub(super) fn import_received_reachability(
         .into_iter()
         .take(crate::reachability::MAX_REACHABILITY_CLAIMS.saturating_add(1))
     {
+        // A relayed flow's synthetic address is never reachability evidence.
+        if crate::relay_flow::socket::is_flow_address(claim.address) {
+            continue;
+        }
         changed |= directory.import_reachability(claim, now).unwrap_or(false);
     }
     changed
@@ -208,6 +212,8 @@ pub(super) struct ControlView<'a> {
     pub router_mapping: RouterMappingStatus,
     pub anchor_mode: bool,
     pub tunnels: &'a super::tunnel::TunnelRuntime,
+    pub relay_grants: &'a super::relay_grants::RelayGrantRuntime,
+    pub relay_path: Option<&'a super::relay_path::RelayPath>,
     pub tunnel_tasks: &'a mut tokio::task::JoinSet<()>,
     pub sign_tasks: &'a mut tokio::task::JoinSet<()>,
     pub recent_connections: Vec<crate::control::ConnectionEvent>,
@@ -215,13 +221,16 @@ pub(super) struct ControlView<'a> {
 }
 
 impl ControlView<'_> {
+    /// Publishes the current state, then closes the connections it no longer
+    /// lists. Until this publication, readers still see a superseded
+    /// connection open, so no read finds a peer between two connections.
     fn publish(
-        &self,
+        &mut self,
         local_state: &LocalState,
         directory: &PeerDirectory,
         active: &BTreeMap<NodeId, ActiveConnection>,
     ) -> std::sync::Arc<ControlSnapshot> {
-        self.publisher.publish(SnapshotSource {
+        let snapshot = self.publisher.publish(SnapshotSource {
             local_state,
             directory,
             active,
@@ -233,7 +242,10 @@ impl ControlView<'_> {
             router_mapping: self.router_mapping,
             exposures: self.tunnels.exposure_view(),
             recent_connections: self.recent_connections.clone(),
-        })
+            relay_path: self.relay_path,
+        });
+        self.draining.close_superseded();
+        snapshot
     }
 }
 
@@ -251,7 +263,7 @@ pub(super) async fn poll_control_or_incoming<T>(
     local_state: &mut LocalState,
     directory: &mut PeerDirectory,
     active: &mut BTreeMap<NodeId, ActiveConnection>,
-    view: ControlView<'_>,
+    mut view: ControlView<'_>,
 ) -> Result<ControlActivity<T>, ServiceError> {
     let _published = view.publish(local_state, directory, active);
     // Only taking a forwarded request is cancellation-safe: a request left in
@@ -282,7 +294,7 @@ async fn handle_control(
     local_state: &mut LocalState,
     directory: &mut PeerDirectory,
     active: &mut BTreeMap<NodeId, ActiveConnection>,
-    view: ControlView<'_>,
+    mut view: ControlView<'_>,
 ) -> Result<bool, ServiceError> {
     match &request {
         ControlRequest::Connect { target, name } => {
@@ -367,9 +379,8 @@ async fn handle_control(
             },
         )
         .into_unchanged(),
-        ControlRequest::Expose { name, port } => {
-            let (reply, removes_grant) =
-                tunnel_control::expose(view.tunnels, view.state_directory, *name, *port, active);
+        ControlRequest::Expose { .. } | ControlRequest::ExposeTarget { .. } => {
+            let (reply, removes_grant) = tunnel_control::expose(view.tunnels, view.state_directory, &request, active);
             if removes_grant {
                 view.draining.invalidate_all(b"local tunnel policy changed");
             }
@@ -396,6 +407,16 @@ async fn handle_control(
             let (reply, changed) = revoke_from_control(local_state, directory, active, view.draining, *node_id)?;
             (Some(reply), changed)
         }
+        // A grant change is an owner mutation of signed relay state, so it
+        // runs on the service loop like any other change.
+        ControlRequest::Relay(change) => Some(unix_time().map_or_else(
+            |error| ControlReply::error(error.to_string()),
+            |now| {
+                view.relay_grants
+                    .change_from_control(view.state_directory, local_state, change.into_change(now), now)
+            },
+        ))
+        .into_unchanged(),
         ControlRequest::Update { target, digest } => {
             let (reply, changed) = queue_update(
                 view.state_directory,
@@ -412,6 +433,7 @@ async fn handle_control(
         | ControlRequest::Peers
         | ControlRequest::Resolve(_)
         | ControlRequest::Exposures
+        | ControlRequest::RelayStatus
         | ControlRequest::GangNames
         | ControlRequest::Connect { .. }
         | ControlRequest::AgentSign { .. }

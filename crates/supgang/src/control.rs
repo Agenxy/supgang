@@ -56,9 +56,13 @@ const REQUEST_TUNNEL_LIMITS: u8 = 10;
 const REQUEST_EXPOSURES: u8 = 11;
 const REQUEST_AGENT_SIGN: u8 = 12;
 const REQUEST_AGENT_KEYGEN: u8 = 13;
-const REQUEST_GANG_NAME_SET: u8 = 14;
-const REQUEST_GANG_NAME_REMOVE: u8 = 15;
-const REQUEST_GANG_NAMES: u8 = 16;
+const REQUEST_EXPOSE_TARGET: u8 = 14;
+const REQUEST_RELAY_GRANT: u8 = 15;
+const REQUEST_RELAY_REVOKE: u8 = 16;
+const REQUEST_RELAY_STATUS: u8 = 17;
+const REQUEST_GANG_NAME_SET: u8 = 18;
+const REQUEST_GANG_NAME_REMOVE: u8 = 19;
+const REQUEST_GANG_NAMES: u8 = 20;
 const MAX_REQUEST_BYTES: usize = 4700;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -86,6 +90,9 @@ pub enum ControlRequest {
     },
     /// Change an owner-approved loopback service; port zero removes exposure.
     Expose { name: [u8; 16], port: u16 },
+    /// Add or replace an exposure with any target and preamble setting.
+    /// Plain loopback exposures keep using `Expose`, which older services read.
+    ExposeTarget { exposure: crate::tunnel_policy::Exposure },
     /// Save tunnel admission and idle limits for the next start of the
     /// service, which the running service owns and would otherwise overwrite.
     TunnelLimits {
@@ -107,6 +114,10 @@ pub enum ControlRequest {
     Resolve(NodeId),
     /// Root-revoke exactly one stable peer identity.
     Revoke(NodeId),
+    /// Root-grant or remove one member's relay role (ADR 0016).
+    Relay(crate::relay_grant::GrantRequest),
+    /// Read this computer's live relay counters (ADR 0016).
+    RelayStatus,
     /// Root-sign a gang name for exactly one member.
     GangNameSet {
         /// Canonical gang name.
@@ -191,10 +202,46 @@ pub struct ConnectionEvent {
     pub peer: String,
     /// `connected` or `ended`.
     pub event: String,
-    /// `private-ipv4`, `private-ipv6`, `internet-ipv4` or `internet-ipv6`.
+    /// `private-ipv4`, `private-ipv6`, `internet-ipv4`, `internet-ipv6`, or
+    /// `relayed` for a session carried by a granted member relay.
     pub path: String,
     /// Why it ended; empty for a connection made.
     pub reason: String,
+}
+
+/// Live relay state of one computer (ADR 0016). It names members by node
+/// identity only and never carries an address.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RelayRuntime {
+    /// `on` (granted and enabled), `no-grant`, or `off` (the owner's local opt-out).
+    pub serving: String,
+    /// Whether sustained timer lag has stopped relaying on this computer.
+    pub load_guard_tripped: bool,
+    /// Whether the load or byte-rate guard is shedding relayed flows.
+    pub shedding: bool,
+    /// Relayed flows this computer splices now.
+    pub active_flows: usize,
+    /// The grant's concurrent-flow limit; zero without a grant.
+    pub flow_limit: u16,
+    /// The grant's byte-rate limit in bytes per second; zero without a grant.
+    pub byte_rate_limit: u64,
+    /// Admitted flows per requesting member.
+    pub requesters: Vec<RelayRequesterCount>,
+    /// Flows other relays deliver to this computer now.
+    pub relayed_inbound_flows: usize,
+    /// Flows ended to shed load since the service started.
+    pub shed: u64,
+    /// Refusals and relay-ended flows by stable code since the service started.
+    pub refusals: std::collections::BTreeMap<String, u64>,
+}
+
+/// Relayed flows one requester holds at this relay.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RelayRequesterCount {
+    /// The requester's node identity.
+    pub node_id: String,
+    /// Its admitted flows.
+    pub flows: usize,
 }
 
 fn legacy_connection_recovery() -> String {
@@ -264,6 +311,18 @@ pub enum ControlReply {
         /// Current root revocation serial.
         serial: u64,
         /// Whether this request advanced the root snapshot.
+        changed: bool,
+    },
+    /// This computer's live relay counters.
+    RelayRuntime {
+        /// Counters and state at the time of the read.
+        value: RelayRuntime,
+    },
+    /// The relay-grant list after an owner change.
+    RelayGrants {
+        /// Serial of the held list; zero when none was ever issued.
+        serial: u64,
+        /// Whether this request issued a new serial.
         changed: bool,
     },
     /// Root gang-name change result.
@@ -545,6 +604,11 @@ fn validate_existing_socket_metadata(metadata: &fs::Metadata) -> Result<(), Cont
         return Err(ControlError::InsecurePermissions);
     }
     Ok(())
+}
+
+/// Refuses a local server socket whose process runs as another user.
+pub fn validate_server(stream: &UnixStream) -> Result<(), ControlError> {
+    validate_peer(stream)
 }
 
 #[cfg(target_os = "linux")]

@@ -101,7 +101,8 @@ fn connection_diagnostics_are_optional_and_separate_from_advertised_addresses() 
     assert!(legacy.get("connection").is_none());
     assert!(serde_json::from_value::<PeerRow>(legacy)?.connection.is_none());
     peer.connection = Some(crate::cli_peer_types::PeerConnection {
-        remote_address: "192.0.2.1:51000".to_owned(),
+        remote_address: Some("192.0.2.1:51000".to_owned()),
+        route: Some(crate::cli_peer_types::PeerRoute::Direct),
         received_datagrams: 2,
         sent_datagrams: 3,
         path: None,
@@ -114,6 +115,37 @@ fn connection_diagnostics_are_optional_and_separate_from_advertised_addresses() 
     assert_eq!(restored_connection.received_datagrams, 2);
     assert_eq!(restored_connection.active_tunnels, Some(1));
     assert_eq!(restored_connection.tunnel_limit, Some(4));
+    assert_eq!(
+        restored_connection.route,
+        Some(crate::cli_peer_types::PeerRoute::Direct)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_relayed_connection_names_its_relay_and_shows_no_address() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::cli_peer_types::{PeerConnection, PeerRoute};
+    let relay = crate::ids::NodeId::from_bytes([9; 32]);
+    let names = std::collections::BTreeMap::from([(relay.to_string(), "pro".to_owned())]);
+    let connection = PeerConnection {
+        remote_address: None,
+        route: Some(PeerRoute::of(crate::cli_peer_types::RouteRelay::Via(relay), &names)),
+        received_datagrams: 1,
+        sent_datagrams: 1,
+        path: None,
+        active_tunnels: None,
+        tunnel_limit: None,
+    };
+    let value = serde_json::to_value(&connection)?;
+    assert!(value.get("remote_address").is_none());
+    assert_eq!(
+        value.get("route"),
+        Some(&serde_json::json!({"kind": "relayed", "relay": {"node_id": relay.to_string(), "name": "pro"}}))
+    );
+    assert_eq!(
+        PeerRoute::of(crate::cli_peer_types::RouteRelay::Direct, &names),
+        PeerRoute::Direct
+    );
     Ok(())
 }
 

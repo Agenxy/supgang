@@ -102,6 +102,11 @@ pub(super) struct ActiveConnection {
     retired: Arc<std::sync::OnceLock<&'static [u8]>>,
     /// Peer-reported release identity, held in memory only for this live session.
     peer_release: Option<crate::release::ReleaseIdentity>,
+    /// The member relaying this session, when it runs through one (ADR 0016).
+    relay: Option<NodeId>,
+    /// Set once the peer announces relay-grant support on this session, which
+    /// marks a runtime that accepts relay streams.
+    relay_capable: Arc<AtomicBool>,
 }
 
 impl ActiveConnection {
@@ -131,6 +136,8 @@ impl ActiveConnection {
             draining,
             retired: Arc::new(std::sync::OnceLock::new()),
             peer_release: None,
+            relay: None,
+            relay_capable: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -200,6 +207,27 @@ impl ActiveConnection {
         &self.connection
     }
 
+    /// Whether this session runs inside a relayed flow rather than over a
+    /// network path of its own.
+    pub(super) fn is_relayed(&self) -> bool {
+        crate::relay_flow::socket::is_flow_address(self.connection.remote_address())
+    }
+
+    /// Records the relay carrying this session, shown by node ID, never by address.
+    pub(super) const fn set_relay(&mut self, relay: NodeId) {
+        self.relay = Some(relay);
+    }
+
+    /// Whether the peer runs a release that accepts relay streams.
+    pub(super) fn relay_capable(&self) -> bool {
+        self.relay_capable.load(Ordering::Acquire)
+    }
+
+    /// The shared flag the session's grant sync sets on the first announcement.
+    pub(super) fn relay_capable_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.relay_capable)
+    }
+
     pub(super) const fn can_introduce(&self) -> bool {
         self.capabilities.contains(Capabilities::INTRODUCER)
     }
@@ -215,9 +243,15 @@ pub(super) struct ConnectionView {
     tunnel_admission: Arc<tokio::sync::Semaphore>,
     tunnel_limit: usize,
     peer_release: Option<crate::release::ReleaseIdentity>,
+    route: crate::cli_peer_types::RouteRelay,
 }
 
 impl ConnectionView {
+    /// Whether the session is direct or relayed, and through which member.
+    pub(super) const fn route(&self) -> crate::cli_peer_types::RouteRelay {
+        self.route
+    }
+
     /// Whether the connection is open and its authorization is current at `now`.
     pub(super) fn is_live(&self, now: u64) -> bool {
         self.connection.close_reason().is_none() && self.authorization.is_current(now)
@@ -245,6 +279,11 @@ impl ActiveConnection {
             tunnel_admission: Arc::clone(&self.tunnel_admission),
             tunnel_limit: self.tunnel_limit,
             peer_release: self.peer_release.clone(),
+            route: match (self.is_relayed(), self.relay) {
+                (false, _) => crate::cli_peer_types::RouteRelay::Direct,
+                (true, Some(relay)) => crate::cli_peer_types::RouteRelay::Via(relay),
+                (true, None) => crate::cli_peer_types::RouteRelay::Detached,
+            },
         }
     }
 }
@@ -349,6 +388,11 @@ pub(super) fn retire_unroutable(
     networks: &[crate::network::InterfaceNetwork],
 ) {
     active.retain(|_, connection| {
+        // A relayed session has no network path of its own; it ends with the
+        // relay's session, which this same check retires.
+        if connection.is_relayed() {
+            return true;
+        }
         let compatible = crate::network::address_is_route_compatible(connection.remote_address(), networks);
         if !compatible {
             connection.invalidate(b"network route changed");

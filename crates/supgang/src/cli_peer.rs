@@ -21,7 +21,8 @@ use crate::{
 
 pub use crate::cli_peer_types::{PeerRow, PeersOutput, ResolveOutput, ResolvedCandidate, ServiceRow};
 
-/// Peer summary schema; v7 added the owner-assigned `gang_name`.
+/// Peer summary schema; v7 added the owner-assigned `gang_name` and each
+/// connection's `route` (direct or relayed).
 pub const PEERS_SCHEMA: &str = "supgang.peers/v7";
 
 mod resolution;
@@ -406,7 +407,7 @@ pub fn apply_gang_names_to_rows(book: &GangNameBook, rows: &mut [PeerRow]) {
         row.gang_name = NodeId::from_str(&row.node_id)
             .ok()
             .and_then(|node_id| book.name_of(&node_id))
-            .map(ToString::to_string);
+            .map(|name| name.to_string().into_boxed_str());
     }
 }
 

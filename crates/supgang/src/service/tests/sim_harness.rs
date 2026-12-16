@@ -341,7 +341,7 @@ fn run_computer(
     })
 }
 
-fn request(path: &Path, request: ControlRequest) -> Result<Option<ControlReply>, Error> {
+pub(super) fn request(path: &Path, request: ControlRequest) -> Result<Option<ControlReply>, Error> {
     Ok(control::request(path, request)?)
 }
 
@@ -356,7 +356,7 @@ pub(super) fn connection(computer: &Computer, peer: NodeId) -> Result<Option<Soc
         .into_iter()
         .find(|row| row.node_id == peer && row.connected == Some(true))
         .and_then(|row| row.connection)
-        .and_then(|connection| connection.remote_address.parse().ok()))
+        .and_then(|connection| connection.remote_address?.parse().ok()))
 }
 
 /// Polls until `check` returns a value or `limit` passes.

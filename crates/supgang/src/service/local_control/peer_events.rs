@@ -19,6 +19,7 @@ pub(in crate::service) struct PeerEventState<'a> {
     pub(in crate::service) sync_budget: &'a mut SyncMutationBudget,
     pub(in crate::service) local_release: &'a crate::release::ReleaseIdentity,
     pub(in crate::service) release_log: &'a mut crate::release::ReleaseNoticeLog,
+    pub(in crate::service) relay_grants: &'a crate::service::relay_grants::RelayGrantRuntime,
     pub(in crate::service) gang_fetches: &'a mut crate::service::gang_names::GangNameFetches,
     pub(in crate::service) gang_share: &'a tokio::sync::watch::Sender<crate::service::gang_names::GangNameShare>,
 }
@@ -40,6 +41,7 @@ pub(in crate::service) fn process_peer_events(
         sync_budget,
         local_release,
         release_log,
+        relay_grants,
         gang_fetches,
         gang_share,
     } = state;
@@ -196,23 +198,32 @@ pub(in crate::service) fn process_peer_events(
                     identity,
                 );
             }
+            PeerEvent::RelayGrants {
+                peer,
+                connection_id,
+                grants,
+            } => {
+                if is_current_connection(active, peer, connection_id) {
+                    relay_grants.merge(
+                        state_directory,
+                        &local_state.identity().root_verifying_key,
+                        peer,
+                        *grants,
+                    );
+                }
+            }
             PeerEvent::GangNameAnnounce {
                 peer,
                 connection_id,
                 serial,
-            } => {
-                if is_current_connection(active, peer, connection_id)
-                    && let Some(connection) = active.get(&peer)
-                {
-                    gang_fetches.request(
-                        peer,
-                        connection.connection(),
-                        serial,
-                        local_state.gang_names().map(|signed| signed.map.serial),
-                        tokio::time::Instant::now(),
-                    );
-                }
-            }
+            } => gang_fetches.on_announce(
+                is_current_connection(active, peer, connection_id)
+                    .then(|| active.get(&peer))
+                    .flatten(),
+                peer,
+                serial,
+                local_state,
+            ),
             PeerEvent::Closed { peer, connection_id } => {
                 if is_current_connection(active, peer, connection_id) {
                     if let Some(connection) = active.remove(&peer) {

@@ -45,6 +45,8 @@ pub(crate) mod liveness;
 mod local_control;
 mod path_quality;
 mod peer_actor;
+mod relay_grants;
+mod relay_path;
 mod release_awareness;
 mod rendezvous;
 mod replacement_proof;
@@ -315,6 +317,17 @@ async fn service_loop(
     let mut update_context = PeerUpdateContext::new(state_directory, local_state.identity());
     let tunnels = tunnel::TunnelRuntime::new(state_directory).map_err(|_| ServiceError::InvalidConfiguration)?;
     update_context.tunnels = Some(tunnels.clone());
+    let relay_grants =
+        relay_grants::RelayGrantRuntime::load(state_directory, &local_state.identity().root_verifying_key);
+    update_context.relay_grants = Some(relay_grants.subscribe());
+    let relay_path = relay_path::RelayPath::new(
+        &transport_identity,
+        local_state.identity(),
+        Arc::clone(&update_context.state_directory),
+        relay_grants.subscribe(),
+    )?;
+    update_context.relay = Some(relay_path.clone());
+    let _relay_guard = relay_path.start_guard();
     let gang_share = gang_names::channel(local_state);
     update_context.gang_names = Some(Arc::clone(&gang_share));
     let mut gang_fetches = gang_names::GangNameFetches::new();
@@ -420,11 +433,13 @@ async fn service_loop(
                 sync_budget: &mut sync_mutation_budget,
                 local_release: &config.release_identity,
                 release_log: &mut release_log,
+                relay_grants: &relay_grants,
                 gang_fetches: &mut gang_fetches,
                 gang_share: &gang_share,
             },
         )?;
         reap_ready_tasks(&mut actor_tasks)?;
+        relay_path.refresh(&active, local_state, directory);
         reap_ready_tasks(&mut tunnel_tasks)?;
         reap_ready_tasks(&mut sign_tasks)?;
         let mut unused_outbound_slot = false;
@@ -562,9 +577,12 @@ async fn service_loop(
             next_refresh,
             config.automatic_interface_refresh.then_some(next_interface_refresh),
         ));
+        // Nothing above awaits after a session is admitted or replaced, so the
+        // snapshot published first thing in this call is the next state any
+        // reader sees; connections superseded this turn close only after it.
         let activity = poll_control_or_incoming(
             &mut forwarded_control,
-            endpoint.accept(),
+            relay_path::accept_any(&endpoint, Some(&relay_path)),
             wait,
             local_state,
             directory,
@@ -582,6 +600,8 @@ async fn service_loop(
                     .map_or(RouterMappingStatus::Disabled, RouterMapping::status),
                 anchor_mode,
                 tunnels: &tunnels,
+                relay_grants: &relay_grants,
+                relay_path: Some(&relay_path),
                 tunnel_tasks: &mut tunnel_tasks,
                 sign_tasks: &mut sign_tasks,
                 recent_connections: history.events(),

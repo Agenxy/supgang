@@ -266,5 +266,6 @@ fn announce_is_canonical_and_bounded() -> TestResult {
     // member ignores it instead of misreading it.
     assert!(crate::rendezvous::decode(&encoded).is_err());
     assert!(crate::release::decode_frame(&encoded).is_err());
+    assert!(crate::relay_grant::wire::decode_announcement(&encoded).is_err());
     Ok(())
 }

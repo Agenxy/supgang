@@ -124,13 +124,24 @@ pub enum Command {
         /// Target-owner service name exposed on that peer.
         service: String,
     },
-    /// Expose a named IPv4 loopback TCP port to authenticated hive members.
+    /// Expose a named loopback TCP port or Unix socket to authenticated hive members.
+    ///
+    /// With `--identity-preamble v1`, each connection to the local server
+    /// first receives one fixed frame naming the authenticated caller. Any
+    /// local process can connect to a loopback TCP port and forge that frame;
+    /// a server that authorizes by it should listen on a Unix socket.
     Expose {
         /// Restricted service name, 1 through 16 ASCII bytes.
         name: String,
         /// Nonzero TCP port on 127.0.0.1; SSH uses 22.
-        #[arg(value_parser = clap::value_parser!(u16).range(1..))]
-        port: u16,
+        #[arg(value_parser = clap::value_parser!(u16).range(1..), required_unless_present = "unix", conflicts_with = "unix")]
+        port: Option<u16>,
+        /// Absolute path of a Unix stream socket owned by this user and not world-writable.
+        #[arg(long, value_name = "PATH")]
+        unix: Option<PathBuf>,
+        /// Write a caller-identity frame of this version before any caller byte.
+        #[arg(long, value_name = "VERSION", value_parser = ["v1"])]
+        identity_preamble: Option<String>,
     },
     /// Remove a service exposure and end existing sessions under that policy.
     Unexpose { name: String },
@@ -323,6 +334,11 @@ pub enum Command {
     /// MCP 2026-07-28 is stateless; 2025-11-25 uses initialize. These entry paths
     /// are not interchangeable.
     Mcp,
+    /// Grant, revoke, or show the owner-granted member-relay role.
+    Relay {
+        #[command(subcommand)]
+        command: RelayCommand,
+    },
     /// Verify, stage, activate, or deliver signed Supgang releases.
     Update {
         #[command(subcommand)]
@@ -376,6 +392,34 @@ pub enum Command {
         #[arg(long, conflicts_with = "endpoints")]
         router_mapping: bool,
     },
+}
+
+/// Owner control of which members may relay traffic for other members.
+#[derive(Debug, Subcommand)]
+pub enum RelayCommand {
+    /// Let one member relay for other members; needs the hive root.
+    Grant {
+        /// Computer name, local tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+        /// Days until the grant lapses, 1 through 366.
+        #[arg(long, default_value_t = crate::relay_grant::DEFAULT_GRANT_DAYS)]
+        days: u16,
+        /// Concurrent relayed flows the member may carry, 1 through 32.
+        #[arg(long, default_value_t = crate::relay_grant::DEFAULT_GRANT_FLOWS)]
+        max_flows: u16,
+        /// Relayed byte-rate cap in megabits per second, 1 through 1000.
+        #[arg(long, default_value_t = crate::relay_grant::DEFAULT_GRANT_MBIT)]
+        max_mbit: u16,
+    },
+    /// Remove one member's relay role; needs the hive root.
+    Revoke {
+        /// Computer name, local tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+    },
+    /// Show which members hold the relay role and whether each grant is current.
+    Status,
 }
 
 #[derive(Debug, Subcommand)]
@@ -463,11 +507,24 @@ pub enum NameCommand {
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Change bounded runtime preferences.
+    #[command(group(clap::ArgGroup::new("setting").required(true).multiple(true)))]
     Set {
         /// Historically signed addresses retried per peer, from 8 through 64.
-        #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u8).range(8..=64))]
-        address_history: u8,
+        #[arg(long, value_name = "COUNT", group = "setting", value_parser = clap::value_parser!(u8).range(8..=64))]
+        address_history: Option<u8>,
+        /// Serve as a relay when the hive root grants the role (on), or refuse
+        /// every relay request even when granted (off). Takes effect at once.
+        #[arg(long, value_name = "on|off", group = "setting", value_parser = parse_on_off)]
+        relay_serving: Option<bool>,
     },
+}
+
+fn parse_on_off(value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("expected on or off".to_owned()),
+    }
 }
 
 #[derive(Debug, Subcommand)]
