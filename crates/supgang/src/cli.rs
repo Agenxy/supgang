@@ -140,11 +140,25 @@ where
         Some(Command::Forward { listen, peer, service }) => {
             crate::cli_tunnel::forward(&state_directory, &listen, &peer, &service, cli.json, output, error)
         }
-        Some(Command::Expose { name, port }) => {
-            crate::cli_tunnel::expose(&state_directory, &name, port, cli.json, output, error)
-        }
+        Some(Command::Expose {
+            name,
+            port,
+            unix,
+            identity_preamble,
+        }) => crate::cli_tunnel::expose(
+            &state_directory,
+            &name,
+            crate::cli_tunnel::ExposeTarget {
+                port,
+                unix,
+                identity_preamble,
+            },
+            cli.json,
+            output,
+            error,
+        ),
         Some(Command::Unexpose { name }) => {
-            crate::cli_tunnel::expose(&state_directory, &name, 0, cli.json, output, error)
+            crate::cli_tunnel::unexpose(&state_directory, &name, cli.json, output, error)
         }
         Some(Command::Exposures) => crate::cli_tunnel::exposures(&state_directory, cli.json, output, error),
         Some(Command::TunnelLimits {
@@ -275,6 +289,9 @@ where
                 }
             }
         }
+        Some(Command::Relay { command }) => {
+            crate::cli_relay::relay(&state_directory, &command, cli.json, output, error)
+        }
         Some(Command::Update { command }) => cli_update::update(&state_directory, &command, cli.json, output, error),
         Some(Command::Service { command }) => {
             cli_background::service(&state_directory, &command, cli.json, output, error)
@@ -340,18 +357,18 @@ where
 }
 
 fn capabilities(json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
-    const CAPABILITY: &str = "connect-exit-codes-v1";
+    const CAPABILITIES: [&str; 2] = ["connect-exit-codes-v1", "caller-identity-preamble-v1"];
     if json {
         render_json(
             &serde_json::json!({
                 "schema": "supgang.capabilities/v1",
                 "version": VERSION,
-                "capabilities": [CAPABILITY],
+                "capabilities": CAPABILITIES,
             }),
             output,
             error,
         )
-    } else if writeln!(output, "Supgang {VERSION} capabilities: {CAPABILITY}").is_ok() {
+    } else if writeln!(output, "Supgang {VERSION} capabilities: {}", CAPABILITIES.join(", ")).is_ok() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(EXIT_FAILURE)

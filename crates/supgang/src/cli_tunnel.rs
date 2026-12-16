@@ -186,34 +186,96 @@ pub fn connect(directory: &Path, peer: &str, name: &str, json: bool, error: &mut
     }
 }
 
+/// The target and preamble an owner gave `supgang expose`.
+#[derive(Clone, Debug, Default)]
+pub struct ExposeTarget {
+    pub port: Option<u16>,
+    pub unix: Option<std::path::PathBuf>,
+    pub identity_preamble: Option<String>,
+}
+
+impl ExposeTarget {
+    fn exposure(self, name: ServiceName) -> Result<tunnel_policy::Exposure, String> {
+        let target = match (self.port, self.unix) {
+            (Some(port), None) if port != 0 => tunnel_policy::ExposureTarget::Loopback(port),
+            (None, Some(path)) => {
+                let path = path
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "the Unix socket path must be UTF-8")?;
+                tunnel_policy::ExposureTarget::Unix(tunnel_policy::UnixTarget::new(path)?)
+            }
+            _ => return Err("give exactly one target: a nonzero port or --unix PATH".to_owned()),
+        };
+        let identity_preamble = self
+            .identity_preamble
+            .as_deref()
+            .map(crate::caller_preamble::PreambleVersion::parse)
+            .transpose()
+            .map_err(|_| "the identity preamble version must be v1")?;
+        Ok(tunnel_policy::Exposure {
+            name,
+            target,
+            identity_preamble,
+        })
+    }
+}
+
 pub fn expose(
     directory: &Path,
     name: &str,
-    port: u16,
+    target: ExposeTarget,
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
     let result = (|| {
         let name = ServiceName::new(name).map_err(|_| "service name is invalid")?;
-        let request = ControlRequest::Expose {
-            name: tunnel_policy::encoded_name(&name),
-            port,
-        };
-        match control::request(directory, request)
-            .map_err(|error| request_failed(&error, "local service exposure request failed"))?
-        {
-            Some(ControlReply::ExposureChanged) => Ok(()),
-            Some(ControlReply::Error { message, .. }) => Err(message),
-            Some(_) => Err("local service does not support exposure; refresh its installed artifact".to_owned()),
-            None => {
-                let _state_lock = state::open(directory).map_err(|_| "protected tunnel state could not be opened")?;
-                let mut policy = tunnel_policy::load(directory)?;
-                policy.set(name, port)?;
-                tunnel_policy::save(directory, &policy)
+        let exposure = target.exposure(name)?;
+        let summary = tunnel_policy::ExposureSummary::from(&exposure);
+        change_exposure(directory, tunnel_policy::ExposureChange::Set(exposure))?;
+        Ok::<_, String>(summary)
+    })();
+    match result {
+        Err(message) => render_error(json, &message, output, error),
+        Ok(summary) if json => render_json(
+            &serde_json::json!({
+                "schema": "supgang.exposure/v1",
+                "status": "ok",
+                "identity_preamble": preamble_label(&summary),
+            }),
+            output,
+            error,
+        ),
+        Ok(summary) => {
+            let mut message = String::from(if summary.unix_socket.is_some() {
+                "Unix socket service exposed to authenticated hive members."
+            } else {
+                "Loopback service exposed to authenticated hive members."
+            });
+            if summary.identity_preamble.is_some() {
+                message.push_str(" Each connection first receives the caller-identity preamble.");
+                if summary.unix_socket.is_none() {
+                    message.push_str(
+                        " Any local process can reach a loopback port and forge that preamble; \
+                         authorize by it only on a Unix socket target.",
+                    );
+                }
+            }
+            message.push_str(" Changed exposures end existing sessions before acknowledgement.");
+            if writeln!(output, "{message}").is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
             }
         }
-    })();
+    }
+}
+
+pub fn unexpose(directory: &Path, name: &str, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
+    let result = ServiceName::new(name)
+        .map_err(|_| "service name is invalid".to_owned())
+        .and_then(|name| change_exposure(directory, tunnel_policy::ExposureChange::Remove(name)));
     match result {
         Err(message) => render_error(json, &message, output, error),
         Ok(()) if json => render_json(
@@ -222,16 +284,73 @@ pub fn expose(
             error,
         ),
         Ok(()) => {
-            let message = if port == 0 {
+            if writeln!(
+                output,
                 "Exposure removed. Existing sessions were ended before acknowledgement."
-            } else {
-                "Loopback service exposed to authenticated hive members. Existing sessions reconnect under the new policy."
-            };
-            if writeln!(output, "{message}").is_ok() {
+            )
+            .is_ok()
+            {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(3)
             }
+        }
+    }
+}
+
+/// One listed exposure: its summary, with the preamble setting always named.
+fn listed_exposure(summary: &tunnel_policy::ExposureSummary) -> serde_json::Value {
+    let mut value = serde_json::to_value(summary).unwrap_or_else(|_| serde_json::json!({"name": summary.name}));
+    if let Some(object) = value.as_object_mut() {
+        object.insert("identity_preamble".to_owned(), preamble_label(summary).into());
+    }
+    value
+}
+
+const fn preamble_label(summary: &tunnel_policy::ExposureSummary) -> &'static str {
+    match summary.identity_preamble {
+        Some(version) => version.label(),
+        None => "off",
+    }
+}
+
+/// Applies `change` through the running service, else to the saved policy.
+fn change_exposure(directory: &Path, change: tunnel_policy::ExposureChange) -> Result<(), String> {
+    // A plain loopback change keeps the original request, which every
+    // running service understands.
+    let request = match &change {
+        tunnel_policy::ExposureChange::Remove(name) => ControlRequest::Expose {
+            name: tunnel_policy::encoded_name(name),
+            port: 0,
+        },
+        tunnel_policy::ExposureChange::Set(tunnel_policy::Exposure {
+            name,
+            target: tunnel_policy::ExposureTarget::Loopback(port),
+            identity_preamble: None,
+        }) => ControlRequest::Expose {
+            name: tunnel_policy::encoded_name(name),
+            port: *port,
+        },
+        tunnel_policy::ExposureChange::Set(exposure) => ControlRequest::ExposeTarget {
+            exposure: exposure.clone(),
+        },
+    };
+    let extended = matches!(request, ControlRequest::ExposeTarget { .. });
+    match control::request(directory, request)
+        .map_err(|error| request_failed(&error, "local service exposure request failed"))?
+    {
+        Some(ControlReply::ExposureChanged) => Ok(()),
+        Some(ControlReply::Error { message, .. }) if extended && message == "local control request is invalid" => Err(
+            "the running service cannot expose a Unix socket or preamble; refresh its installed artifact".to_owned(),
+        ),
+        Some(ControlReply::Error { message, .. }) => Err(message),
+        Some(_) => Err("local service does not support exposure; refresh its installed artifact".to_owned()),
+        None => {
+            change.check_configurable()?;
+            let _state_lock = state::open(directory).map_err(|_| "protected tunnel state could not be opened")?;
+            let mut policy = tunnel_policy::load(directory)?;
+            change.apply(&mut policy)?;
+            tunnel_policy::save(directory, &policy)
         }
     }
 }
@@ -264,7 +383,7 @@ pub fn exposures(directory: &Path, json: bool, output: &mut dyn Write, error: &m
                 "schema": "supgang.exposures/v1",
                 "status": "ok",
                 "source": source,
-                "exposures": snapshot.exposures,
+                "exposures": snapshot.exposures.iter().map(listed_exposure).collect::<Vec<_>>(),
                 "limits": snapshot.limits,
             }),
             output,
@@ -276,8 +395,18 @@ pub fn exposures(directory: &Path, json: bool, output: &mut dyn Write, error: &m
                 if snapshot.exposures.is_empty() {
                     writeln!(output, "  No services exposed.")?;
                 } else {
-                    for exposure in snapshot.exposures {
-                        writeln!(output, "  {}: 127.0.0.1:{}", exposure.name, exposure.loopback_port)?;
+                    for exposure in &snapshot.exposures {
+                        let target = match (&exposure.unix_socket, exposure.loopback_port) {
+                            (Some(path), _) => format!("unix {path}"),
+                            (None, Some(port)) => format!("127.0.0.1:{port}"),
+                            (None, None) => "no target".to_owned(),
+                        };
+                        writeln!(
+                            output,
+                            "  {}: {target}, identity preamble {}",
+                            exposure.name,
+                            preamble_label(exposure)
+                        )?;
                     }
                 }
                 let limits = snapshot.limits;

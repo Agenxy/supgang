@@ -80,6 +80,9 @@ fn event(now: u64, peer: NodeId, kind: &str, connection: &ActiveConnection, reas
 }
 
 fn path_kind(connection: &ActiveConnection) -> &'static str {
+    if connection.is_relayed() {
+        return "relayed";
+    }
     let ip = connection.remote_address().ip().to_canonical();
     let private = match ip {
         std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),

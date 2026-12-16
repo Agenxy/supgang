@@ -79,9 +79,13 @@ fn root_requests() -> Result<(Vec<ControlRequest>, Vec<tempfile::TempDir>), Erro
 #[test]
 fn root_requests_round_trip_canonically_within_the_request_bound() -> Result<(), Error> {
     let (requests, _directories) = root_requests()?;
+    // The wire bytes are pinned: 14 through 17 are the expose-target and
+    // relay requests and 18 through 20 the gang-name requests on `main`.
+    let mut commands = Vec::new();
     for request in requests {
         assert!(request.is_root_operation());
         let encoded = encode_request(request.clone());
+        commands.push(encoded.get(8).copied());
         assert!(encoded.len() <= MAX_REQUEST_BYTES, "{request:?}");
         assert_eq!(decode_request(&encoded)?, request);
         let mut trailing = encoded.clone();
@@ -91,6 +95,7 @@ fn root_requests_round_trip_canonically_within_the_request_bound() -> Result<(),
         truncated.pop();
         assert!(matches!(decode_request(&truncated), Err(ControlError::InvalidRequest)));
     }
+    assert_eq!(commands, [21, 22, 23, 24, 25, 26].map(Some));
     for request in [
         ControlRequest::Status,
         ControlRequest::Revoke(NodeId::from_bytes([1; 32])),

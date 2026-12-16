@@ -40,6 +40,7 @@ pub use view::HostView;
 const MAX_SITES: usize = 32;
 const MAX_HOSTS: usize = 64;
 const MAX_SOCKETS_PER_HOST: usize = 8;
+const MAX_DESTINATIONS_PER_HOST: usize = 512;
 /// Datagrams in flight to or queued for one socket before further arrivals
 /// are dropped. Large enough for a long, fast path's bandwidth-delay product.
 const MAX_QUEUED_DATAGRAMS: usize = 8192;
@@ -113,11 +114,18 @@ pub enum Discard {
 pub struct Stats {
     pub delivered: u64,
     pub dropped: BTreeMap<Discard, u64>,
+    /// Every destination address each host sent to, bounded per host.
+    pub destinations: BTreeMap<usize, std::collections::BTreeSet<IpAddr>>,
 }
 
 impl Stats {
     pub fn dropped(&self, reason: Discard) -> u64 {
         self.dropped.get(&reason).copied().unwrap_or(0)
+    }
+
+    /// The addresses `host` has sent datagrams to.
+    pub fn destinations(&self, host: HostId) -> std::collections::BTreeSet<IpAddr> {
+        self.destinations.get(&host.0).cloned().unwrap_or_default()
     }
 }
 
@@ -331,6 +339,10 @@ impl Network {
         }
         let destination = canonical(destination);
         let mut state = self.lock()?;
+        let sent_to = state.stats.destinations.entry(host.0).or_default();
+        if sent_to.len() < MAX_DESTINATIONS_PER_HOST {
+            sent_to.insert(destination.ip());
+        }
         let delivered = state.route(host, port, destination, bytes, tokio::time::Instant::now());
         let waker = match delivered {
             Ok(waker) => {

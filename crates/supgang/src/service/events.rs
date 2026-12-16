@@ -41,6 +41,12 @@ pub(super) enum PeerEvent {
         connection_id: usize,
         identity: crate::release::ReleaseIdentity,
     },
+    /// A decoded, still unverified relay-grant list pulled from the peer.
+    RelayGrants {
+        peer: NodeId,
+        connection_id: usize,
+        grants: Box<crate::relay_grant::SignedRelayGrants>,
+    },
     Closed {
         peer: NodeId,
         connection_id: usize,
@@ -66,6 +72,9 @@ impl PeerEvent {
                 peer, connection_id, ..
             }
             | Self::ReleaseIdentity {
+                peer, connection_id, ..
+            }
+            | Self::RelayGrants {
                 peer, connection_id, ..
             } => Some((*peer, *connection_id)),
             Self::Closed { .. } => None,

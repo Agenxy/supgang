@@ -19,6 +19,7 @@ pub(in crate::service) struct PeerEventState<'a> {
     pub(in crate::service) sync_budget: &'a mut SyncMutationBudget,
     pub(in crate::service) local_release: &'a crate::release::ReleaseIdentity,
     pub(in crate::service) release_log: &'a mut crate::release::ReleaseNoticeLog,
+    pub(in crate::service) relay_grants: &'a crate::service::relay_grants::RelayGrantRuntime,
 }
 
 pub(in crate::service) fn process_peer_events(
@@ -38,6 +39,7 @@ pub(in crate::service) fn process_peer_events(
         sync_budget,
         local_release,
         release_log,
+        relay_grants,
     } = state;
     let mut directory_changed = false;
     while let Ok(event) = receiver.try_recv() {
@@ -191,6 +193,20 @@ pub(in crate::service) fn process_peer_events(
                     connection_id,
                     identity,
                 );
+            }
+            PeerEvent::RelayGrants {
+                peer,
+                connection_id,
+                grants,
+            } => {
+                if is_current_connection(active, peer, connection_id) {
+                    relay_grants.merge(
+                        state_directory,
+                        &local_state.identity().root_verifying_key,
+                        peer,
+                        *grants,
+                    );
+                }
             }
             PeerEvent::Closed { peer, connection_id } => {
                 if is_current_connection(active, peer, connection_id) {

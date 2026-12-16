@@ -1,33 +1,131 @@
-//! Protected owner policy for optional fixed-loopback application transport.
+//! Protected owner policy for optional fixed local application transport.
 
 use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{artifact, record::ServiceName, storage};
+use crate::{artifact, caller_preamble::PreambleVersion, record::ServiceName, storage};
+
+mod unix_target;
+pub use unix_target::UnixTarget;
 
 pub const FILE_NAME: &str = "tunnels.json";
-const MAX_BYTES: usize = 4_096;
+/// Sixteen exposures with the longest names and socket paths, every path byte
+/// escaped, plus four mapped endpoints still fit.
+const MAX_BYTES: usize = 8_192;
 pub const MAX_PER_PEER: usize = 64;
 pub const MAX_TOTAL: usize = 128;
-/// Named loopback exposures one member may offer. The real safety bound is
+/// Named local exposures one member may offer. The real safety bound is
 /// `per_peer`/`total`; this only bounds the owner-only policy document.
 pub const MAX_EXPOSURES: usize = 16;
 const MAX_MAPPED: usize = 4;
 
+/// The fixed local server one exposure reaches; the caller never chooses it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExposureTarget {
+    /// A nonzero TCP port on `127.0.0.1`.
+    Loopback(u16),
+    /// An owner-chosen Unix stream socket.
+    Unix(UnixTarget),
+}
+
+/// One owner-approved service name, its target, and whether the target first
+/// receives the caller-identity preamble.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ExposureRecord", into = "ExposureRecord")]
 pub struct Exposure {
     pub name: ServiceName,
-    pub port: u16,
+    pub target: ExposureTarget,
+    pub identity_preamble: Option<PreambleVersion>,
+}
+
+impl Exposure {
+    /// A loopback TCP exposure without a preamble, the form every policy
+    /// before the preamble held.
+    pub const fn loopback(name: ServiceName, port: u16) -> Self {
+        Self {
+            name,
+            target: ExposureTarget::Loopback(port),
+            identity_preamble: None,
+        }
+    }
+}
+
+/// The stored form. A loopback exposure without a preamble serializes exactly
+/// as earlier policies did, and a file without the newer fields means a
+/// loopback target with the preamble off.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExposureRecord {
+    name: ServiceName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unix: Option<UnixTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity_preamble: Option<PreambleVersion>,
+}
+
+impl TryFrom<ExposureRecord> for Exposure {
+    type Error = &'static str;
+
+    fn try_from(record: ExposureRecord) -> Result<Self, Self::Error> {
+        let target = match (record.port, record.unix) {
+            (Some(port), None) if port != 0 => ExposureTarget::Loopback(port),
+            (None, Some(path)) => ExposureTarget::Unix(path),
+            _ => return Err("an exposure needs exactly one target: a nonzero port or a Unix socket"),
+        };
+        Ok(Self {
+            name: record.name,
+            target,
+            identity_preamble: record.identity_preamble,
+        })
+    }
+}
+
+impl From<Exposure> for ExposureRecord {
+    fn from(exposure: Exposure) -> Self {
+        let (port, unix) = match exposure.target {
+            ExposureTarget::Loopback(port) => (Some(port), None),
+            ExposureTarget::Unix(path) => (None, Some(path)),
+        };
+        Self {
+            name: exposure.name,
+            port,
+            unix,
+            identity_preamble: exposure.identity_preamble,
+        }
+    }
 }
 
 /// Bounded owner-facing view; deliberately excludes mapped peer addresses.
+/// Fields absent for a loopback exposure without a preamble keep that reply
+/// readable by an older client.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExposureSummary {
     pub name: String,
-    pub loopback_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loopback_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unix_socket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_preamble: Option<PreambleVersion>,
+}
+
+impl From<&Exposure> for ExposureSummary {
+    fn from(exposure: &Exposure) -> Self {
+        let (loopback_port, unix_socket) = match &exposure.target {
+            ExposureTarget::Loopback(port) => (Some(*port), None),
+            ExposureTarget::Unix(path) => (None, Some(path.as_str().to_owned())),
+        };
+        Self {
+            name: exposure.name.as_str().to_owned(),
+            loopback_port,
+            unix_socket,
+            identity_preamble: exposure.identity_preamble,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -61,14 +159,7 @@ impl ExposureSnapshot {
         active_total: Option<usize>,
         active_tunnels: Option<usize>,
     ) -> Self {
-        let mut exposures: Vec<_> = policy
-            .exposures
-            .iter()
-            .map(|entry| ExposureSummary {
-                name: entry.name.as_str().to_owned(),
-                loopback_port: entry.port,
-            })
-            .collect();
+        let mut exposures: Vec<_> = policy.exposures.iter().map(ExposureSummary::from).collect();
         exposures.sort_by(|left, right| left.name.cmp(&right.name));
         Self {
             exposures,
@@ -122,7 +213,7 @@ impl TunnelPolicy {
         let mut names = std::collections::BTreeSet::new();
         for exposure in &self.exposures {
             ServiceName::new(exposure.name.as_str()).map_err(|_| "tunnel service name is invalid")?;
-            if exposure.port == 0 || !names.insert(exposure.name.clone()) {
+            if exposure.target == ExposureTarget::Loopback(0) || !names.insert(exposure.name.clone()) {
                 return Err("tunnel exposures contain a zero port or duplicate name");
             }
         }
@@ -141,19 +232,73 @@ impl TunnelPolicy {
         Ok(())
     }
 
-    pub fn port(&self, name: &ServiceName) -> Option<u16> {
-        self.exposures
-            .iter()
-            .find(|entry| &entry.name == name)
-            .map(|entry| entry.port)
+    pub fn exposure(&self, name: &ServiceName) -> Option<&Exposure> {
+        self.exposures.iter().find(|entry| &entry.name == name)
     }
 
+    /// Adds or replaces a loopback exposure without a preamble; port zero removes it.
+    #[cfg(test)]
     pub fn set(&mut self, name: ServiceName, port: u16) -> Result<(), &'static str> {
-        self.exposures.retain(|entry| entry.name != name);
-        if port != 0 {
-            self.exposures.push(Exposure { name, port });
+        if port == 0 {
+            self.remove(&name)
+        } else {
+            self.upsert(Exposure::loopback(name, port))
         }
+    }
+
+    /// Adds or replaces one exposure by name.
+    pub fn upsert(&mut self, exposure: Exposure) -> Result<(), &'static str> {
+        self.exposures.retain(|entry| entry.name != exposure.name);
+        self.exposures.push(exposure);
         self.validate()
+    }
+
+    /// Removes the named exposure, if any.
+    pub fn remove(&mut self, name: &ServiceName) -> Result<(), &'static str> {
+        self.exposures.retain(|entry| &entry.name != name);
+        self.validate()
+    }
+}
+
+/// One owner change to the exposure allowlist.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExposureChange {
+    /// Add or replace the exposure of this name.
+    Set(Exposure),
+    /// Remove the exposure of this name.
+    Remove(ServiceName),
+}
+
+impl ExposureChange {
+    /// Whether applying the change ends authority that existing tunnels hold:
+    /// a removal, a retarget, or a changed preamble setting.
+    pub fn ends_grant(&self, policy: &TunnelPolicy) -> bool {
+        match self {
+            Self::Set(exposure) => policy
+                .exposure(&exposure.name)
+                .is_some_and(|current| current != exposure),
+            Self::Remove(name) => policy.exposure(name).is_some(),
+        }
+    }
+
+    /// Applies the change to `policy`.
+    pub fn apply(self, policy: &mut TunnelPolicy) -> Result<(), &'static str> {
+        match self {
+            Self::Set(exposure) => policy.upsert(exposure),
+            Self::Remove(name) => policy.remove(&name),
+        }
+    }
+
+    /// Checks filesystem state the change depends on, as the user that will
+    /// later connect to it.
+    pub fn check_configurable(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Set(Exposure {
+                target: ExposureTarget::Unix(path),
+                ..
+            }) => path.check_configurable(),
+            Self::Set(_) | Self::Remove(_) => Ok(()),
+        }
     }
 }
 

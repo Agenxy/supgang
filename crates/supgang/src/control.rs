@@ -18,26 +18,17 @@ use tokio::{
 
 use crate::{cli_peer, ids::NodeId, storage, tunnel_policy::ExposureSnapshot};
 
+mod messages;
+mod runtime;
+pub use messages::{
+    LEGACY_SETUP_FAILED, PEER_AT_CAPACITY, PEER_AUTHORIZATION_LAPSED, PEER_NOT_CONNECTED, PEER_NOT_YET_CONNECTED,
+    PEER_SESSION_FAILED, PEER_UPSTREAM_UNAVAILABLE,
+};
+pub use runtime::{ConnectionEvent, RelayRequesterCount, RelayRuntime};
+
 /// Filename of the private local-control socket inside protected state.
 pub const CONTROL_SOCKET_FILE_NAME: &str = "control.sock";
 pub const STARTUP_ID_ENV: &str = "SUPGANG_STARTUP_ID";
-/// Tunnel refusals that end on their own once the service reconnects the peer.
-pub const PEER_NOT_CONNECTED: &str = "the peer is not connected right now; Supgang keeps reconnecting on its own. Retry shortly, or check `supgang peers`";
-/// A peer this service has not connected since it started: Supgang dials it
-/// at the next shared retry boundary.
-pub const PEER_NOT_YET_CONNECTED: &str =
-    "the peer is not yet connected; Supgang dials it at its next retry round. Retry shortly, or check `supgang peers`";
-pub const PEER_AUTHORIZATION_LAPSED: &str = "the peer's session authorization has lapsed; Supgang renews it on its next contact. Retry shortly, or check `supgang peers`";
-pub const PEER_SESSION_FAILED: &str = "the session to the peer failed during tunnel setup; Supgang reconnects on its own. Retry shortly, or check `supgang peers`";
-/// Immediate refusal when the remote peer has no free per-peer or total tunnel slot.
-pub const PEER_AT_CAPACITY: &str =
-    "the peer has reached its tunnel limit; close idle sessions or raise its limit with `supgang tunnel-limits`";
-/// The peer exposes the service, but nothing on its loopback port accepted the
-/// connection: the target's own server is down or its listen backlog is full.
-pub const PEER_UPSTREAM_UNAVAILABLE: &str = "the peer exposes the service, but could not connect to its local server; check that the server on the peer is running and accepting connections";
-/// Older services send this ambiguous reply for both refusal and setup timeout; current services do not emit it.
-pub const LEGACY_SETUP_FAILED: &str =
-    "peer refused the service or service setup timed out; check target exposure and runtime version";
 
 pub fn startup_id() -> String {
     std::env::var(STARTUP_ID_ENV)
@@ -60,12 +51,17 @@ const REQUEST_TUNNEL_LIMITS: u8 = 10;
 const REQUEST_EXPOSURES: u8 = 11;
 const REQUEST_AGENT_SIGN: u8 = 12;
 const REQUEST_AGENT_KEYGEN: u8 = 13;
-const REQUEST_INVITE: u8 = 14;
-const REQUEST_PUBLISH: u8 = 15;
-const REQUEST_IMPORT: u8 = 16;
-const REQUEST_NAME_SET: u8 = 17;
-const REQUEST_ADVERTISE: u8 = 18;
-const REQUEST_UNADVERTISE: u8 = 19;
+const REQUEST_EXPOSE_TARGET: u8 = 14;
+const REQUEST_RELAY_GRANT: u8 = 15;
+const REQUEST_RELAY_REVOKE: u8 = 16;
+const REQUEST_RELAY_STATUS: u8 = 17;
+// 18 through 20 are taken by the gang-name requests.
+const REQUEST_INVITE: u8 = 21;
+const REQUEST_PUBLISH: u8 = 22;
+const REQUEST_IMPORT: u8 = 23;
+const REQUEST_NAME_SET: u8 = 24;
+const REQUEST_ADVERTISE: u8 = 25;
+const REQUEST_UNADVERTISE: u8 = 26;
 /// Largest request frame: a root operation carries at most a signed contact.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -105,6 +101,9 @@ pub enum ControlRequest {
     },
     /// Change an owner-approved loopback service; port zero removes exposure.
     Expose { name: [u8; 16], port: u16 },
+    /// Add or replace an exposure with any target and preamble setting.
+    /// Plain loopback exposures keep using `Expose`, which older services read.
+    ExposeTarget { exposure: crate::tunnel_policy::Exposure },
     /// Save tunnel admission and idle limits for the next start of the
     /// service, which the running service owns and would otherwise overwrite.
     TunnelLimits {
@@ -124,6 +123,10 @@ pub enum ControlRequest {
     Resolve(NodeId),
     /// Root-revoke exactly one stable peer identity.
     Revoke(NodeId),
+    /// Root-grant or remove one member's relay role (ADR 0016).
+    Relay(crate::relay_grant::GrantRequest),
+    /// Read this computer's live relay counters (ADR 0016).
+    RelayStatus,
     /// Root-authorize one verified join request; the reply carries the bundle.
     Invite {
         /// Exact joining-computer identity confirmed out of band.
@@ -234,21 +237,6 @@ pub struct ControlStatus {
     pub update_notice: Option<crate::release::UpdateNotice>,
 }
 
-/// One connection made or ended. It names the path's kind, never its address.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ConnectionEvent {
-    /// Unix seconds.
-    pub at: u64,
-    /// The peer's short fingerprint.
-    pub peer: String,
-    /// `connected` or `ended`.
-    pub event: String,
-    /// `private-ipv4`, `private-ipv6`, `internet-ipv4` or `internet-ipv6`.
-    pub path: String,
-    /// Why it ended; empty for a connection made.
-    pub reason: String,
-}
-
 fn legacy_connection_recovery() -> String {
     "remembered-addresses-only".to_owned()
 }
@@ -311,6 +299,18 @@ pub enum ControlReply {
         /// Current root revocation serial.
         serial: u64,
         /// Whether this request advanced the root snapshot.
+        changed: bool,
+    },
+    /// This computer's live relay counters.
+    RelayRuntime {
+        /// Counters and state at the time of the read.
+        value: RelayRuntime,
+    },
+    /// The relay-grant list after an owner change.
+    RelayGrants {
+        /// Serial of the held list; zero when none was ever issued.
+        serial: u64,
+        /// Whether this request issued a new serial.
         changed: bool,
     },
     /// A join request was root-authorized; the bundle is for the CLI to write.
@@ -611,6 +611,11 @@ fn validate_existing_socket_metadata(metadata: &fs::Metadata) -> Result<(), Cont
         return Err(ControlError::InsecurePermissions);
     }
     Ok(())
+}
+
+/// Refuses a local server socket whose process runs as another user.
+pub fn validate_server(stream: &UnixStream) -> Result<(), ControlError> {
+    validate_peer(stream)
 }
 
 #[cfg(target_os = "linux")]

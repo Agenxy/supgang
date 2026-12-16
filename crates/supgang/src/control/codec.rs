@@ -2,9 +2,15 @@
 
 use super::{
     ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_ADVERTISE, REQUEST_AGENT_KEYGEN,
-    REQUEST_AGENT_SIGN, REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSURES, REQUEST_IMPORT, REQUEST_INVITE,
-    REQUEST_MAGIC, REQUEST_NAME_SET, REQUEST_PEERS, REQUEST_PUBLISH, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE,
-    REQUEST_STATUS, REQUEST_TUNNEL_LIMITS, REQUEST_UNADVERTISE, REQUEST_UPDATE,
+    REQUEST_AGENT_SIGN, REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSE_TARGET, REQUEST_EXPOSURES, REQUEST_IMPORT,
+    REQUEST_INVITE, REQUEST_MAGIC, REQUEST_NAME_SET, REQUEST_PEERS, REQUEST_PUBLISH, REQUEST_RELAY_GRANT,
+    REQUEST_RELAY_REVOKE, REQUEST_RELAY_STATUS, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS,
+    REQUEST_TUNNEL_LIMITS, REQUEST_UNADVERTISE, REQUEST_UPDATE,
+};
+use crate::{
+    caller_preamble::PreambleVersion,
+    relay_grant::GrantRequest,
+    tunnel_policy::{Exposure, ExposureTarget, UnixTarget},
 };
 use crate::{
     contact::MAX_CONTACT_BYTES,
@@ -166,6 +172,10 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
             bytes.extend_from_slice(&name);
             bytes.extend_from_slice(&port.to_be_bytes());
         }
+        ControlRequest::ExposeTarget { exposure } => {
+            bytes.push(REQUEST_EXPOSE_TARGET);
+            encode_exposure(&exposure, &mut bytes);
+        }
         ControlRequest::TunnelLimits {
             per_peer,
             total,
@@ -178,6 +188,7 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
         }
         ControlRequest::Restart => bytes.push(REQUEST_RESTART),
         ControlRequest::Exposures => bytes.push(REQUEST_EXPOSURES),
+        ControlRequest::RelayStatus => bytes.push(REQUEST_RELAY_STATUS),
         ControlRequest::Status => bytes.push(REQUEST_STATUS),
         ControlRequest::Peers => bytes.push(REQUEST_PEERS),
         ControlRequest::Resolve(node_id) => {
@@ -186,6 +197,22 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
         }
         ControlRequest::Revoke(node_id) => {
             bytes.push(REQUEST_REVOKE);
+            bytes.extend_from_slice(node_id.as_bytes());
+        }
+        ControlRequest::Relay(GrantRequest::Grant {
+            node_id,
+            days,
+            max_flows,
+            max_mbit,
+        }) => {
+            bytes.push(REQUEST_RELAY_GRANT);
+            bytes.extend_from_slice(node_id.as_bytes());
+            bytes.extend_from_slice(&days.to_be_bytes());
+            bytes.extend_from_slice(&max_flows.to_be_bytes());
+            bytes.extend_from_slice(&max_mbit.to_be_bytes());
+        }
+        ControlRequest::Relay(GrantRequest::Revoke(node_id)) => {
+            bytes.push(REQUEST_RELAY_REVOKE);
             bytes.extend_from_slice(node_id.as_bytes());
         }
         ControlRequest::Update { target, digest } => {
@@ -354,6 +381,13 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
                 port: u16::from_be_bytes(port),
             })
         }
+        REQUEST_EXPOSE_TARGET => Ok(ControlRequest::ExposeTarget {
+            exposure: decode_exposure(
+                bytes
+                    .get(REQUEST_MAGIC.len() + 1..)
+                    .ok_or(ControlError::InvalidRequest)?,
+            )?,
+        }),
         REQUEST_TUNNEL_LIMITS if bytes.len() == REQUEST_MAGIC.len() + 1 + 8 => {
             let field = |range: std::ops::Range<usize>| bytes.get(range).ok_or(ControlError::InvalidRequest);
             let per_peer = u16::from_be_bytes(field(9..11)?.try_into().map_err(|_| ControlError::InvalidRequest)?);
@@ -367,6 +401,7 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
         }
         REQUEST_RESTART if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Restart),
         REQUEST_EXPOSURES if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Exposures),
+        REQUEST_RELAY_STATUS if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::RelayStatus),
         REQUEST_STATUS if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Status),
         REQUEST_PEERS if bytes.len() == REQUEST_MAGIC.len() + 1 => Ok(ControlRequest::Peers),
         REQUEST_RESOLVE if bytes.len() == REQUEST_MAGIC.len() + 1 + 32 => {
@@ -384,6 +419,31 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
                 .try_into()
                 .map_err(|_| ControlError::InvalidRequest)?;
             Ok(ControlRequest::Revoke(NodeId::from_bytes(raw)))
+        }
+        REQUEST_RELAY_GRANT if bytes.len() == REQUEST_MAGIC.len() + 1 + 38 => {
+            let field = |range: std::ops::Range<usize>| bytes.get(range).ok_or(ControlError::InvalidRequest);
+            let node = field(9..41)?.try_into().map_err(|_| ControlError::InvalidRequest)?;
+            let short = |range| -> Result<u16, ControlError> {
+                Ok(u16::from_be_bytes(
+                    field(range)?.try_into().map_err(|_| ControlError::InvalidRequest)?,
+                ))
+            };
+            let request = GrantRequest::Grant {
+                node_id: NodeId::from_bytes(node),
+                days: short(41..43)?,
+                max_flows: short(43..45)?,
+                max_mbit: short(45..47)?,
+            };
+            request.validate().map_err(|_| ControlError::InvalidRequest)?;
+            Ok(ControlRequest::Relay(request))
+        }
+        REQUEST_RELAY_REVOKE if bytes.len() == REQUEST_MAGIC.len() + 1 + 32 => {
+            let raw = bytes
+                .get(REQUEST_MAGIC.len() + 1..)
+                .ok_or(ControlError::InvalidRequest)?
+                .try_into()
+                .map_err(|_| ControlError::InvalidRequest)?;
+            Ok(ControlRequest::Relay(GrantRequest::Revoke(NodeId::from_bytes(raw))))
         }
         REQUEST_UPDATE if bytes.len() == REQUEST_MAGIC.len() + 1 + 64 => {
             let target = bytes
@@ -404,4 +464,60 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
         REQUEST_INVITE..=REQUEST_UNADVERTISE => decode_root(command, bytes.get(HEADER..).unwrap_or(&[])),
         _ => Err(ControlError::InvalidRequest),
     }
+}
+
+const TARGET_LOOPBACK: u8 = 1;
+const TARGET_UNIX: u8 = 2;
+const PREAMBLE_OFF: u8 = 0;
+const PREAMBLE_V1: u8 = 1;
+
+/// Name (16), target kind (1), preamble (1), port (2, zero for a socket),
+/// path length (1) and at most `unix_target::MAX_PATH_BYTES` path bytes.
+fn encode_exposure(exposure: &Exposure, bytes: &mut Vec<u8>) {
+    bytes.extend_from_slice(&crate::tunnel_policy::encoded_name(&exposure.name));
+    let (kind, port, path) = match &exposure.target {
+        ExposureTarget::Loopback(port) => (TARGET_LOOPBACK, *port, ""),
+        ExposureTarget::Unix(path) => (TARGET_UNIX, 0, path.as_str()),
+    };
+    bytes.push(kind);
+    bytes.push(match exposure.identity_preamble {
+        None => PREAMBLE_OFF,
+        Some(PreambleVersion::V1) => PREAMBLE_V1,
+    });
+    bytes.extend_from_slice(&port.to_be_bytes());
+    bytes.push(u8::try_from(path.len()).unwrap_or(0));
+    bytes.extend_from_slice(path.as_bytes());
+}
+
+fn decode_exposure(bytes: &[u8]) -> Result<Exposure, ControlError> {
+    let name: [u8; 16] = bytes
+        .get(..16)
+        .ok_or(ControlError::InvalidRequest)?
+        .try_into()
+        .map_err(invalid)?;
+    let name = crate::tunnel_policy::decoded_name(name).map_err(invalid)?;
+    let field = |index: usize| bytes.get(index).copied().ok_or(ControlError::InvalidRequest);
+    let preamble = match field(17)? {
+        PREAMBLE_OFF => None,
+        PREAMBLE_V1 => Some(PreambleVersion::V1),
+        _ => return Err(ControlError::InvalidRequest),
+    };
+    let port = u16::from_be_bytes([field(18)?, field(19)?]);
+    let path = bytes.get(21..).ok_or(ControlError::InvalidRequest)?;
+    if path.len() != usize::from(field(20)?) {
+        return Err(ControlError::InvalidRequest);
+    }
+    let target = match field(16)? {
+        TARGET_LOOPBACK if port != 0 && path.is_empty() => ExposureTarget::Loopback(port),
+        TARGET_UNIX if port == 0 => {
+            let path = std::str::from_utf8(path).map_err(invalid)?;
+            ExposureTarget::Unix(UnixTarget::new(path).map_err(invalid)?)
+        }
+        _ => return Err(ControlError::InvalidRequest),
+    };
+    Ok(Exposure {
+        name,
+        target,
+        identity_preamble: preamble,
+    })
 }

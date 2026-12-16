@@ -66,6 +66,24 @@ pub(super) async fn superseded(
     offered: &Connection,
 ) -> Option<Superseded> {
     let existing = registered.get(&peer)?;
+    let relayed = |connection: &Connection| crate::relay_flow::socket::is_flow_address(connection.remote_address());
+    // A direct path replaces a relayed one even while the relay works; a
+    // relayed path replaces a direct one only when the direct one is gone.
+    match (relayed(existing), relayed(offered)) {
+        (true, false) => {
+            return Some(Superseded {
+                id: existing.stable_id(),
+                old_live: existing.close_reason().is_none(),
+            });
+        }
+        (false, true) => {
+            return (!is_live(existing).await).then(|| Superseded {
+                id: existing.stable_id(),
+                old_live: existing.close_reason().is_none(),
+            });
+        }
+        _ => {}
+    }
     let canonical = |address: SocketAddr| crate::candidate::canonical_socket_address(address);
     if canonical(existing.remote_address()) == canonical(offered.remote_address()) {
         // A simultaneous dial on the same path keeps the live registered

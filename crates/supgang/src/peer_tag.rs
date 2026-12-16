@@ -54,6 +54,7 @@ const RESERVED_TAGS: &[&str] = &[
     "name",
     "peers",
     "publish",
+    "relay",
     "resolve",
     "revoke",
     "run",
