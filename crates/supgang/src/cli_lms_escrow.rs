@@ -381,11 +381,7 @@ pub fn dispatch_offline(cli: &crate::cli_args::Cli, output: &mut dyn Write, erro
                 error,
             ))
         }
-        Command::LmsShareCheckMedium {
-            medium,
-            age_identity,
-            receipt,
-        } => {
+        Command::LmsShareCheckMedium(args) => {
             if cli.state_dir.is_some() || cli.peer.is_some() {
                 return Some(render_error(
                     cli.json,
@@ -395,12 +391,7 @@ pub fn dispatch_offline(cli: &crate::cli_args::Cli, output: &mut dyn Write, erro
                 ));
             }
             Some(crate::cli_lms_share_ceremony::medium_check::run(
-                medium,
-                age_identity,
-                receipt,
-                cli.json,
-                output,
-                error,
+                args, cli.json, output, error,
             ))
         }
         Command::LmsShareVerify {

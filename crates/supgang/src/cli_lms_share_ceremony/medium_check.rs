@@ -6,8 +6,13 @@
 //! recombines before wrapping, and age's AEAD makes a share that decrypts
 //! byte-identical to the one wrapped, so no second identity is needed here.
 
-use std::{io::Write, path::Path, process::ExitCode};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
+use clap::Args;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -25,6 +30,20 @@ use crate::{
 /// Public output schema of a medium check.
 pub const CHECK_SCHEMA: &str = "supgang.nc0-lms-share-medium-check/v1";
 const MAX_RECEIPT: usize = 64 * 1024;
+
+/// Arguments of `lms-share-check-medium`.
+#[derive(Args, Clone, Debug)]
+pub struct MediumCheckArgs {
+    /// Directory of the medium to check.
+    #[arg(long = "medium", value_name = "DIR")]
+    pub medium: PathBuf,
+    /// This custody host's age X25519 identity file (`age-keygen` output, mode 0600).
+    #[arg(long = "age-identity", value_name = "FILE")]
+    pub age_identity: PathBuf,
+    /// The ceremony's canonical JSON receipt.
+    #[arg(long = "receipt", value_name = "FILE")]
+    pub receipt: PathBuf,
+}
 
 #[derive(Deserialize)]
 struct ReceiptShare {
@@ -270,15 +289,9 @@ pub(super) fn run_check(
 }
 
 /// Command entry: no terminal is needed because nothing is prompted.
-pub fn run(
-    medium_dir: &Path,
-    identity_path: &Path,
-    receipt_path: &Path,
-    json: bool,
-    output: &mut dyn Write,
-    error: &mut dyn Write,
-) -> ExitCode {
-    let result = disable_core_dumps().and_then(|()| run_check(medium_dir, identity_path, receipt_path, json, output));
+pub fn run(args: &MediumCheckArgs, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
+    let result =
+        disable_core_dumps().and_then(|()| run_check(&args.medium, &args.age_identity, &args.receipt, json, output));
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => render_error(json, &problem, output, error),
