@@ -411,6 +411,20 @@ async fn handle_control(
         ControlRequest::Restart => {
             Some(restart_reply(view.instance_id, view.restart_requested, is_supervised())).into_unchanged()
         }
+        ControlRequest::GangNameSet { name, target, replace } => {
+            let update = crate::gang_name::GangNameUpdate::Set {
+                name: name.clone(),
+                node_id: *target,
+                replace: *replace,
+            };
+            let (reply, changed) = gang_name_from_control(local_state, &update)?;
+            (Some(reply), changed)
+        }
+        ControlRequest::GangNameRemove(name) => {
+            let update = crate::gang_name::GangNameUpdate::Remove { name: name.clone() };
+            let (reply, changed) = gang_name_from_control(local_state, &update)?;
+            (Some(reply), changed)
+        }
         ControlRequest::Revoke(node_id) => {
             let (reply, changed) = revoke_from_control(local_state, directory, active, view.draining, *node_id)?;
             (Some(reply), changed)
@@ -442,6 +456,7 @@ async fn handle_control(
         | ControlRequest::Resolve(_)
         | ControlRequest::Exposures
         | ControlRequest::RelayStatus
+        | ControlRequest::GangNames
         | ControlRequest::Connect { .. }
         | ControlRequest::AgentSign { .. }
         | ControlRequest::AgentKeygen { .. } => None.into_unchanged(),
@@ -561,6 +576,46 @@ fn revoke_from_control(
         },
         changed,
     ))
+}
+
+/// Applies one root gang-name change. Propagation to other members follows
+/// from the service loop publishing the new map to every session.
+fn gang_name_from_control(
+    local_state: &mut LocalState,
+    update: &crate::gang_name::GangNameUpdate,
+) -> Result<(ControlReply, bool), ServiceError> {
+    let result = unix_time().and_then(|now| local_state.update_gang_names(update, now).map_err(ServiceError::from));
+    match result {
+        Ok((signed, changed)) => Ok((gang_name_reply(signed.as_ref(), update, changed), false)),
+        Err(error) if authoritative_persistence_failed(&error) => Err(error),
+        Err(error) => Ok((
+            ControlReply::Error {
+                code: None,
+                message: error.to_string(),
+            },
+            false,
+        )),
+    }
+}
+
+/// The reply both the running service and the offline CLI path give.
+fn gang_name_reply(
+    signed: Option<&crate::gang_name::SignedGangNameMap>,
+    update: &crate::gang_name::GangNameUpdate,
+    changed: bool,
+) -> ControlReply {
+    let name = match update {
+        crate::gang_name::GangNameUpdate::Set { name, .. } | crate::gang_name::GangNameUpdate::Remove { name } => name,
+    };
+    ControlReply::GangNameChanged {
+        name: name.to_string(),
+        node_id: signed
+            .and_then(|signed| signed.map.get(name))
+            .and_then(|entry| entry.node_id)
+            .map(|node_id| node_id.to_string()),
+        serial: signed.map_or(0, |signed| signed.map.serial),
+        changed,
+    }
 }
 
 const fn authoritative_persistence_failed(error: &ServiceError) -> bool {

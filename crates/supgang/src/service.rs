@@ -37,6 +37,7 @@ mod contact_state;
 mod draining;
 mod events;
 mod fresh_peers;
+mod gang_names;
 mod gateway_reachability;
 mod history;
 mod interface_refresh;
@@ -329,6 +330,9 @@ async fn service_loop(
     )?;
     update_context.relay = Some(relay_path.clone());
     let _relay_guard = relay_path.start_guard();
+    let gang_share = gang_names::channel(local_state);
+    update_context.gang_names = Some(Arc::clone(&gang_share));
+    let mut gang_fetches = gang_names::GangNameFetches::new();
     let mut tunnel_tasks = tokio::task::JoinSet::new();
     let mut sign_tasks = tokio::task::JoinSet::new();
     let mut update_delivery = UpdateDeliveryQueue::open(state_directory, unix_time()?)?;
@@ -432,6 +436,8 @@ async fn service_loop(
                 local_release: &config.release_identity,
                 release_log: &mut release_log,
                 relay_grants: &relay_grants,
+                gang_fetches: &mut gang_fetches,
+                gang_share: &gang_share,
             },
         )?;
         reap_ready_tasks(&mut actor_tasks)?;

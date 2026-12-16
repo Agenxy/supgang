@@ -328,6 +328,27 @@ Names are signed human labels, not authorization identities. Supgang accepts por
 and always shows a short stable fingerprint beside them. Duplicate names are allowed on the wire,
 but ambiguous CLI selection fails closed and asks for the fingerprint.
 
+## Give computers gang names
+
+A computer's own name is a claim its device signs. A gang name is a name the owner assigns with the
+hive root, identical on every member, so a service can be addressed as
+`supgang+http://<gang-name>/<service>`:
+
+```text
+supgang gang-name set nas "Home B"
+supgang gang-name set nas office-mac --replace
+supgang gang-name remove nas
+supgang gang-names
+```
+
+A gang name is a DNS label: 1-63 characters of `a-z`, `0-9` and `-`. One name names one computer,
+and a computer holds at most one name; moving either needs `--replace`. Setting one needs the
+computer that holds root authority, as `invite` and `revoke` do. Members learn the change over their
+authenticated sessions. In `resolve`, `connect`, `forward`, and the MCP `resolve` tool an exact gang
+name wins over every computer name, tag, and partial match. A removed name, or one bound to a
+revoked computer, is refused rather than matched to anything else. See
+[ADR 0014](docs/architecture/0014-gang-names.md).
+
 ## Advertise the services a computer runs
 
 Other software on a member can be found through the same signed record: a short service name,
@@ -581,8 +602,10 @@ for a synchronized UDP attempt. A reachable user-owned anchor makes that path pr
 NATs, blocked UDP, or simultaneous loss of every known edge can still defeat direct reconnection;
 Supgang has no third-party service that can bypass that cut.
 
-`resolve` accepts a computer name, local tag, significant partial match, fingerprint prefix of at
-least eight characters, or the full node ID. Selection fails when multiple peers match. It returns
+`resolve` accepts a gang name, computer name, local tag, significant partial match, fingerprint
+prefix of at least eight characters, or the full node ID. An exact gang name is tried first; a
+removed gang name, or one bound to a revoked computer, is refused rather than matched to anything
+else. Selection fails when multiple peers match. It returns
 addresses only while the signed record is fresh, non-conflicting, and non-revoked.
 
 ## Use Supgang from an MCP client
@@ -590,8 +613,8 @@ addresses only while the signed record is fresh, non-conflicting, and non-revoke
 Supgang exposes three bounded, read-only tools over newline-delimited standard I/O:
 
 - `fleet` returns this computer and every known peer with complete signed address candidates;
-- `resolve` selects one peer by name, local tag, significant partial match, shown fingerprint, or
-  stable node ID;
+- `resolve` selects one peer by gang name, name, local tag, significant partial match, shown
+  fingerprint, or stable node ID;
 - `status` returns the local identity and service state without returning secret keys.
 
 Register the installed binary with Codex:

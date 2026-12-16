@@ -16,6 +16,12 @@ All notable project changes are recorded here.
   every switched-off member, and `connect` calls a peer never connected since start "not yet
   connected" rather than "reconnecting". A `connect` from an older CLI does not know that message and
   fails at once instead of waiting; the CLI and the service ship as one binary.
+- Add owner-assigned gang names (ADR 0014): `supgang gang-name set|remove` root-signs a DNS-label name
+  for one member, `supgang gang-names` lists them, and the signed map reaches every running member over
+  authenticated sessions. An exact gang name wins in `resolve`, `connect`, `forward` and MCP `resolve`; a
+  removed name or one bound to a revoked computer is refused, never fuzzily matched elsewhere. Other
+  selectors resolve as before. `peers`, `resolve` and MCP gain `gang_name`; `peers` is
+  `supgang.peers/v7`. The MCP `resolve` peer may now be one character long.
 - Build the member-relay data path (ADR 0016, part 2). After two failed retry rounds for an
   unreachable member, a member tries one relayed attempt through a directly connected member that
   holds a current grant, rotating among such members. The relay splices two authenticated streams

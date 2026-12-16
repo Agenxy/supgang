@@ -452,7 +452,7 @@ fn contact_import_and_explicit_resolution_are_end_to_end() -> Result<(), Box<dyn
     assert_eq!(resolved_tag.get("tags"), Some(&serde_json::json!(["home"])));
     assert_dibs_resolved(&resolved_tag);
     let listed = run_json(&["supgang", "--json", "--state-dir", founder_text])?;
-    assert_eq!(listed.get("schema"), Some(&serde_json::json!("supgang.peers/v6")));
+    assert_eq!(listed.get("schema"), Some(&serde_json::json!("supgang.peers/v7")));
     assert!(
         listed
             .get("this_computer")

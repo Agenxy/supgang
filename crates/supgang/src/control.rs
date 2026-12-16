@@ -24,7 +24,7 @@ pub use messages::{
     LEGACY_SETUP_FAILED, PEER_AT_CAPACITY, PEER_AUTHORIZATION_LAPSED, PEER_NOT_CONNECTED, PEER_NOT_YET_CONNECTED,
     PEER_SESSION_FAILED, PEER_UPSTREAM_UNAVAILABLE,
 };
-pub use runtime::{ConnectionEvent, RelayRequesterCount, RelayRuntime};
+pub use runtime::{ConnectionEvent, ControlStatus, RelayRequesterCount, RelayRuntime};
 
 /// Filename of the private local-control socket inside protected state.
 pub const CONTROL_SOCKET_FILE_NAME: &str = "control.sock";
@@ -55,7 +55,9 @@ const REQUEST_EXPOSE_TARGET: u8 = 14;
 const REQUEST_RELAY_GRANT: u8 = 15;
 const REQUEST_RELAY_REVOKE: u8 = 16;
 const REQUEST_RELAY_STATUS: u8 = 17;
-// 18 through 20 are taken by the gang-name requests.
+const REQUEST_GANG_NAME_SET: u8 = 18;
+const REQUEST_GANG_NAME_REMOVE: u8 = 19;
+const REQUEST_GANG_NAMES: u8 = 20;
 const REQUEST_INVITE: u8 = 21;
 const REQUEST_PUBLISH: u8 = 22;
 const REQUEST_IMPORT: u8 = 23;
@@ -113,6 +115,8 @@ pub enum ControlRequest {
     },
     /// Read the running exposure policy and effective admission ceiling.
     Exposures,
+    /// Read the verified owner-assigned gang names.
+    GangNames,
     /// Restart an installed supervisor payload, available only to the local owner.
     Restart,
     /// Return non-secret service and identity status.
@@ -127,6 +131,17 @@ pub enum ControlRequest {
     Relay(crate::relay_grant::GrantRequest),
     /// Read this computer's live relay counters (ADR 0016).
     RelayStatus,
+    /// Root-sign a gang name for exactly one member.
+    GangNameSet {
+        /// Canonical gang name.
+        name: crate::gang_name::GangName,
+        /// Exact member to bind.
+        target: NodeId,
+        /// Allow moving the name or renaming the member.
+        replace: bool,
+    },
+    /// Root-sign the removal of one gang name.
+    GangNameRemove(crate::gang_name::GangName),
     /// Root-authorize one verified join request; the reply carries the bundle.
     Invite {
         /// Exact joining-computer identity confirmed out of band.
@@ -181,71 +196,10 @@ impl ControlRequest {
                 | Self::Advertise { .. }
                 | Self::Unadvertise { .. }
                 | Self::Relay(_)
+                | Self::GangNameSet { .. }
+                | Self::GangNameRemove(_)
         )
     }
-}
-
-/// Non-secret status returned by a running service.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ControlStatus {
-    /// Version compiled into the running executable.
-    #[serde(default)]
-    pub version: String,
-    /// Source commit compiled into the running executable (40 hex or `"unknown"`).
-    #[serde(default)]
-    pub commit: String,
-    /// Operating-system process serving this response.
-    #[serde(default)]
-    pub process_id: u32,
-    /// Supervisor challenge for this specific child startup; not a credential.
-    #[serde(default)]
-    pub startup_id: String,
-    /// Random identifier for this running process, used to observe a completed restart.
-    #[serde(default)]
-    pub instance_id: String,
-    /// Whether a supervisor will restore this payload after a local restart request.
-    #[serde(default)]
-    pub restart_supported: bool,
-    /// Device-signed human label.
-    pub name: String,
-    /// Hive identifier.
-    pub hive_id: String,
-    /// This device's stable identifier.
-    pub node_id: String,
-    /// Actual bound QUIC socket.
-    pub listen: String,
-    /// Number of currently authenticated neighbors.
-    pub active_peers: usize,
-    /// Number of cryptographically known peer records.
-    pub known_peers: usize,
-    /// Current local-gateway mapping state.
-    pub router_mapping: String,
-    /// Honest summary of this computer's advertised Internet path.
-    pub internet_reachability: String,
-    /// Automatic connection recovery methods available in this runtime.
-    #[serde(default = "legacy_connection_recovery")]
-    pub connection_recovery: String,
-    /// Runtime role selected by the local owner.
-    #[serde(default = "device_mode")]
-    pub mode: String,
-    /// Number of root-authorized hive members.
-    pub member_count: usize,
-    /// Number of verified authoritative state events.
-    pub event_count: usize,
-    /// The most recent connections made and ended, oldest first; bounded.
-    #[serde(default)]
-    pub recent_connections: Vec<ConnectionEvent>,
-    /// Advisory release awareness from live authenticated peers; never triggers an update.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update_notice: Option<crate::release::UpdateNotice>,
-}
-
-fn legacy_connection_recovery() -> String {
-    "remembered-addresses-only".to_owned()
-}
-
-fn device_mode() -> String {
-    "device".to_owned()
 }
 
 /// Versioned response from the local service.
@@ -290,6 +244,11 @@ pub enum ControlReply {
         /// Stable CLI peer result.
         value: cli_peer::PeersOutput,
     },
+    /// Verified owner-assigned gang names.
+    GangNames {
+        /// Stable CLI gang-name list.
+        value: crate::cli_peer_types::GangNamesOutput,
+    },
     /// Explicit address resolution.
     Resolve {
         /// Stable CLI resolution result.
@@ -314,6 +273,17 @@ pub enum ControlReply {
         /// Serial of the held list; zero when none was ever issued.
         serial: u64,
         /// Whether this request issued a new serial.
+        changed: bool,
+    },
+    /// Root gang-name change result.
+    GangNameChanged {
+        /// Canonical gang name.
+        name: String,
+        /// Bound member, or absent once removed.
+        node_id: Option<String>,
+        /// Current root gang-name map serial.
+        serial: u64,
+        /// Whether this request advanced the root map.
         changed: bool,
     },
     /// A join request was root-authorized; the bundle is for the CLI to write.

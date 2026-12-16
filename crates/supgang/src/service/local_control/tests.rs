@@ -637,3 +637,5 @@ fn disconnected_peer_update_is_durable_instead_of_timing_dependent() -> Result<(
     );
     Ok(())
 }
+
+mod gang_names;

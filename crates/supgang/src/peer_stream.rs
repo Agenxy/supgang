@@ -19,6 +19,9 @@ pub enum StreamKind {
     /// A relayed flow (ADR 0016): requester to relay, or relay to target.
     /// Opened only toward a peer that announced relay-grant support.
     Relay = 7,
+    /// Fetch of the peer's root-signed gang-name map, opened only towards a
+    /// peer that announced one, so an older peer never receives it.
+    GangNames = 8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -52,6 +55,7 @@ pub async fn accept(connection: &Connection) -> Result<(StreamKind, SendStream, 
         [0, 1, 5] => StreamKind::AgentKeygen,
         [0, 1, 6] => StreamKind::RelayGrants,
         [0, 1, 7] => StreamKind::Relay,
+        [0, 1, 8] => StreamKind::GangNames,
         _ => return Err(StreamError::Invalid),
     };
     Ok((kind, send, receive))
@@ -74,5 +78,6 @@ mod tests {
         assert_eq!(header(StreamKind::AgentKeygen), [0, 1, 5]);
         assert_eq!(header(StreamKind::RelayGrants), [0, 1, 6]);
         assert_eq!(header(StreamKind::Relay), [0, 1, 7]);
+        assert_eq!(header(StreamKind::GangNames), [0, 1, 8]);
     }
 }

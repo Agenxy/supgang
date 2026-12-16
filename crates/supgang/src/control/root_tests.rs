@@ -96,10 +96,21 @@ fn root_requests_round_trip_canonically_within_the_request_bound() -> Result<(),
         assert!(matches!(decode_request(&truncated), Err(ControlError::InvalidRequest)));
     }
     assert_eq!(commands, [21, 22, 23, 24, 25, 26].map(Some));
-    // Relay grant changes share the one slot; reads and the emergency
+    // Relay grant and gang-name changes share the one slot; reads and the emergency
     // revocation path do not.
     let member = NodeId::from_bytes([1; 32]);
-    assert!(ControlRequest::Relay(crate::relay_grant::GrantRequest::Revoke(member)).is_root_operation());
+    let gang = crate::gang_name::GangName::parse("lab")?;
+    for request in [
+        ControlRequest::Relay(crate::relay_grant::GrantRequest::Revoke(member)),
+        ControlRequest::GangNameSet {
+            name: gang.clone(),
+            target: member,
+            replace: false,
+        },
+        ControlRequest::GangNameRemove(gang),
+    ] {
+        assert!(request.is_root_operation());
+    }
     for request in [
         ControlRequest::Status,
         ControlRequest::RelayStatus,
