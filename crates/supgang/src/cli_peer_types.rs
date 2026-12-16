@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 pub struct PeerRow {
     pub name: String,
     pub name_source: String,
+    /// Owner-assigned, root-signed gang name; never a name the computer
+    /// claimed for itself. Absent when the owner assigned none. A boxed `str`
+    /// keeps the peers control reply within its size budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gang_name: Option<Box<str>>,
     /// Local nicknames, never signed by or synchronized with the peer.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -204,6 +209,10 @@ pub struct ResolveOutput {
     pub status: String,
     pub node_id: String,
     pub name: String,
+    /// Owner-assigned, root-signed gang name; never a name the computer
+    /// claimed for itself. Absent when the owner assigned none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gang_name: Option<String>,
     /// Local nicknames, never signed by or synchronized with the peer.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -226,4 +235,26 @@ impl From<&crate::record::ServiceAdvert> for ServiceRow {
             key_pin: advert.key_pin_hex(),
         }
     }
+}
+
+/// Every owner-assigned gang name in the verified root-signed map.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GangNamesOutput {
+    pub schema: String,
+    pub status: String,
+    /// Root map serial; 0 when the owner never assigned a gang name.
+    pub serial: u64,
+    pub issued_at: Option<u64>,
+    pub names: Vec<GangNameRow>,
+}
+
+/// One gang name and what a selector does with it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GangNameRow {
+    pub name: String,
+    /// `bound`, `revoked` (bound to a revoked computer, refused), or
+    /// `removed` (reserved, refused).
+    pub status: String,
+    pub node_id: Option<String>,
+    pub fingerprint: Option<String>,
 }

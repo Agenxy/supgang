@@ -12,6 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{protocol, transport::BoundedStdio};
 
+mod gang_name_schema;
 mod schema;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -255,7 +256,7 @@ async fn modern_tool_calls_without_initialize_are_strict_and_return_structured_l
                 "tools/call",
                 &json!({"name": "status", "arguments": {"write": true}}),
             ),
-            request_2026(3, "tools/call", &json!({"name": "resolve", "arguments": {"peer": "x"}})),
+            request_2026(3, "tools/call", &json!({"name": "resolve", "arguments": {"peer": ""}})),
         ],
     )
     .await?;

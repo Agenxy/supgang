@@ -10,6 +10,7 @@ use crate::{
     candidate::{CandidateKind, CandidateTransport, EndpointCandidate},
     contact::{MAX_CONTACT_BYTES, PeerContact, decode_contact, encode_contact},
     endpoint_config::EndpointConfig,
+    gang_name::GangNameBook,
     ids::NodeId,
     network::InterfaceNetwork,
     peer_directory::{ImportDecision, PeerDirectory},
@@ -20,11 +21,17 @@ use crate::{
 
 pub use crate::cli_peer_types::{PeerRow, PeersOutput, ResolveOutput, ResolvedCandidate, ServiceRow};
 
+/// Peer summary schema; v7 added the owner-assigned `gang_name` and each
+/// connection's `route` (direct or relayed).
+pub const PEERS_SCHEMA: &str = "supgang.peers/v7";
+
 mod resolution;
+mod selector;
 
 #[cfg(test)]
 use resolution::resolved_candidates;
 use resolution::{resolved_peer_candidates, resolved_with_preference};
+pub use selector::{resolve_peer_selector, resolve_selector_from_rows, selector_matches_from_rows};
 
 /// Machine-readable result of publishing this computer's signed contact.
 #[derive(Debug, Serialize)]
@@ -44,15 +51,6 @@ pub struct ImportOutput {
     pub status: &'static str,
     pub node_id: String,
     pub decision: &'static str,
-}
-
-/// One exact or significant local selector match in descending relevance.
-#[derive(Clone, Debug, Serialize)]
-pub struct PeerSelectorMatch {
-    pub node_id: NodeId,
-    pub score: u8,
-    pub matched_by: &'static str,
-    pub exact: bool,
 }
 
 pub fn publish(
@@ -161,6 +159,7 @@ pub fn peers_read_only(state_directory: &Path) -> Result<PeersOutput, String> {
     .map_err(|error| error.to_string())?;
     let mut result = peers_from_directory(&directory, &root_key, unix_time()?, this_computer);
     apply_tags(state_directory, &mut result)?;
+    apply_gang_names(&book_from_state(&local_state), &mut result);
     Ok(result)
 }
 
@@ -177,12 +176,15 @@ pub fn resolve_read_only(state_directory: &Path, selector: &str) -> Result<Resol
     let mut rows = peer_rows_from_directory(&directory, &local_state.identity().root_verifying_key, unix_time()?);
     rows.push(stopped_local_row_read_only(state_directory, &local_state)?);
     apply_tags_to_rows(state_directory, &mut rows)?;
-    let node_id = resolve_selector_from_rows(&rows, selector)?;
+    let book = book_from_state(&local_state);
+    apply_gang_names_to_rows(&book, &mut rows);
+    let node_id = resolve_peer_selector(&rows, &book, selector)?;
     if node_id == local_state.identity().device.node_id() {
         return Err("this computer's service is stopped; start it to resolve its advertised addresses".to_owned());
     }
     let mut result = resolve_from_directory(&directory, node_id, unix_time()?)?;
     apply_tags_to_resolve(state_directory, &mut result)?;
+    apply_gang_name_to_resolve(&book, &mut result);
     Ok(result)
 }
 
@@ -193,7 +195,7 @@ pub fn peers_from_directory(
     this_computer: PeerRow,
 ) -> PeersOutput {
     PeersOutput {
-        schema: "supgang.peers/v6".to_owned(),
+        schema: PEERS_SCHEMA.to_owned(),
         status: "ok".to_owned(),
         this_computer: Some(this_computer),
         peers: peer_rows_from_directory(directory, root_key, now),
@@ -229,6 +231,7 @@ fn peer_rows_from_directory(directory: &PeerDirectory, root_key: &VerifyingKey, 
             PeerRow {
                 name,
                 name_source: name_source.to_owned(),
+                gang_name: None,
                 tags: Vec::new(),
                 fingerprint: short_fingerprint(*node_id),
                 node_id: node_id.to_string(),
@@ -264,6 +267,7 @@ pub fn running_local_row(contact: &PeerContact, directory: &PeerDirectory, now: 
             ToString::to_string,
         ),
         name_source: "device-signed".to_owned(),
+        gang_name: None,
         tags: Vec::new(),
         fingerprint: short_fingerprint(record.node_id),
         node_id: record.node_id.to_string(),
@@ -295,6 +299,7 @@ pub fn resolve_local(contact: &PeerContact) -> ResolveOutput {
         status: "ok".to_owned(),
         node_id: record.node_id.to_string(),
         name,
+        gang_name: None,
         tags: Vec::new(),
         fingerprint: short_fingerprint(record.node_id),
         generation: record.generation,
@@ -329,6 +334,7 @@ pub fn resolve_from_directory(directory: &PeerDirectory, node_id: NodeId, now: u
         status: "ok".to_owned(),
         node_id: node_id.to_string(),
         name,
+        gang_name: None,
         tags: Vec::new(),
         fingerprint: short_fingerprint(node_id),
         generation: record.generation,
@@ -340,191 +346,77 @@ pub fn resolve_from_directory(directory: &PeerDirectory, node_id: NodeId, now: u
     })
 }
 
-/// Resolves an exact or uniquely significant peer selector.
-pub fn resolve_selector_from_rows(rows: &[PeerRow], selector: &str) -> Result<NodeId, String> {
-    let candidates = selector_matches_from_rows(rows, selector)?;
-    match candidates.as_slice() {
-        [selected] => Ok(selected.node_id),
-        [] => Err("no known peer significantly matches that name, tag, or fingerprint".to_owned()),
-        _ => Err(format!(
-            "{} peers match; run `supgang {selector}` to inspect them, then use a tag or fingerprint",
-            candidates.len()
-        )),
-    }
+/// Reads the verified gang names and revocations from local authority state.
+///
+/// # Errors
+///
+/// Returns state that fails replay or verification.
+pub fn gang_name_book(state_directory: &Path) -> Result<GangNameBook, String> {
+    let local_state = state::open_read_only(state_directory).map_err(|error| error.to_string())?;
+    Ok(book_from_state(&local_state))
 }
 
-/// Returns every exact match, or every significantly ranked fuzzy match.
-pub fn selector_matches_from_rows(rows: &[PeerRow], selector: &str) -> Result<Vec<PeerSelectorMatch>, String> {
-    if let Ok(node_id) = NodeId::from_str(selector) {
-        return rows
-            .iter()
-            .any(|row| row.node_id == node_id.to_string())
-            .then_some(vec![PeerSelectorMatch {
-                node_id,
-                score: 100,
-                matched_by: "node-id",
-                exact: true,
-            }])
-            .ok_or_else(|| "no known peer matches that node ID".to_owned());
-    }
-    if selector.len() < 2 || selector.len() > crate::profile::MAX_PEER_NAME_BYTES || !selector.is_ascii() {
-        return Err("peer selector must be 2 through 63 ASCII characters, or a full node ID".to_owned());
-    }
-    let normalized = selector.to_ascii_lowercase();
-    let mut exact_tags = rows
-        .iter()
-        .filter(|row| row.tags.iter().any(|tag| tag.eq_ignore_ascii_case(selector)))
-        .filter_map(|row| {
-            Some(PeerSelectorMatch {
-                node_id: NodeId::from_str(&row.node_id).ok()?,
-                score: 100,
-                matched_by: "tag",
-                exact: true,
-            })
-        })
-        .collect::<Vec<_>>();
-    if !exact_tags.is_empty() {
-        sort_selector_matches(&mut exact_tags, rows);
-        return Ok(exact_tags);
-    }
-    let mut exact = rows
-        .iter()
-        .filter_map(|row| exact_match(row, selector, &normalized))
-        .collect::<Vec<_>>();
-    if !exact.is_empty() {
-        sort_selector_matches(&mut exact, rows);
-        return Ok(exact);
-    }
-    let mut fuzzy = rows
-        .iter()
-        .filter_map(|row| fuzzy_match(row, &normalized))
-        .collect::<Vec<_>>();
-    sort_selector_matches(&mut fuzzy, rows);
-    Ok(fuzzy)
-}
-
-fn exact_match(row: &PeerRow, selector: &str, normalized: &str) -> Option<PeerSelectorMatch> {
-    let (matched_by, matches) = if row.name.eq_ignore_ascii_case(selector) {
-        ("name", true)
-    } else {
-        (
-            "fingerprint",
-            selector.len() >= 8 && row.node_id.starts_with(normalized),
-        )
-    };
-    if !matches {
-        return None;
-    }
-    Some(PeerSelectorMatch {
-        node_id: NodeId::from_str(&row.node_id).ok()?,
-        score: 100,
-        matched_by,
-        exact: true,
-    })
-}
-
-fn fuzzy_match(row: &PeerRow, normalized: &str) -> Option<PeerSelectorMatch> {
-    let name = fuzzy_text_score(&row.name.to_ascii_lowercase(), normalized).map(|score| (score, "name"));
-    let tag = row
-        .tags
-        .iter()
-        .filter_map(|tag| fuzzy_text_score(&tag.to_ascii_lowercase(), normalized))
-        .max()
-        .map(|score| (score, "tag"));
-    let (score, matched_by) = match (name, tag) {
-        (Some(name), Some(tag)) => {
-            if tag.0 >= name.0 {
-                tag
-            } else {
-                name
-            }
-        }
-        (Some(value), None) | (None, Some(value)) => value,
-        (None, None) => return None,
-    };
-    Some(PeerSelectorMatch {
-        node_id: NodeId::from_str(&row.node_id).ok()?,
-        score,
-        matched_by,
-        exact: false,
-    })
-}
-
-fn fuzzy_text_score(candidate: &str, query: &str) -> Option<u8> {
-    if candidate.starts_with(query) {
-        return Some(95_u8.saturating_sub(length_penalty(candidate, query)));
-    }
-    if query.len() >= 3
-        && let Some(position) = candidate.find(query)
-    {
-        return Some(85_u8.saturating_sub(u8::try_from(position).unwrap_or(u8::MAX).min(10)));
-    }
-    let maximum_distance = match query.len() {
-        0..=4 => 1,
-        5..=8 => 2,
-        _ => 3,
-    };
-    let distance = bounded_edit_distance(candidate.as_bytes(), query.as_bytes(), maximum_distance)?;
-    Some(
-        75_u8
-            .saturating_sub(u8::try_from(distance).unwrap_or(u8::MAX).saturating_mul(10))
-            .saturating_sub(length_penalty(candidate, query)),
+/// Builds the gang-name book from verified local authority state.
+pub fn book_from_state(local_state: &state::LocalState) -> GangNameBook {
+    GangNameBook::new(
+        local_state.gang_names().map(|signed| &signed.map),
+        &local_state.revocations().list,
     )
 }
 
-fn length_penalty(candidate: &str, query: &str) -> u8 {
-    u8::try_from(candidate.len().abs_diff(query.len()))
-        .unwrap_or(u8::MAX)
-        .min(15)
-}
-
-fn bounded_edit_distance(left: &[u8], right: &[u8], maximum: usize) -> Option<usize> {
-    if left.len().abs_diff(right.len()) > maximum {
-        return None;
-    }
-    let mut previous = (0..=right.len()).collect::<Vec<_>>();
-    let mut current = vec![0; right.len().saturating_add(1)];
-    for (left_index, left_byte) in left.iter().enumerate() {
-        let first = left_index.saturating_add(1);
-        *current.first_mut()? = first;
-        let mut row_minimum = first;
-        for (right_index, right_byte) in right.iter().enumerate() {
-            let next_index = right_index.saturating_add(1);
-            let substitution = previous
-                .get(right_index)?
-                .saturating_add(usize::from(left_byte != right_byte));
-            let insertion = current.get(right_index)?.saturating_add(1);
-            let deletion = previous.get(next_index)?.saturating_add(1);
-            let next = substitution.min(insertion).min(deletion);
-            *current.get_mut(next_index)? = next;
-            row_minimum = row_minimum.min(next);
-        }
-        if row_minimum > maximum {
-            return None;
-        }
-        core::mem::swap(&mut previous, &mut current);
-    }
-    let distance = *previous.get(right.len())?;
-    (distance <= maximum).then_some(distance)
-}
-
-fn sort_selector_matches(matches: &mut [PeerSelectorMatch], rows: &[PeerRow]) {
-    matches.sort_by(|left, right| {
-        right.score.cmp(&left.score).then_with(|| {
-            let left_name = rows
-                .iter()
-                .find(|row| row.node_id == left.node_id.to_string())
-                .map_or("", |row| row.name.as_str());
-            let right_name = rows
-                .iter()
-                .find(|row| row.node_id == right.node_id.to_string())
-                .map_or("", |row| row.name.as_str());
-            left_name
-                .to_ascii_lowercase()
-                .cmp(&right_name.to_ascii_lowercase())
-                .then_with(|| left.node_id.cmp(&right.node_id))
-        })
+/// Lists every gang name in a verified book, with what a selector does with it.
+pub fn gang_names_output(book: &GangNameBook) -> crate::cli_peer_types::GangNamesOutput {
+    let map = book.map();
+    let names = map.map_or_else(Vec::new, |map| {
+        map.entries
+            .iter()
+            .map(|entry| crate::cli_peer_types::GangNameRow {
+                name: entry.name.to_string(),
+                status: match entry.node_id {
+                    None => "removed",
+                    Some(node_id) if book.is_revoked(&node_id) => "revoked",
+                    Some(_) => "bound",
+                }
+                .to_owned(),
+                node_id: entry.node_id.map(|node_id| node_id.to_string()),
+                fingerprint: entry.node_id.map(short_fingerprint),
+            })
+            .collect()
     });
+    crate::cli_peer_types::GangNamesOutput {
+        schema: "supgang.gang-names/v1".to_owned(),
+        status: "ok".to_owned(),
+        serial: map.map_or(0, |map| map.serial),
+        issued_at: map.map(|map| map.issued_at),
+        names,
+    }
+}
+
+/// Applies owner-assigned gang names to a fleet snapshot from any source.
+pub fn apply_gang_names(book: &GangNameBook, result: &mut PeersOutput) {
+    PEERS_SCHEMA.clone_into(&mut result.schema);
+    apply_gang_names_to_rows(book, &mut result.peers);
+    if let Some(this_computer) = result.this_computer.as_mut() {
+        apply_gang_names_to_rows(book, std::slice::from_mut(this_computer));
+    }
+}
+
+/// Applies owner-assigned gang names to peer rows.
+pub fn apply_gang_names_to_rows(book: &GangNameBook, rows: &mut [PeerRow]) {
+    for row in rows {
+        row.gang_name = NodeId::from_str(&row.node_id)
+            .ok()
+            .and_then(|node_id| book.name_of(&node_id))
+            .map(|name| name.to_string().into_boxed_str());
+    }
+}
+
+/// Applies the owner-assigned gang name to a resolved peer.
+pub fn apply_gang_name_to_resolve(book: &GangNameBook, result: &mut ResolveOutput) {
+    result.gang_name = NodeId::from_str(&result.node_id)
+        .ok()
+        .and_then(|node_id| book.name_of(&node_id))
+        .map(ToString::to_string);
 }
 
 /// Applies validated local tags to a fleet snapshot from any source.
@@ -567,6 +459,7 @@ fn stopped_local_row_with_name(
     PeerRow {
         name: name.to_string(),
         name_source: "local-profile".to_owned(),
+        gang_name: None,
         tags: Vec::new(),
         fingerprint: short_fingerprint(node_id),
         node_id: node_id.to_string(),

@@ -23,6 +23,7 @@ pub(super) struct RendezvousOfferEvent {
 const REQUEST_INTAKE_INTERVAL: Duration = Duration::from_secs(1);
 const OFFER_INTAKE_INTERVAL: Duration = Duration::from_millis(250);
 const RELEASE_INTAKE_INTERVAL: Duration = Duration::from_secs(5);
+const GANG_NAMES_INTAKE_INTERVAL: Duration = Duration::from_secs(1);
 const FRAME_INTAKE_INTERVAL: Duration = Duration::from_millis(50);
 const INTENT_LIFETIME: Duration = Duration::from_secs(30);
 const MAX_PENDING_INTENTS: usize = 16;
@@ -107,6 +108,7 @@ pub(super) async fn listener(
     let mut next_request = tokio::time::Instant::now();
     let mut next_offer = tokio::time::Instant::now();
     let mut next_release = tokio::time::Instant::now();
+    let mut next_gang_names = tokio::time::Instant::now();
     let mut next_frame = tokio::time::Instant::now();
     loop {
         let received = connection.read_datagram().await;
@@ -161,6 +163,16 @@ pub(super) async fn listener(
                 peer,
                 connection_id,
                 identity,
+            }
+        } else if frame.len() <= crate::gang_name::MAX_GANG_ANNOUNCE_BYTES
+            && now >= next_gang_names
+            && let Ok(serial) = crate::gang_name::decode_announce(&frame)
+        {
+            next_gang_names = now + GANG_NAMES_INTAKE_INTERVAL;
+            PeerEvent::GangNameAnnounce {
+                peer,
+                connection_id,
+                serial,
             }
         } else {
             if frame.len() <= crate::relay_grant::wire::MAX_ANNOUNCE_BYTES

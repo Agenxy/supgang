@@ -307,6 +307,13 @@ pub enum Command {
         #[arg(value_name = "NAME")]
         name: String,
     },
+    /// Bind or remove an owner-assigned gang name using the hive root.
+    GangName {
+        #[command(subcommand)]
+        command: GangNameCommand,
+    },
+    /// List owner-assigned gang names and what each one names.
+    GangNames,
     /// Give a peer a local shell-friendly nickname.
     Tag {
         /// Existing computer name, tag, fingerprint, or stable node ID.
@@ -462,6 +469,29 @@ pub enum UpdateCommand {
     /// Owner-local and bounded: it restores only the recorded previous
     /// release, which this computer already ran, then restarts the service.
     Revert,
+}
+
+/// Owner-assigned, root-signed gang names.
+#[derive(Debug, Subcommand)]
+pub enum GangNameCommand {
+    /// Root-sign NAME for one member, so `supgang+http://NAME/<service>` reaches it.
+    Set {
+        /// DNS label: 1-63 characters of a-z, 0-9 and '-'.
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// The member: gang name, computer name, tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+        /// Move NAME from another computer, or rename a computer that has one.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Root-sign the removal of NAME; it stays reserved and selectors refuse it.
+    Remove {
+        /// Gang name to remove.
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

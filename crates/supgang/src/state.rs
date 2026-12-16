@@ -7,6 +7,7 @@ use minicbor::{decode, encode};
 use thiserror::Error;
 
 use crate::{
+    gang_name::{GangNameError, SignedGangNameMap},
     ids::{HiveId, NodeId, TransportKeyId},
     invitation::{InvitationError, JoinBundle, JoinRequest},
     journal::{Journal, JournalError},
@@ -26,6 +27,7 @@ use crate::{
 
 mod compaction;
 mod event;
+mod gang_names;
 
 use event::{StateEvent, encode_event, replay};
 
@@ -38,6 +40,7 @@ pub struct LocalState {
     identity: LocalIdentity,
     memberships: BTreeMap<NodeId, SignedMembership>,
     revocations: SignedRevocationList,
+    gang_names: Option<SignedGangNameMap>,
     generation: u64,
     sequence: u64,
     last_membership_serial: u64,
@@ -53,6 +56,10 @@ impl core::fmt::Debug for LocalState {
             .field("identity", &self.identity)
             .field("members", &self.memberships.len())
             .field("revocation_serial", &self.revocations.list.serial)
+            .field(
+                "gang_name_serial",
+                &self.gang_names.as_ref().map(|signed| signed.map.serial),
+            )
             .field("generation", &self.generation)
             .field("sequence", &self.sequence)
             .field("last_membership_serial", &self.last_membership_serial)
@@ -454,6 +461,7 @@ pub fn initialize(path: impl AsRef<std::path::Path>) -> Result<LocalState, State
         identity: initialized.identity,
         memberships,
         revocations,
+        gang_names: None,
         generation: 0,
         sequence: 0,
         last_membership_serial: 1,
@@ -583,6 +591,18 @@ pub enum StateError {
     /// A revocation snapshot was invalid.
     #[error("root-authorized revocation failed validation")]
     Revocation(#[from] RevocationError),
+    /// A gang-name change or snapshot was invalid.
+    #[error("{0}")]
+    GangName(#[from] GangNameError),
+    /// A root attempted to publish different gang names at one serial.
+    #[error("root gang-name equivocation detected")]
+    GangNameEquivocation,
+    /// A gang-name snapshot did not advance its serial or rolled back issue time.
+    #[error("root gang-name snapshot attempted a rollback")]
+    GangNameRollback,
+    /// A gang name may bind only a root-authorized member.
+    #[error("a gang name can only be bound to a root-authorized hive member")]
+    GangNameNonMember,
     /// An offline join request or bundle was invalid.
     #[error("offline join artifact failed validation")]
     Invitation(#[from] InvitationError),

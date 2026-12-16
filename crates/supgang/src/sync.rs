@@ -6,6 +6,7 @@ use thiserror::Error;
 
 use crate::{
     contact::{MAX_CONTACT_BYTES, PeerContact, decode_contact, encode_contact},
+    gang_name::{MAX_SIGNED_GANG_NAMES_BYTES, SignedGangNameMap, decode_signed_gang_names, encode_announce},
     reachability::{
         MAX_REACHABILITY_CLAIM_BYTES, MAX_REACHABILITY_CLAIMS, ReachabilityClaim, decode_claim, encode_claim,
     },
@@ -50,6 +51,9 @@ pub enum SyncError {
     /// A nested reachability claim was malformed or oversized.
     #[error("peer contact synchronization contained an invalid reachability claim")]
     InvalidReachability,
+    /// A served gang-name map was malformed or oversized.
+    #[error("peer gang-name synchronization contained an invalid map")]
+    InvalidGangNames,
 }
 
 /// One bounded anti-entropy page.
@@ -154,6 +158,70 @@ pub async fn send_revocation_notice(
 pub async fn receive_revocation_notice(connection: &Connection) -> Result<SignedRevocationList, SyncError> {
     let mut receive = connection.accept_uni().await.map_err(|_| SyncError::Transport)?;
     decode_revocation_notice(&read_frame(&mut receive, MAX_REVOCATION_NOTICE_FRAME_BYTES).await?)
+}
+
+/// Announces this member's current gang-name serial in one unreliable
+/// datagram. Older members ignore the frame; a newer member that holds an
+/// older map fetches this one over `fetch_gang_names`.
+///
+/// # Errors
+///
+/// Returns encoding failures and a full or unavailable datagram queue.
+pub fn send_gang_announce(connection: &Connection, serial: u64) -> Result<(), SyncError> {
+    let frame = encode_announce(serial).map_err(|_| SyncError::Encoding)?;
+    connection.send_datagram(frame.into()).map_err(|_| SyncError::Transport)
+}
+
+/// Answers one accepted gang-name stream with the encoded signed map, or an
+/// empty frame when this member has none.
+///
+/// # Errors
+///
+/// Rejects an oversized map and failed QUIC delivery.
+pub(crate) async fn serve_gang_names(send: &mut SendStream, encoded: Option<&[u8]>) -> Result<(), SyncError> {
+    let payload = encoded.unwrap_or_default();
+    if payload.len() > MAX_SIGNED_GANG_NAMES_BYTES {
+        return Err(SyncError::Oversized);
+    }
+    let length = u32::try_from(payload.len()).map_err(|_| SyncError::Oversized)?;
+    send.write_all(&length.to_be_bytes())
+        .await
+        .map_err(|_| SyncError::Transport)?;
+    send.write_all(payload).await.map_err(|_| SyncError::Transport)?;
+    send.finish().map_err(|_| SyncError::Transport)
+}
+
+/// Fetches a peer's root-signed gang-name map. The result is untrusted until
+/// the caller verifies it against the local hive root.
+///
+/// # Errors
+///
+/// Rejects malformed, non-canonical, oversized, or failed QUIC input.
+pub(crate) async fn fetch_gang_names(connection: &Connection) -> Result<Option<SignedGangNameMap>, SyncError> {
+    let (mut send, mut receive) = crate::peer_stream::open(connection, crate::peer_stream::StreamKind::GangNames)
+        .await
+        .map_err(|_| SyncError::Transport)?;
+    send.finish().map_err(|_| SyncError::Transport)?;
+    let mut length = [0_u8; 4];
+    receive
+        .read_exact(&mut length)
+        .await
+        .map_err(|_| SyncError::Transport)?;
+    let length = usize::try_from(u32::from_be_bytes(length)).map_err(|_| SyncError::Oversized)?;
+    if length == 0 {
+        return Ok(None);
+    }
+    if length > MAX_SIGNED_GANG_NAMES_BYTES {
+        return Err(SyncError::Oversized);
+    }
+    let mut payload = vec![0_u8; length];
+    receive
+        .read_exact(&mut payload)
+        .await
+        .map_err(|_| SyncError::Transport)?;
+    decode_signed_gang_names(&payload)
+        .map(Some)
+        .map_err(|_| SyncError::InvalidGangNames)
 }
 
 fn encode_bundle(message_type: u8, page: &SyncPage) -> Result<Vec<u8>, SyncError> {

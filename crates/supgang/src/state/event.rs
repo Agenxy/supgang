@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::{LocalState, MAX_HIVE_MEMBERS, StateError};
 use crate::{
+    gang_name::{SignedGangNameMap, decode_signed_gang_names, encode_signed_gang_names},
     identity::verify_domain,
     ids::{HiveId, NodeId},
     journal::Journal,
@@ -22,6 +23,7 @@ const EVENT_SEQUENCE: u8 = 2;
 const EVENT_MEMBERSHIP: u8 = 3;
 const EVENT_REVOCATION: u8 = 4;
 const EVENT_CHECKPOINT: u8 = 5;
+const EVENT_GANG_NAMES: u8 = 6;
 const CHECKPOINT_VERSION: u16 = 1;
 const CHECKPOINT_DOMAIN: &[u8] = b"supgang/state-checkpoint/v1\0";
 const CHECKPOINT_SNAPSHOT_DOMAIN: &[u8] = b"supgang/state-checkpoint-snapshot/v1\0";
@@ -31,6 +33,7 @@ const SEQUENCE_FIELDS: u64 = 4;
 const MEMBERSHIP_FIELDS: u64 = 3;
 const REVOCATION_FIELDS: u64 = 3;
 const CHECKPOINT_FIELDS: u64 = 9;
+const GANG_NAMES_FIELDS: u64 = 3;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum StateEvent {
@@ -44,6 +47,7 @@ pub(super) enum StateEvent {
     },
     Membership(SignedMembership),
     Revocation(SignedRevocationList),
+    GangNames(SignedGangNameMap),
     Checkpoint {
         hive_id: HiveId,
         node_id: NodeId,
@@ -104,6 +108,7 @@ pub(super) fn replay(
         identity,
         memberships: BTreeMap::from([(founder.certificate.node_id, founder)]),
         revocations,
+        gang_names: None,
         generation: 0,
         sequence: 0,
         last_membership_serial: founder_serial,
@@ -201,6 +206,15 @@ fn apply_replayed(state: &mut LocalState, event: StateEvent) -> Result<(), State
             }
             state.revocations = signed;
         }
+        StateEvent::GangNames(signed) => {
+            signed.verify(&state.identity.root_verifying_key)?;
+            if let Some(current) = &state.gang_names
+                && (signed.map.serial <= current.map.serial || signed.map.issued_at < current.map.issued_at)
+            {
+                return Err(StateError::GangNameRollback);
+            }
+            state.gang_names = Some(signed);
+        }
     }
     state.event_count = state.event_count.saturating_add(1);
     Ok(())
@@ -238,6 +252,12 @@ pub(super) fn encode_event(event: &StateEvent) -> Result<Vec<u8>, StateError> {
             encoder.u16(STATE_EVENT_VERSION)?;
             encoder.u8(EVENT_REVOCATION)?;
             encoder.bytes(&encode_signed_revocations(revocations)?)?;
+        }
+        StateEvent::GangNames(gang_names) => {
+            encoder.array(GANG_NAMES_FIELDS)?;
+            encoder.u16(STATE_EVENT_VERSION)?;
+            encoder.u8(EVENT_GANG_NAMES)?;
+            encoder.bytes(&encode_signed_gang_names(gang_names)?)?;
         }
         StateEvent::Checkpoint {
             hive_id,
@@ -282,6 +302,9 @@ fn decode_event(input: &[u8]) -> Result<StateEvent, StateError> {
         }
         EVENT_REVOCATION if fields == REVOCATION_FIELDS => {
             StateEvent::Revocation(decode_signed_revocations(decoder.bytes()?)?)
+        }
+        EVENT_GANG_NAMES if fields == GANG_NAMES_FIELDS => {
+            StateEvent::GangNames(decode_signed_gang_names(decoder.bytes()?)?)
         }
         EVENT_CHECKPOINT if fields == CHECKPOINT_FIELDS => {
             if decoder.u16()? != CHECKPOINT_VERSION {

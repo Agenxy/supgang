@@ -47,6 +47,11 @@ pub(super) enum PeerEvent {
         connection_id: usize,
         grants: Box<crate::relay_grant::SignedRelayGrants>,
     },
+    GangNameAnnounce {
+        peer: NodeId,
+        connection_id: usize,
+        serial: u64,
+    },
     Closed {
         peer: NodeId,
         connection_id: usize,
@@ -75,6 +80,9 @@ impl PeerEvent {
                 peer, connection_id, ..
             }
             | Self::RelayGrants {
+                peer, connection_id, ..
+            }
+            | Self::GangNameAnnounce {
                 peer, connection_id, ..
             } => Some((*peer, *connection_id)),
             Self::Closed { .. } => None,

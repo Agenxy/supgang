@@ -272,6 +272,15 @@ where
         Some(Command::Revoke { node_id }) => cli_control::revoke(&state_directory, node_id, cli.json, output, error),
         Some(Command::Peers { all }) => cli_control::peers(&state_directory, cli.json, all, output, error),
         Some(Command::Resolve { peer }) => cli_control::resolve(&state_directory, &peer, cli.json, output, error),
+        Some(Command::GangName { command }) => match command {
+            crate::cli_args::GangNameCommand::Set { name, peer, replace } => {
+                cli_control::gang_name_set(&state_directory, &name, &peer, replace, cli.json, output, error)
+            }
+            crate::cli_args::GangNameCommand::Remove { name } => {
+                cli_control::gang_name_remove(&state_directory, &name, cli.json, output, error)
+            }
+        },
+        Some(Command::GangNames) => cli_control::gang_names(&state_directory, cli.json, output, error),
         Some(Command::Tag { peer, tag }) => cli_control::tag(&state_directory, &peer, tag, cli.json, output, error),
         Some(Command::Untag { tag }) => cli_control::untag(&state_directory, tag, cli.json, output, error),
         Some(Command::Mcp) => {
