@@ -2860,6 +2860,7 @@ dependencies = [
  "base64",
  "chacha20poly1305",
  "clap",
+ "curve25519-dalek 5.1.0",
  "ed25519-dalek",
  "frost-core",
  "frost-ed25519",

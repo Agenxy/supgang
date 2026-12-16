@@ -130,6 +130,7 @@ where
             | Command::LmsEscrowVerify { .. }
             | Command::LmsDerivePublic { .. }
             | Command::LmsShareCeremony { .. }
+            | Command::LmsShareCheckMedium(..)
             | Command::LmsShareVerify { .. },
         ) => {
             unreachable!("offline LMS commands return before state lookup")
