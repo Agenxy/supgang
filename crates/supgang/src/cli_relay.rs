@@ -92,7 +92,7 @@ fn select(state_directory: &Path, selector: &str) -> Result<NodeId, String> {
     if let Ok(node_id) = NodeId::from_str(selector) {
         return Ok(node_id);
     }
-    cli_control::resolve_peer_node(state_directory, selector)
+    Ok(cli_control::resolve_peer_node(state_directory, selector)?)
 }
 
 fn change(

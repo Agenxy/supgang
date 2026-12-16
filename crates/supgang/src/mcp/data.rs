@@ -114,7 +114,7 @@ pub(super) fn resolve_data(state_directory: &Path, selector: &str) -> Result<cli
         Ok(Some(ControlReply::Resolve { value })) => Ok(value),
         Ok(Some(ControlReply::Error { message, .. })) => Err(message),
         Ok(Some(_)) => Err("Supgang's local service returned an unexpected response".to_owned()),
-        Ok(None) => return cli_peer::resolve_read_only(state_directory, &node_id.to_string()),
+        Ok(None) => return Ok(cli_peer::resolve_read_only(state_directory, &node_id.to_string())?),
         Err(error) => Err(error.to_string()),
     }?;
     cli_peer::apply_tags_to_resolve(state_directory, &mut resolution)?;

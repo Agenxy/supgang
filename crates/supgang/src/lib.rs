@@ -34,6 +34,7 @@ pub(crate) mod control;
 pub mod device_key;
 pub(crate) mod eff_passphrase;
 pub mod endpoint_config;
+pub(crate) mod error_class;
 pub mod gang_name;
 pub mod identity;
 pub mod ids;

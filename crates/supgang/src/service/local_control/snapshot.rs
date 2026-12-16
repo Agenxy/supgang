@@ -19,6 +19,7 @@ use crate::{
     cli_peer,
     contact::PeerContact,
     control::{ConnectionEvent, ControlReply, ControlRequest, ControlStatus},
+    error_class::{CommandError, ErrorClass},
     gang_name::GangNameBook,
     ids::NodeId,
     peer_directory::PeerDirectory,
@@ -282,20 +283,24 @@ impl ControlSnapshot {
         };
         if node_id != self.node_id {
             return cli_peer::resolve_from_directory(&self.directory, node_id, now)
-                .map_or_else(ControlReply::error, |value| ControlReply::Resolve { value });
+                .map_or_else(CommandError::into_reply, |value| ControlReply::Resolve { value });
         }
         // This computer answers for itself from the record it signs, as any
         // member would answer for it: checked now against the root, its
         // membership, the record's validity and the revocations known here, so
         // a record this service holds but could no longer prove is refused.
         if self.directory.is_revoked(&node_id) {
-            return ControlReply::error("this computer's identity is revoked".to_owned());
+            return CommandError::new(ErrorClass::PeerRevoked, "this computer's identity is revoked").into_reply();
         }
         match self.local_contact.verify(&self.root_key, now) {
             Ok(()) => ControlReply::Resolve {
                 value: cli_peer::resolve_local_live(&self.local_contact, &self.directory, now),
             },
-            Err(error) => ControlReply::error(format!("this computer's signed record is not currently valid: {error}")),
+            Err(error) => CommandError::new(
+                ErrorClass::PeerRecordUnavailable,
+                format!("this computer's signed record is not currently valid: {error}"),
+            )
+            .into_reply(),
         }
     }
 }

@@ -395,13 +395,15 @@ fn removed_and_revoked_gang_names_are_refused_without_fallback() -> Result<(), B
     let refused = resolve_peer_selector(&rows, &book, "old-mac")
         .err()
         .ok_or("revoked gang name routed")?;
-    assert!(refused.contains("revoked"), "{refused}");
+    assert!(refused.message.contains("revoked"), "{refused}");
+    assert_eq!(refused.class, Some(crate::error_class::ErrorClass::PeerRevoked));
     // "printer" is also another computer's device name; the removed gang name
     // must not fall back to it.
     let refused = resolve_peer_selector(&rows, &book, "printer")
         .err()
         .ok_or("removed gang name routed")?;
-    assert!(refused.contains("removed"), "{refused}");
+    assert!(refused.message.contains("removed"), "{refused}");
+    assert_eq!(refused.class, Some(crate::error_class::ErrorClass::GangNameRemoved));
     Ok(())
 }
 
@@ -425,7 +427,8 @@ fn a_removed_gang_name_never_falls_back_to_a_unique_fuzzy_match() -> Result<(), 
     let refused = resolve_peer_selector(&rows, &book, "home")
         .err()
         .ok_or("a removed gang name fell back to a fuzzy match")?;
-    assert!(refused.contains("removed"), "{refused}");
+    assert!(refused.message.contains("removed"), "{refused}");
+    assert_eq!(refused.class, Some(crate::error_class::ErrorClass::GangNameRemoved));
     // An unrelated selector still gets the ordinary fuzzy route.
     assert_eq!(
         resolve_peer_selector(&rows, &book, "homeserv")?,

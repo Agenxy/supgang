@@ -13,7 +13,11 @@ use super::{
     CONTROL_SOCKET_FILE_NAME, ControlError, ControlReply, ControlRequest, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
     bounded_length, encode_request, validate_existing_socket_metadata, validate_peer_blocking,
 };
-use crate::{ids::NodeId, storage};
+use crate::{
+    error_class::{CommandError, ErrorClass},
+    ids::NodeId,
+    storage,
+};
 use rustix::event::{PollFd, PollFlags, Timespec};
 
 /// How long an owner's command waits for the service. A loaded computer can
@@ -25,33 +29,46 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a tunnel request waits for the service to admit the stream.
 const TUNNEL_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub fn connect_service(state_directory: &Path, target: NodeId, name: [u8; 16]) -> Result<BlockingUnixStream, String> {
+pub fn connect_service(
+    state_directory: &Path,
+    target: NodeId,
+    name: [u8; 16],
+) -> Result<BlockingUnixStream, CommandError> {
     connect_service_by(state_directory, target, name, Instant::now() + TUNNEL_SETUP_TIMEOUT)
 }
 
 /// Opens a tunnel as `connect_service` does, but gives up at `deadline`: every
 /// wait for the service is cut to the time left, so a caller's overall bound
 /// holds however late its last attempt starts.
+///
+/// # Errors
+///
+/// Classes each failure: this computer's service or state, or the coded
+/// refusal the service gave for the peer.
 pub fn connect_service_by(
     state_directory: &Path,
     target: NodeId,
     name: [u8; 16],
     deadline: Instant,
-) -> Result<BlockingUnixStream, String> {
+) -> Result<BlockingUnixStream, CommandError> {
     let deadline = deadline.min(Instant::now() + TUNNEL_SETUP_TIMEOUT);
     let allowed = deadline.saturating_duration_since(Instant::now());
     if allowed.is_zero() {
-        return Err(ControlError::Unresponsive { seconds: 0 }.to_string());
+        return Err(ControlError::Unresponsive { seconds: 0 }.into());
     }
-    let directory = storage::validate_directory(state_directory).map_err(|_| "local service state is unsafe")?;
+    let local = |message: &str| CommandError::new(ErrorClass::LocalStateInvalid, message);
+    let unavailable = |message: &str| CommandError::new(ErrorClass::ServiceUnavailable, message);
+    let directory = storage::validate_directory(state_directory).map_err(|_| local("local service state is unsafe"))?;
     let path = directory.join(CONTROL_SOCKET_FILE_NAME);
-    let metadata = fs::symlink_metadata(&path).map_err(|_| "start the local Supgang service before connecting")?;
-    validate_existing_socket_metadata(&metadata).map_err(|_| "local service socket is unsafe")?;
-    let mut stream = BlockingUnixStream::connect(path).map_err(|_| "local Supgang service is unavailable")?;
-    validate_peer_blocking(&stream).map_err(|_| "local service belongs to another user")?;
+    let metadata =
+        fs::symlink_metadata(&path).map_err(|_| unavailable("start the local Supgang service before connecting"))?;
+    validate_existing_socket_metadata(&metadata).map_err(|_| local("local service socket is unsafe"))?;
+    let mut stream =
+        BlockingUnixStream::connect(path).map_err(|_| unavailable("local Supgang service is unavailable"))?;
+    validate_peer_blocking(&stream).map_err(|_| local("local service belongs to another user"))?;
     let failed = |error, fallback: &str| match timed_out(error, allowed) {
-        unresponsive @ ControlError::Unresponsive { .. } => unresponsive.to_string(),
-        _ => fallback.to_owned(),
+        unresponsive @ ControlError::Unresponsive { .. } => unresponsive.into(),
+        _ => unavailable(fallback),
     };
     stream
         .set_nonblocking(true)
@@ -68,10 +85,10 @@ pub fn connect_service_by(
     .map_err(|error| failed(error, "local tunnel request failed"))?;
     let bytes = read_blocking_frame(&mut bounded, MAX_RESPONSE_BYTES)
         .map_err(|error| failed(error, "local tunnel setup failed"))?;
-    match serde_json::from_slice::<ControlReply>(&bytes).map_err(|_| "local tunnel reply is invalid")? {
+    match serde_json::from_slice::<ControlReply>(&bytes).map_err(|_| unavailable("local tunnel reply is invalid"))? {
         ControlReply::Connected => {}
-        ControlReply::Error { message, .. } => return Err(message),
-        _ => return Err("local runtime does not support service tunnels; refresh its installed artifact".to_owned()),
+        ControlReply::Error { code, message } => return Err(CommandError::from_reply(code, message)),
+        _ => return Err("local runtime does not support service tunnels; refresh its installed artifact".into()),
     }
     Ok(stream)
 }

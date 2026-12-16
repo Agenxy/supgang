@@ -87,7 +87,7 @@ fn a_stale_session_never_looks_like_a_peer_refusal() -> Result<(), Error> {
     );
     let (code, detail) = match result {
         Ok(_stream) => (std::process::ExitCode::SUCCESS, String::new()),
-        Err(refusal) => (crate::cli_tunnel::connect_failure_code(&refusal), refusal),
+        Err(refusal) => (crate::cli_tunnel::connect_failure_code(&refusal), refusal.message),
     };
     assert_eq!(
         code,
@@ -125,7 +125,8 @@ fn an_unexposed_service_is_refused_without_a_retry() -> Result<(), Error> {
         &mut message,
     );
     let refusal = result.err().ok_or("unexposed service was accepted")?;
-    assert!(refusal.contains("peer refused the service"), "{refusal}");
+    assert!(refusal.message.contains("peer refused the service"), "{refusal}");
+    assert_eq!(refusal.class, Some(crate::error_class::ErrorClass::Refused));
     assert_eq!(
         crate::cli_tunnel::connect_failure_code(&refusal),
         std::process::ExitCode::from(3)
@@ -234,7 +235,8 @@ fn a_peer_at_its_tunnel_limit_refuses_immediately_and_reports_occupancy() -> Res
         &mut message,
     );
     let refusal = fifth.err().ok_or("fifth tunnel bypassed remote peer limit")?;
-    assert_eq!(refusal, crate::control::PEER_AT_CAPACITY);
+    assert_eq!(refusal.message, crate::control::PEER_AT_CAPACITY);
+    assert_eq!(refusal.class, Some(crate::error_class::ErrorClass::PeerAtCapacity));
     assert_eq!(
         crate::cli_tunnel::connect_failure_code(&refusal),
         std::process::ExitCode::from(3)

@@ -12,6 +12,7 @@ use crate::{
     cli::{render_error, render_json},
     cli_control,
     control::{self, ControlReply, ControlRequest},
+    error_class::{CommandError, ErrorClass},
     ids::NodeId,
     record::ServiceName,
     state, transport, tunnel_policy,
@@ -76,22 +77,15 @@ const RECONNECT_RETRY: Duration = Duration::from_secs(1);
 fn wait_for_peer<T>(
     deadline: Instant,
     retry: Duration,
-    mut attempt: impl FnMut() -> Result<T, String>,
+    mut attempt: impl FnMut() -> Result<T, CommandError>,
     mut announce: impl FnMut(&str),
-) -> Result<T, String> {
+) -> Result<T, CommandError> {
     let mut announced = false;
     loop {
         match attempt() {
-            Err(message)
-                if (message == control::PEER_NOT_CONNECTED
-                    || message == control::PEER_NOT_YET_CONNECTED
-                    || message == control::PEER_AUTHORIZATION_LAPSED
-                    || message == control::PEER_SESSION_FAILED
-                    || message == control::LEGACY_SETUP_FAILED)
-                    && Instant::now() + retry < deadline =>
-            {
+            Err(failure) if awaits_reconnect(&failure) && Instant::now() + retry < deadline => {
                 if !announced {
-                    announce(&message);
+                    announce(&failure.message);
                     announced = true;
                 }
                 std::thread::sleep(retry);
@@ -101,19 +95,37 @@ fn wait_for_peer<T>(
     }
 }
 
+/// Refusal messages a service older than coded refusals sends, without a
+/// class, for a peer it is reconnecting.
+const LEGACY_RECONNECTING: [&str; 5] = [
+    control::PEER_NOT_CONNECTED,
+    control::PEER_NOT_YET_CONNECTED,
+    control::PEER_AUTHORIZATION_LAPSED,
+    control::PEER_SESSION_FAILED,
+    control::LEGACY_SETUP_FAILED,
+];
+
+/// Whether a tunnel refusal ends on its own once the service reconnects the
+/// peer. The class decides; only an unclassed refusal from an older service
+/// is read by its message.
+fn awaits_reconnect(failure: &CommandError) -> bool {
+    failure.class.map_or_else(
+        || LEGACY_RECONNECTING.contains(&failure.message.as_str()),
+        |class| {
+            matches!(
+                class,
+                ErrorClass::PeerNotConnected | ErrorClass::AuthorizationLapsed | ErrorClass::SessionFailed
+            )
+        },
+    )
+}
+
 /// `EX_TEMPFAIL` is reserved for conditions a later attempt can resolve.
-pub fn connect_failure_code(message: &str) -> ExitCode {
-    if matches!(
-        message,
-        control::PEER_NOT_CONNECTED
-            | control::PEER_NOT_YET_CONNECTED
-            | control::PEER_AUTHORIZATION_LAPSED
-            | control::PEER_SESSION_FAILED
-            | control::LEGACY_SETUP_FAILED
-    ) || message.starts_with("the local Supgang service did not answer within ")
+pub fn connect_failure_code(failure: &CommandError) -> ExitCode {
+    if awaits_reconnect(failure)
         || matches!(
-            message,
-            "local Supgang service is unavailable" | "start the local Supgang service before connecting"
+            failure.class,
+            Some(ErrorClass::ServiceUnresponsive | ErrorClass::ServiceUnavailable)
         )
     {
         ExitCode::from(75)
@@ -130,7 +142,7 @@ pub fn wait_for_tunnel(
     name: [u8; 16],
     deadline: Instant,
     error: &mut dyn Write,
-) -> Result<UnixStream, String> {
+) -> Result<UnixStream, CommandError> {
     wait_for_peer(
         deadline,
         RECONNECT_RETRY,
@@ -155,7 +167,7 @@ fn waiting_announcement(peer: &str, message: &str) -> String {
 pub fn connect(directory: &Path, peer: &str, name: &str, json: bool, error: &mut dyn Write) -> ExitCode {
     let result = (|| {
         if json {
-            return Err("connect carries only application bytes; remove --json".to_owned());
+            return Err("connect carries only application bytes; remove --json".into());
         }
         let name = ServiceName::new(name).map_err(|_| "service name is invalid")?;
         // A ProxyCommand starts before `ssh -f` detaches its master, so it stays
@@ -174,14 +186,14 @@ pub fn connect(directory: &Path, peer: &str, name: &str, json: bool, error: &mut
             let socket = tokio::net::UnixStream::from_std(stream).map_err(|_| "local tunnel socket setup failed")?;
             stdio::bridge(socket)
                 .await
-                .map_err(|_| "service tunnel ended with an I/O failure".to_owned())
+                .map_err(|_| CommandError::from("service tunnel ended with an I/O failure"))
         })
     })();
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            let _write = writeln!(error, "{message}");
-            connect_failure_code(&message)
+        Err(failure) => {
+            let _write = writeln!(error, "{failure}");
+            connect_failure_code(&failure)
         }
     }
 }
