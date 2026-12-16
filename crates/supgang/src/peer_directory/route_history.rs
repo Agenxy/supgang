@@ -162,6 +162,15 @@ impl RouteHistory {
         self.compact_if_needed()
     }
 
+    /// When this device last recorded an authenticated route to `peer`.
+    pub(super) fn last_observed(&self, peer: NodeId) -> Option<u64> {
+        self.records
+            .get(&peer)?
+            .iter()
+            .map(|record| record.route.observed_at)
+            .max()
+    }
+
     pub(super) fn addresses(
         &self,
         peer: NodeId,

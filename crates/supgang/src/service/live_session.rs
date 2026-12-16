@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    net::SocketAddr,
     sync::Arc,
     time::Duration,
 };
@@ -26,9 +27,13 @@ use super::{
 use super::make_local_contact;
 
 mod completion;
+mod dials;
+mod owed;
 mod recovery;
 mod relayed;
 pub(super) use completion::{cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions};
+pub(super) use dials::OutboundDials;
+pub(super) use owed::schedule_owed_peers;
 #[cfg(test)]
 use recovery::eligible_hints;
 use recovery::{on_link_bypass_candidates, recovery_candidates};
@@ -69,6 +74,8 @@ struct SessionSnapshot {
 pub(super) struct SessionTaskResult {
     origin: ConnectionOrigin,
     claimed_outbound_slot: bool,
+    /// The peer a tracked direct dial was for, whether or not it connected.
+    dialed: Option<NodeId>,
     authenticated: Option<(AuthenticatedExchange, Connection)>,
     /// The prior admission and whether it was still registered at task start.
     registered_old: Option<(usize, bool)>,
@@ -125,6 +132,7 @@ async fn completed(
     SessionTaskResult {
         origin,
         claimed_outbound_slot,
+        dialed: None,
         authenticated,
         registered_old,
         superseded,
@@ -133,7 +141,6 @@ async fn completed(
 
 pub(super) struct RememberedPeerSchedule {
     pub(super) target: NodeId,
-    pub(super) direct_started: bool,
 }
 
 impl LiveSessionState<'_> {
@@ -417,8 +424,7 @@ impl LiveSessionState<'_> {
 
 fn schedule_direct_peer(
     endpoint: &Endpoint,
-    dial_cursor: &mut usize,
-    fresh: &mut super::fresh_peers::FreshPeers,
+    (dial_cursor, dials): (&mut usize, &mut OutboundDials),
     device: &Arc<DeviceIdentity>,
     tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
     live: &mut LiveSessionState<'_>,
@@ -429,7 +435,7 @@ fn schedule_direct_peer(
     let mut peers = BTreeMap::<NodeId, Vec<_>>::new();
     for hint in live.directory.dial_hints(unix_now) {
         let peer = hint.contact().endpoint.record.node_id;
-        if live.replacements.contains_key(&peer) {
+        if live.replacements.contains_key(&peer) || dials.dialing(&peer) {
             continue;
         }
         let wants_on_link = super::retry_schedule::wants_on_link_path(live.active, peer, &networks);
@@ -454,15 +460,12 @@ fn schedule_direct_peer(
     }
     let round = *dial_cursor;
     let peer_count = peers.len();
-    // A peer that became known or authorized while running is dialled at
-    // this boundary, ahead of the round robin, and does not advance it.
-    let owed = fresh.take(&peers);
     let order = peers.keys().copied().collect::<Vec<_>>();
     #[cfg(test)]
     let order = super::test_controls::round_robin_order(order);
-    let selected = owed.or_else(|| order.get(round % peer_count.max(1)).copied())?;
+    let selected = order.get(round % peer_count.max(1)).copied()?;
     let (target, hints) = peers.get_key_value(&selected)?;
-    let peer_cycle = if owed.is_some() { 0 } else { round / peer_count.max(1) };
+    let peer_cycle = round / peer_count.max(1);
     let bypass_record = live.directory.usable(target, unix_now).and_then(|contact| {
         let record = &contact.endpoint.record;
         let version = (record.generation, record.sequence);
@@ -488,19 +491,14 @@ fn schedule_direct_peer(
                 && (quality_replacement || networks.iter().any(|network| network.contains(ip)))
         });
     }
-    if owed.is_none() {
-        *dial_cursor = dial_cursor.wrapping_add(1);
-    }
+    *dial_cursor = dial_cursor.wrapping_add(1);
     if quality_replacement {
         live.quality.mark_attempt(*target, now);
     }
     if candidates.is_empty() {
         #[cfg(test)]
         super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::EmptyCandidates);
-        return Some(RememberedPeerSchedule {
-            target: *target,
-            direct_started: false,
-        });
+        return Some(RememberedPeerSchedule { target: *target });
     }
     if let Some(record) = bypass_record {
         live.quality.mark_on_link_bypass(*target, record, now);
@@ -512,9 +510,24 @@ fn schedule_direct_peer(
     {
         super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::OnLinkDial);
     }
+    spawn_dial(endpoint, (device, dials), tasks, live, (*target, candidates), true);
+    Some(RememberedPeerSchedule { target: *target })
+}
+
+/// Dials `target` over `candidates` in a session task. A dial that claims the
+/// round's outbound slot releases it when it completes.
+fn spawn_dial(
+    endpoint: &Endpoint,
+    (device, dials): (&Arc<DeviceIdentity>, &mut OutboundDials),
+    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    live: &LiveSessionState<'_>,
+    (target, candidates): (NodeId, Vec<(PeerContact, SocketAddr)>),
+    claims_outbound_slot: bool,
+) {
     let endpoint = endpoint.clone();
     let snapshot = live.snapshot(device);
-    let capped_address = live.quality.capped_address(*target);
+    let capped_address = live.quality.capped_address(target);
+    dials.start(target, claims_outbound_slot);
     tasks.spawn(async move {
         let authenticated = dial_peer(
             &endpoint,
@@ -529,19 +542,19 @@ fn schedule_direct_peer(
             capped_address,
         )
         .await;
-        completed(
+        let result = completed(
             ConnectionOrigin::Outbound,
-            true,
+            claims_outbound_slot,
             authenticated,
             &snapshot.registered,
             &snapshot.recent_admissions,
         )
-        .await
+        .await;
+        SessionTaskResult {
+            dialed: Some(target),
+            ..result
+        }
     });
-    Some(RememberedPeerSchedule {
-        target: *target,
-        direct_started: true,
-    })
 }
 
 #[cfg(test)]
@@ -551,7 +564,7 @@ pub(super) async fn reset_network_recovery(
     active: &mut BTreeMap<NodeId, ActiveConnection>,
     noncanonical: &mut BTreeSet<NodeId>,
     pending: [&mut tokio::task::JoinSet<SessionTaskResult>; 3],
-    outbound_in_flight: &mut bool,
+    dials: &mut OutboundDials,
     known_networks: &mut Vec<network::InterfaceNetwork>,
 ) {
     // In-flight attempts captured the old local contact and route selection.
@@ -559,7 +572,7 @@ pub(super) async fn reset_network_recovery(
     for tasks in pending {
         tasks.shutdown().await;
     }
-    *outbound_in_flight = false;
+    dials.clear();
     if let Ok(networks) = network::interface_networks() {
         super::active::retire_unroutable(active, &networks);
         noncanonical.retain(|peer| active.contains_key(peer));

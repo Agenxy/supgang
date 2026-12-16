@@ -4,6 +4,24 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Reach a restarted peer again within seconds. Recovery dialled one remembered peer per shared retry
+  boundary in turn, so a peer whose session had just ended, and a computer that had just restarted,
+  waited behind every switched-off member: minutes with the 15 s default interval. A peer whose session
+  ends is now redialled at once, then 4, 12 and 28 s later, over its signed candidates in turn, before
+  the round robin takes over again. At start, every remembered peer is dialled once at once, the most
+  recently connected first, using at most half of the pending-session pool. These dials run beside
+  the round robin and share its bounded pool, and no peer is dialled twice at once: a duplicate would
+  spend the peer's per-address handshake allowance and get a later dial, such as the home path for a
+  returning laptop, refused for up to 30 s. For the dials owed at start, when both computers may have
+  just started, the one with the higher node ID waits one connect timeout first, so the preferred
+  connection arrives alone instead of crossing a second one that would be replaced while tunnels start
+  on it. A lost session is redialled at once from either end, since the peer may not have seen the loss.
+- Answer a tunnel opened just after a peer restarts within its setup deadline. A computer that still
+  held its session to the peer's previous run admitted the new session only after the peer's first
+  periodic contact sync, a retry interval (15 s by default) after the peer started, and held the new
+  session's tunnel streams until then, so they failed with "the session to the peer failed during
+  tunnel setup" after 5 s. The computer that initiates syncs now syncs as soon as a session starts,
+  and streams it accepts no longer postpone its next periodic sync.
 - Never refuse a root operation as `root_operation_busy` because the previous one has only just
   replied. The running service freed its one root-operation slot after writing the reply, so a
   script running `name set` then `publish` could find the slot still held; it is now freed once the

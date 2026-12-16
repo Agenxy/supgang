@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{LiveSessionState, PendingReplacement, ReplacementResult, SessionTaskResult};
+use super::{LiveSessionState, OutboundDials, PendingReplacement, ReplacementResult, SessionTaskResult};
 use crate::ids::NodeId;
 use crate::service::{
     ConnectionOrigin, ServiceError, active::SessionAuthorization, admission::InboundAdmission, unix_time,
@@ -12,14 +12,12 @@ use crate::service::{
 pub(in crate::service) fn finish_ready_sessions(
     tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
     inbound_admission: &mut InboundAdmission,
-    outbound_in_flight: &mut bool,
+    dials: &mut OutboundDials,
     live: &mut LiveSessionState<'_>,
 ) -> Result<(), ServiceError> {
     while let Some(joined) = tasks.try_join_next() {
         let completed = joined?;
-        if completed.claimed_outbound_slot {
-            *outbound_in_flight = false;
-        }
+        dials.finish(completed.dialed, completed.claimed_outbound_slot);
         if let Some((exchange, connection)) = completed.authenticated {
             let inbound = completed.origin == ConnectionOrigin::Inbound;
             let source = connection.remote_address();

@@ -69,7 +69,7 @@ fn a_live_but_degraded_ipv6_path_moves_to_clean_ipv4() -> Result<(), Error> {
         Ok(connection(laptop, solis.node)?.filter(SocketAddr::is_ipv6))
     })?
     .ok_or("the laptop did not establish the initial IPv6 session")?;
-    let mut master = open_tunnel(laptop, solis.node, "ssh")?;
+    let mut master = open_tunnel(laptop, solis.node, "ssh").map_err(|e| format!("{e}; {}", world.fleet.histories()))?;
     master
         .write_all(b"before")
         .map_err(|error| format!("held tunnel before migration: {error}"))?;
@@ -91,7 +91,8 @@ fn a_live_but_degraded_ipv6_path_moves_to_clean_ipv4() -> Result<(), Error> {
     })?
     .ok_or("the home peer did not retain the same IPv4 replacement")?;
     assert_eq!(
-        tunnel_round_trip(laptop, solis.node, "ssh", b"new tunnel")?,
+        tunnel_round_trip(laptop, solis.node, "ssh", b"new tunnel")
+            .map_err(|e| format!("{e}; {}", world.fleet.histories()))?,
         b"new tunnel"
     );
     master
