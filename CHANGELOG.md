@@ -4,6 +4,12 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Answer a tunnel opened just after a peer restarts within its setup deadline. A computer that still
+  held its session to the peer's previous run admitted the new session only after the peer's first
+  periodic contact sync, a retry interval (15 s by default) after the peer started, and held the new
+  session's tunnel streams until then, so they failed with "the session to the peer failed during
+  tunnel setup" after 5 s. The computer that initiates syncs now syncs as soon as a session starts,
+  and streams it accepts no longer postpone its next periodic sync.
 - Keep the startup fallback connection open until the peer has also moved to the preferred one. Both
   computers dial at startup and each replaces the fallback when it admits the preferred connection; the
   first to do so closed the fallback while the other still relied on it, so that computer briefly reported

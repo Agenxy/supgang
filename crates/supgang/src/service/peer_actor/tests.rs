@@ -568,3 +568,63 @@ fn a_tunnel_opened_on_a_held_fallback_completes_after_the_peer_switches() -> Res
         Ok(())
     })
 }
+
+/// After a peer restarts, the computer that still holds the old session
+/// admits the new one only once the peer's actor syncs on it, and holds the
+/// new session's tunnel streams until then. The actor syncs as soon as it
+/// starts, not a retry interval later, so a tunnel opened right after the
+/// restart is answered within its setup deadline.
+#[test]
+fn a_new_session_proves_itself_to_a_peer_holding_an_old_one_without_waiting_a_retry_interval()
+-> Result<(), Box<dyn std::error::Error>> {
+    crate::transport::build_runtime()?.block_on(async {
+        let root = RootIdentity::generate()?;
+        let page = SyncPage {
+            contacts: Vec::new(),
+            reachability: Vec::new(),
+            revocations: SignedRevocationList::empty(&root, 1)?,
+        };
+        // The restarted computer is the lower node, so it initiates syncs; the
+        // registry's retry interval is 30 s.
+        let mut restarted = HandoverEnd::new(NodeId::from_bytes([1; 32]), page.clone())?;
+        let holder = HandoverEnd::new(NodeId::from_bytes([2; 32]), page.clone())?;
+        let (at_restarted, at_holder) = restarted.dial(&holder).await?;
+
+        // It admits the new session at once and opens a tunnel stream on it.
+        let (_tunnel_send, _tunnel_receive) =
+            crate::peer_stream::open(&at_restarted, crate::peer_stream::StreamKind::Service).await?;
+        assert!(
+            restarted
+                .register(at_restarted.clone(), holder.node, ConnectionOrigin::Outbound)?
+                .is_none()
+        );
+
+        // The holder proves the new session before retiring its old one.
+        let deferred = tokio::time::timeout(
+            Duration::from_secs(5),
+            crate::service::replacement_proof::prove(
+                &at_holder,
+                holder.node,
+                restarted.node,
+                &page,
+                &root.verifying_key(),
+                Duration::from_secs(30),
+            ),
+        )
+        .await
+        .map_err(|_| "the replacement proof waited for the peer's next periodic sync")?
+        .ok_or("the replacement proof failed")?;
+        assert_eq!(
+            deferred.iter().map(|(kind, _, _)| *kind).collect::<Vec<_>>(),
+            vec![crate::peer_stream::StreamKind::Service],
+            "the tunnel stream opened before the proof was not kept for admission"
+        );
+
+        restarted.tasks.shutdown().await;
+        restarted.endpoint.close(0_u8.into(), b"test complete");
+        holder.endpoint.close(0_u8.into(), b"test complete");
+        drop(restarted);
+        drop(holder);
+        Ok(())
+    })
+}
