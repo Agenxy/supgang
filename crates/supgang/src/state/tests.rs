@@ -445,3 +445,5 @@ fn ambiguous_compaction_failure_poisoned_state_until_reopen() -> Result<(), Box<
     assert_eq!(reopened.sequence(), 0);
     Ok(())
 }
+
+mod gang_names;

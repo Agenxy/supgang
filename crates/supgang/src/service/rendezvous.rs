@@ -23,6 +23,7 @@ pub(super) struct RendezvousOfferEvent {
 const REQUEST_INTAKE_INTERVAL: Duration = Duration::from_secs(1);
 const OFFER_INTAKE_INTERVAL: Duration = Duration::from_millis(250);
 const RELEASE_INTAKE_INTERVAL: Duration = Duration::from_secs(5);
+const GANG_NAMES_INTAKE_INTERVAL: Duration = Duration::from_secs(1);
 const FRAME_INTAKE_INTERVAL: Duration = Duration::from_millis(50);
 const INTENT_LIFETIME: Duration = Duration::from_secs(30);
 const MAX_PENDING_INTENTS: usize = 16;
@@ -90,17 +91,24 @@ impl RendezvousIntents {
     }
 }
 
-/// Listens for unreliable traversal and advisory release frames on one authenticated session.
+/// Listens for unreliable traversal, advisory release, and relay-grant
+/// announcement frames on one authenticated session.
 ///
 /// Invalid, oversized, future-version, or excess datagrams are ignored before or
 /// during decoding. They cannot alter durable state, and closing a valid session
 /// would make version skew a denial primitive. The QUIC receive buffer and event
 /// queue provide hard memory bounds.
-pub(super) async fn listener(connection: Connection, peer: NodeId, events: tokio::sync::mpsc::Sender<PeerEvent>) {
+pub(super) async fn listener(
+    connection: Connection,
+    peer: NodeId,
+    events: tokio::sync::mpsc::Sender<PeerEvent>,
+    relay_grants: tokio::sync::mpsc::Sender<crate::relay_grant::wire::Announcement>,
+) {
     let connection_id = connection.stable_id();
     let mut next_request = tokio::time::Instant::now();
     let mut next_offer = tokio::time::Instant::now();
     let mut next_release = tokio::time::Instant::now();
+    let mut next_gang_names = tokio::time::Instant::now();
     let mut next_frame = tokio::time::Instant::now();
     loop {
         let received = connection.read_datagram().await;
@@ -156,7 +164,24 @@ pub(super) async fn listener(connection: Connection, peer: NodeId, events: tokio
                 connection_id,
                 identity,
             }
+        } else if frame.len() <= crate::gang_name::MAX_GANG_ANNOUNCE_BYTES
+            && now >= next_gang_names
+            && let Ok(serial) = crate::gang_name::decode_announce(&frame)
+        {
+            next_gang_names = now + GANG_NAMES_INTAKE_INTERVAL;
+            PeerEvent::GangNameAnnounce {
+                peer,
+                connection_id,
+                serial,
+            }
         } else {
+            if frame.len() <= crate::relay_grant::wire::MAX_ANNOUNCE_BYTES
+                && let Ok(announcement) = crate::relay_grant::wire::decode_announcement(&frame)
+            {
+                // A full slot means a pull is already pending; this
+                // announcement repeats every minute.
+                let _queued = relay_grants.try_send(announcement);
+            }
             continue;
         };
         if events.try_send(event).is_err() && events.is_closed() {
@@ -222,6 +247,10 @@ pub(super) fn introduce_active_pair(
     let Some(target_connection) = active.get(&target) else {
         return 0;
     };
+    // A relayed session has no observed network address to introduce.
+    if requester_connection.is_relayed() || target_connection.is_relayed() {
+        return 0;
+    }
     let to_requester = RendezvousMessage::Offer {
         rendezvous_id,
         target,

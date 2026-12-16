@@ -17,6 +17,7 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
         ControlRequest::Status,
         ControlRequest::Peers,
         ControlRequest::Exposures,
+        ControlRequest::GangNames,
         ControlRequest::Resolve(NodeId::from_bytes([7_u8; 32])),
         ControlRequest::Revoke(NodeId::from_bytes([8_u8; 32])),
         ControlRequest::Update {
@@ -28,6 +29,12 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
             total: 64,
             idle_seconds: 86_400,
         },
+        ControlRequest::GangNameSet {
+            name: crate::gang_name::GangName::parse("nas")?,
+            target: NodeId::from_bytes([11_u8; 32]),
+            replace: true,
+        },
+        ControlRequest::GangNameRemove(crate::gang_name::GangName::parse("office-mac")?),
     ] {
         let encoded = encode_request(request.clone());
         assert_eq!(decode_request(&encoded)?, request);
@@ -41,6 +48,88 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
     truncated.pop();
     assert!(matches!(decode_request(&truncated), Err(ControlError::InvalidRequest)));
     let mut trailing = encode_request(ControlRequest::Status);
+    trailing.push(0);
+    assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
+    // A gang name on the control socket must already be canonical.
+    let mut uppercase = encode_request(ControlRequest::GangNameRemove(crate::gang_name::GangName::parse(
+        "nas",
+    )?));
+    let last = uppercase.last_mut().ok_or("empty request")?;
+    *last = b'S';
+    assert!(matches!(decode_request(&uppercase), Err(ControlError::InvalidRequest)));
+    Ok(())
+}
+
+#[test]
+fn gang_name_requests_have_their_own_command_bytes() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::relay_grant::GrantRequest;
+    let command = |request: ControlRequest| encode_request(request).get(8).copied();
+    let gang = [
+        command(ControlRequest::GangNameSet {
+            name: crate::gang_name::GangName::parse("nas")?,
+            target: NodeId::from_bytes([1_u8; 32]),
+            replace: false,
+        }),
+        command(ControlRequest::GangNameRemove(crate::gang_name::GangName::parse(
+            "nas",
+        )?)),
+        command(ControlRequest::GangNames),
+    ];
+    assert_eq!(gang, [Some(18), Some(19), Some(20)]);
+    let others = [
+        command(ControlRequest::Relay(GrantRequest::Revoke(NodeId::from_bytes(
+            [2_u8; 32],
+        )))),
+        command(ControlRequest::RelayStatus),
+        command(ControlRequest::Exposures),
+        command(ControlRequest::Restart),
+    ];
+    assert!(others.iter().all(|other| !gang.contains(other)));
+    Ok(())
+}
+
+#[test]
+fn relay_grant_requests_round_trip_and_refuse_out_of_range_limits() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::relay_grant::GrantRequest;
+    let grant = GrantRequest::Grant {
+        node_id: NodeId::from_bytes([3_u8; 32]),
+        days: 30,
+        max_flows: 8,
+        max_mbit: 20,
+    };
+    for request in [
+        ControlRequest::Relay(grant),
+        ControlRequest::Relay(GrantRequest::Revoke(NodeId::from_bytes([4_u8; 32]))),
+        ControlRequest::RelayStatus,
+    ] {
+        assert_eq!(decode_request(&encode_request(request.clone()))?, request);
+    }
+    for out_of_range in [
+        GrantRequest::Grant {
+            node_id: NodeId::from_bytes([3_u8; 32]),
+            days: 0,
+            max_flows: 8,
+            max_mbit: 20,
+        },
+        GrantRequest::Grant {
+            node_id: NodeId::from_bytes([3_u8; 32]),
+            days: 30,
+            max_flows: 33,
+            max_mbit: 20,
+        },
+        GrantRequest::Grant {
+            node_id: NodeId::from_bytes([3_u8; 32]),
+            days: 30,
+            max_flows: 8,
+            max_mbit: 1001,
+        },
+    ] {
+        assert!(matches!(
+            decode_request(&encode_request(ControlRequest::Relay(out_of_range))),
+            Err(ControlError::InvalidRequest)
+        ));
+    }
+    let mut trailing = encode_request(ControlRequest::Relay(grant));
     trailing.push(0);
     assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
     Ok(())

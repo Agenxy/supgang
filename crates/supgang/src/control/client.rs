@@ -89,6 +89,25 @@ pub fn request(state_directory: &Path, request: ControlRequest) -> Result<Option
     request_within(state_directory, request, OWNER_TIMEOUT).map(|reply| reply.map(|(reply, _pid)| reply))
 }
 
+/// Sends one root or state-changing operation to a running service.
+///
+/// An older service cannot decode these requests and answers that the
+/// request is invalid; that answer becomes an "update the service" error,
+/// since this client only ever sends canonical bytes.
+///
+/// # Errors
+///
+/// As [`request`].
+pub fn request_root(state_directory: &Path, request: ControlRequest) -> Result<Option<ControlReply>, ControlError> {
+    let reply = request_within(state_directory, request, OWNER_TIMEOUT)?.map(|(reply, _pid)| reply);
+    Ok(reply.map(|reply| match reply {
+        ControlReply::Error { code: None, message } if message == super::INVALID_REQUEST_MESSAGE => {
+            ControlReply::error(super::SERVICE_TOO_OLD.to_owned())
+        }
+        other => other,
+    }))
+}
+
 /// A remote member signing request may spend bounded time on the peer and enclave.
 pub fn request_sign(state_directory: &Path, request: ControlRequest) -> Result<Option<ControlReply>, ControlError> {
     request_within(state_directory, request, Duration::from_secs(20)).map(|reply| reply.map(|(reply, _pid)| reply))

@@ -30,6 +30,7 @@ mod snapshot;
 pub(super) use acceptor::{CONTROL_FORWARD_QUEUE, ControlAcceptor, ForwardedControl};
 pub(super) use snapshot::{ControlPublisher, ControlSnapshot, SnapshotSource};
 mod reachability;
+mod root_control;
 mod update_control;
 use update_control::queue_update;
 mod tunnel_control;
@@ -112,6 +113,10 @@ pub(super) fn import_received_reachability(
         .into_iter()
         .take(crate::reachability::MAX_REACHABILITY_CLAIMS.saturating_add(1))
     {
+        // A relayed flow's synthetic address is never reachability evidence.
+        if crate::relay_flow::socket::is_flow_address(claim.address) {
+            continue;
+        }
         changed |= directory.import_reachability(claim, now).unwrap_or(false);
     }
     changed
@@ -208,10 +213,16 @@ pub(super) struct ControlView<'a> {
     pub router_mapping: RouterMappingStatus,
     pub anchor_mode: bool,
     pub tunnels: &'a super::tunnel::TunnelRuntime,
+    pub relay_grants: &'a super::relay_grants::RelayGrantRuntime,
+    pub relay_path: Option<&'a super::relay_path::RelayPath>,
     pub tunnel_tasks: &'a mut tokio::task::JoinSet<()>,
     pub sign_tasks: &'a mut tokio::task::JoinSet<()>,
     pub recent_connections: Vec<crate::control::ConnectionEvent>,
     pub publisher: &'a ControlPublisher,
+    /// Peers that became known or authorized and are owed a prompt dial.
+    pub fresh_peers: &'a mut super::fresh_peers::FreshPeers,
+    /// Peers connected at least once since this service started.
+    pub connected_before: &'a BTreeSet<NodeId>,
 }
 
 impl ControlView<'_> {
@@ -236,6 +247,7 @@ impl ControlView<'_> {
             router_mapping: self.router_mapping,
             exposures: self.tunnels.exposure_view(),
             recent_connections: self.recent_connections.clone(),
+            relay_path: self.relay_path,
         });
         self.draining.close_superseded();
         snapshot
@@ -271,11 +283,17 @@ pub(super) async fn poll_control_or_incoming<T>(
     match received {
         Err(_elapsed) => Ok(ControlActivity::Control(false)),
         Ok(None) => Err(control::ControlError::Io(std::io::Error::other("local control acceptor stopped")).into()),
-        Ok(Some(ForwardedControl { stream, request })) => {
+        Ok(Some(ForwardedControl {
+            stream,
+            request,
+            root_permit,
+        })) => {
             let Ok(stream) = tokio::net::UnixStream::from_std(stream) else {
                 return Ok(ControlActivity::Control(false));
             };
             let changed = handle_control(stream, request, local_state, directory, active, view).await?;
+            // The next root operation is admitted only after this one replied.
+            drop(root_permit);
             Ok(ControlActivity::Control(changed))
         }
     }
@@ -293,8 +311,7 @@ async fn handle_control(
         ControlRequest::Connect { target, name } => {
             tunnel_control::connect(
                 stream,
-                *target,
-                *name,
+                (*target, *name, view.connected_before.contains(target)),
                 local_state,
                 active,
                 view.tunnels,
@@ -340,6 +357,18 @@ async fn handle_control(
         _ => {}
     }
     let (reply, changed) = match &request {
+        ControlRequest::Invite { .. }
+        | ControlRequest::Publish { .. }
+        | ControlRequest::Import { .. }
+        | ControlRequest::NameSet { .. }
+        | ControlRequest::Advertise { .. }
+        | ControlRequest::Unadvertise { .. } => {
+            let (reply, effect) = root_operation(&request, local_state, directory, &mut view)?;
+            if let Some(peer) = effect.fresh_peer {
+                view.fresh_peers.notify(peer);
+            }
+            (Some(reply), effect.gossip)
+        }
         ControlRequest::AddMapped { address } => {
             let result = tunnel_control::add_mapped_endpoint(
                 view.tunnels,
@@ -382,10 +411,34 @@ async fn handle_control(
         ControlRequest::Restart => {
             Some(restart_reply(view.instance_id, view.restart_requested, is_supervised())).into_unchanged()
         }
+        ControlRequest::GangNameSet { name, target, replace } => {
+            let update = crate::gang_name::GangNameUpdate::Set {
+                name: name.clone(),
+                node_id: *target,
+                replace: *replace,
+            };
+            let (reply, changed) = gang_name_from_control(local_state, &update)?;
+            (Some(reply), changed)
+        }
+        ControlRequest::GangNameRemove(name) => {
+            let update = crate::gang_name::GangNameUpdate::Remove { name: name.clone() };
+            let (reply, changed) = gang_name_from_control(local_state, &update)?;
+            (Some(reply), changed)
+        }
         ControlRequest::Revoke(node_id) => {
             let (reply, changed) = revoke_from_control(local_state, directory, active, view.draining, *node_id)?;
             (Some(reply), changed)
         }
+        // A grant change is an owner mutation of signed relay state, so it
+        // runs on the service loop like any other change.
+        ControlRequest::Relay(change) => Some(unix_time().map_or_else(
+            |error| ControlReply::error(error.to_string()),
+            |now| {
+                view.relay_grants
+                    .change_from_control(view.state_directory, local_state, change.into_change(now), now)
+            },
+        ))
+        .into_unchanged(),
         ControlRequest::Update { target, digest } => {
             let (reply, changed) = queue_update(
                 view.state_directory,
@@ -402,6 +455,8 @@ async fn handle_control(
         | ControlRequest::Peers
         | ControlRequest::Resolve(_)
         | ControlRequest::Exposures
+        | ControlRequest::RelayStatus
+        | ControlRequest::GangNames
         | ControlRequest::Connect { .. }
         | ControlRequest::AgentSign { .. }
         | ControlRequest::AgentKeygen { .. } => None.into_unchanged(),
@@ -414,6 +469,39 @@ async fn handle_control(
         .unwrap_or_else(unreachable_connect_reply);
     let _write = tokio::time::timeout(Duration::from_secs(2), control::write_reply(&mut stream, &reply)).await;
     Ok(changed)
+}
+
+fn root_operation(
+    request: &ControlRequest,
+    local_state: &mut LocalState,
+    directory: &mut PeerDirectory,
+    view: &mut ControlView<'_>,
+) -> Result<(ControlReply, root_control::RootEffect), ServiceError> {
+    let mut context = root_control::RootContext {
+        state_directory: view.state_directory,
+        local_state,
+        directory,
+        config: view.config,
+        transport_identity: view.transport_identity,
+        local_contact: view.local_contact,
+    };
+    match request {
+        ControlRequest::Invite {
+            expected_node,
+            days,
+            introducer,
+            request,
+        } => root_control::invite(&mut context, *expected_node, *days, *introducer, request),
+        ControlRequest::Publish { hours, port } => root_control::publish(&mut context, *hours, *port),
+        ControlRequest::Import { contact } => root_control::import(&mut context, contact),
+        ControlRequest::NameSet { name } => root_control::name_set(&mut context, name),
+        ControlRequest::Advertise { advert } => root_control::advertise(&mut context, Ok(advert.clone())),
+        ControlRequest::Unadvertise { name } => root_control::advertise(&mut context, Err(name.clone())),
+        _ => Ok((
+            ControlReply::error("not a root operation".to_owned()),
+            root_control::RootEffect::default(),
+        )),
+    }
 }
 
 fn unreachable_connect_reply() -> ControlReply {
@@ -488,6 +576,46 @@ fn revoke_from_control(
         },
         changed,
     ))
+}
+
+/// Applies one root gang-name change. Propagation to other members follows
+/// from the service loop publishing the new map to every session.
+fn gang_name_from_control(
+    local_state: &mut LocalState,
+    update: &crate::gang_name::GangNameUpdate,
+) -> Result<(ControlReply, bool), ServiceError> {
+    let result = unix_time().and_then(|now| local_state.update_gang_names(update, now).map_err(ServiceError::from));
+    match result {
+        Ok((signed, changed)) => Ok((gang_name_reply(signed.as_ref(), update, changed), false)),
+        Err(error) if authoritative_persistence_failed(&error) => Err(error),
+        Err(error) => Ok((
+            ControlReply::Error {
+                code: None,
+                message: error.to_string(),
+            },
+            false,
+        )),
+    }
+}
+
+/// The reply both the running service and the offline CLI path give.
+fn gang_name_reply(
+    signed: Option<&crate::gang_name::SignedGangNameMap>,
+    update: &crate::gang_name::GangNameUpdate,
+    changed: bool,
+) -> ControlReply {
+    let name = match update {
+        crate::gang_name::GangNameUpdate::Set { name, .. } | crate::gang_name::GangNameUpdate::Remove { name } => name,
+    };
+    ControlReply::GangNameChanged {
+        name: name.to_string(),
+        node_id: signed
+            .and_then(|signed| signed.map.get(name))
+            .and_then(|entry| entry.node_id)
+            .map(|node_id| node_id.to_string()),
+        serial: signed.map_or(0, |signed| signed.map.serial),
+        changed,
+    }
 }
 
 const fn authoritative_persistence_failed(error: &ServiceError) -> bool {

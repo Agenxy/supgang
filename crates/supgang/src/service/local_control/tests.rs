@@ -14,11 +14,13 @@ struct LoopState {
     draining: super::super::draining::DrainingConnections,
     updates: UpdateDeliveryQueue,
     tunnels: super::super::tunnel::TunnelRuntime,
+    relay_grants: super::super::relay_grants::RelayGrantRuntime,
     config: super::super::ServiceConfig,
     transport_identity: crate::transport::TransportIdentity,
     tunnel_tasks: tokio::task::JoinSet<()>,
     sign_tasks: tokio::task::JoinSet<()>,
     restart: bool,
+    fresh_peers: super::super::fresh_peers::FreshPeers,
 }
 
 impl LoopState {
@@ -35,6 +37,9 @@ impl LoopState {
             local_state.revocations(),
         )?;
         directory.import(peer_contact, 50)?;
+        let fresh_peers = super::super::fresh_peers::FreshPeers::new(&directory);
+        let relay_grants =
+            super::super::relay_grants::RelayGrantRuntime::load(path, &local_state.identity().root_verifying_key);
         Ok(Self {
             path: path.to_path_buf(),
             local_state,
@@ -44,6 +49,7 @@ impl LoopState {
             draining: super::super::draining::DrainingConnections::default(),
             updates: UpdateDeliveryQueue::open(path, 50)?,
             tunnels: super::super::tunnel::TunnelRuntime::new(path)?,
+            relay_grants,
             config: super::super::ServiceConfig::new(
                 PeerName::new("Test")?,
                 "127.0.0.1:44330".parse()?,
@@ -53,6 +59,7 @@ impl LoopState {
             transport_identity: crate::transport::TransportIdentity::generate()?,
             tunnel_tasks: tokio::task::JoinSet::new(),
             sign_tasks: tokio::task::JoinSet::new(),
+            fresh_peers,
             restart: false,
         })
     }
@@ -93,12 +100,16 @@ impl LoopState {
                 router_mapping: RouterMappingStatus::Disabled,
                 anchor_mode: false,
                 tunnels: &self.tunnels,
+                relay_grants: &self.relay_grants,
+                relay_path: None,
                 tunnel_tasks: &mut self.tunnel_tasks,
                 sign_tasks: &mut self.sign_tasks,
                 recent_connections: Vec::new(),
                 config: &mut self.config,
                 transport_identity: &self.transport_identity,
                 publisher,
+                fresh_peers: &mut self.fresh_peers,
+                connected_before: &std::collections::BTreeSet::new(),
             },
         )
         .await
@@ -115,6 +126,7 @@ fn forwarded_pair(
         super::ForwardedControl {
             stream: service,
             request,
+            root_permit: None,
         },
         tokio::net::UnixStream::from_std(client)?,
     ))
@@ -625,3 +637,5 @@ fn disconnected_peer_update_is_durable_instead_of_timing_dependent() -> Result<(
     );
     Ok(())
 }
+
+mod gang_names;

@@ -68,6 +68,17 @@ gossips this declaration. `supgang doctor --peer solis` reports signed public en
 expiry without claiming WAN reachability. See the [service tunnel design](docs/architecture/0003-opt-in-service-tunnels.md)
 for limits, router prerequisites and acceptance still required.
 
+`supgang relay grant pro` lets one named member relay traffic for other members, for `--days`
+(default 30) with `--max-flows` and `--max-mbit` caps; `supgang relay revoke pro` removes it and
+`supgang relay status` shows every grant and whether it is current. Only the hive root holder can
+grant or revoke. No member relays without a grant. The root-signed grant list spreads to every
+member over authenticated sessions. When a member stays unreachable for two retry rounds, another
+member tries one relayed attempt through a connected, granted member; the two ends still run their
+own end-to-end authenticated session, so the relay sees no plaintext. `peers` shows such a
+connection as `relay pro (relayed connection)`. A granted member's owner can refuse relaying with
+`supgang config set --relay-serving off`. See the
+[member relay design](docs/architecture/0016-member-relay.md).
+
 - One self-certifying hive root and stable Ed25519 identity per computer.
 - Recipient-generated, proof-of-possession join requests. A private device key never leaves the
   computer that created it.
@@ -317,11 +328,33 @@ Names are signed human labels, not authorization identities. Supgang accepts por
 and always shows a short stable fingerprint beside them. Duplicate names are allowed on the wire,
 but ambiguous CLI selection fails closed and asks for the fingerprint.
 
+## Give computers gang names
+
+A computer's own name is a claim its device signs. A gang name is a name the owner assigns with the
+hive root, identical on every member, so a service can be addressed as
+`supgang+http://<gang-name>/<service>`:
+
+```text
+supgang gang-name set nas "Home B"
+supgang gang-name set nas office-mac --replace
+supgang gang-name remove nas
+supgang gang-names
+```
+
+A gang name is a DNS label: 1-63 characters of `a-z`, `0-9` and `-`. One name names one computer,
+and a computer holds at most one name; moving either needs `--replace`. Setting one needs the
+computer that holds root authority, as `invite` and `revoke` do. Members learn the change over their
+authenticated sessions. In `resolve`, `connect`, `forward`, and the MCP `resolve` tool an exact gang
+name wins over every computer name, tag, and partial match. A removed name, or one bound to a
+revoked computer, is refused rather than matched to anything else. See
+[ADR 0014](docs/architecture/0014-gang-names.md).
+
 ## Advertise the services a computer runs
 
 Other software on a member can be found through the same signed record: a short service name,
 the port it listens on at this computer's addresses, and the SHA-256 of the TLS key it presents.
-Like `name set`, this is changed while the service is stopped and signed on the next start:
+Like `name set`, a running service signs the change into its record at once; with the service
+stopped it is saved and signed on the next start:
 
 ```text
 supgang advertise dibs 4777 --key-pin <64 hex digits>
@@ -532,6 +565,9 @@ supgang config set --address-history 32
 supgang config
 ```
 
+`supgang config set --relay-serving off` stops this computer relaying for other members even when
+it holds a relay grant; it applies at once.
+
 Signed-contact history retains its original device signature and transport-key pin. Separately,
 Supgang keeps a bounded, locally signed history of routes that completed fresh peer authentication.
 A saved route must match the peer transport pin; a private route also requires the same local
@@ -566,8 +602,10 @@ for a synchronized UDP attempt. A reachable user-owned anchor makes that path pr
 NATs, blocked UDP, or simultaneous loss of every known edge can still defeat direct reconnection;
 Supgang has no third-party service that can bypass that cut.
 
-`resolve` accepts a computer name, local tag, significant partial match, fingerprint prefix of at
-least eight characters, or the full node ID. Selection fails when multiple peers match. It returns
+`resolve` accepts a gang name, computer name, local tag, significant partial match, fingerprint
+prefix of at least eight characters, or the full node ID. An exact gang name is tried first; a
+removed gang name, or one bound to a revoked computer, is refused rather than matched to anything
+else. Selection fails when multiple peers match. It returns
 addresses only while the signed record is fresh, non-conflicting, and non-revoked.
 
 ## Use Supgang from an MCP client
@@ -575,8 +613,8 @@ addresses only while the signed record is fresh, non-conflicting, and non-revoke
 Supgang exposes three bounded, read-only tools over newline-delimited standard I/O:
 
 - `fleet` returns this computer and every known peer with complete signed address candidates;
-- `resolve` selects one peer by name, local tag, significant partial match, shown fingerprint, or
-  stable node ID;
+- `resolve` selects one peer by gang name, name, local tag, significant partial match, shown
+  fingerprint, or stable node ID;
 - `status` returns the local identity and service state without returning secret keys.
 
 Register the installed binary with Codex:

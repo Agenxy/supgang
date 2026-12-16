@@ -338,6 +338,13 @@ pub enum Command {
         #[arg(value_name = "NAME")]
         name: String,
     },
+    /// Bind or remove an owner-assigned gang name using the hive root.
+    GangName {
+        #[command(subcommand)]
+        command: GangNameCommand,
+    },
+    /// List owner-assigned gang names and what each one names.
+    GangNames,
     /// Give a peer a local shell-friendly nickname.
     Tag {
         /// Existing computer name, tag, fingerprint, or stable node ID.
@@ -358,6 +365,11 @@ pub enum Command {
     /// MCP 2026-07-28 is stateless; 2025-11-25 uses initialize. These entry paths
     /// are not interchangeable.
     Mcp,
+    /// Grant, revoke, or show the owner-granted member-relay role.
+    Relay {
+        #[command(subcommand)]
+        command: RelayCommand,
+    },
     /// Verify, stage, activate, or deliver signed Supgang releases.
     Update {
         #[command(subcommand)]
@@ -413,6 +425,34 @@ pub enum Command {
     },
 }
 
+/// Owner control of which members may relay traffic for other members.
+#[derive(Debug, Subcommand)]
+pub enum RelayCommand {
+    /// Let one member relay for other members; needs the hive root.
+    Grant {
+        /// Computer name, local tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+        /// Days until the grant lapses, 1 through 366.
+        #[arg(long, default_value_t = crate::relay_grant::DEFAULT_GRANT_DAYS)]
+        days: u16,
+        /// Concurrent relayed flows the member may carry, 1 through 32.
+        #[arg(long, default_value_t = crate::relay_grant::DEFAULT_GRANT_FLOWS)]
+        max_flows: u16,
+        /// Relayed byte-rate cap in megabits per second, 1 through 1000.
+        #[arg(long, default_value_t = crate::relay_grant::DEFAULT_GRANT_MBIT)]
+        max_mbit: u16,
+    },
+    /// Remove one member's relay role; needs the hive root.
+    Revoke {
+        /// Computer name, local tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+    },
+    /// Show which members hold the relay role and whether each grant is current.
+    Status,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum UpdateCommand {
     /// Pin this computer's initial TUF release authority through a local file.
@@ -462,6 +502,29 @@ pub enum UpdateCommand {
     Revert,
 }
 
+/// Owner-assigned, root-signed gang names.
+#[derive(Debug, Subcommand)]
+pub enum GangNameCommand {
+    /// Root-sign NAME for one member, so `supgang+http://NAME/<service>` reaches it.
+    Set {
+        /// DNS label: 1-63 characters of a-z, 0-9 and '-'.
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// The member: gang name, computer name, tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+        /// Move NAME from another computer, or rename a computer that has one.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Root-sign the removal of NAME; it stays reserved and selectors refuse it.
+    Remove {
+        /// Gang name to remove.
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum NameCommand {
     /// Change the name this computer signs into future peer records.
@@ -475,11 +538,24 @@ pub enum NameCommand {
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Change bounded runtime preferences.
+    #[command(group(clap::ArgGroup::new("setting").required(true).multiple(true)))]
     Set {
         /// Historically signed addresses retried per peer, from 8 through 64.
-        #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u8).range(8..=64))]
-        address_history: u8,
+        #[arg(long, value_name = "COUNT", group = "setting", value_parser = clap::value_parser!(u8).range(8..=64))]
+        address_history: Option<u8>,
+        /// Serve as a relay when the hive root grants the role (on), or refuse
+        /// every relay request even when granted (off). Takes effect at once.
+        #[arg(long, value_name = "on|off", group = "setting", value_parser = parse_on_off)]
+        relay_serving: Option<bool>,
     },
+}
+
+fn parse_on_off(value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("expected on or off".to_owned()),
+    }
 }
 
 #[derive(Debug, Subcommand)]

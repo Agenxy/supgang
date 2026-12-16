@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 pub struct PeerRow {
     pub name: String,
     pub name_source: String,
+    /// Owner-assigned, root-signed gang name; never a name the computer
+    /// claimed for itself. Absent when the owner assigned none. A boxed `str`
+    /// keeps the peers control reply within its size budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gang_name: Option<Box<str>>,
     /// Local nicknames, never signed by or synchronized with the peer.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -37,7 +42,13 @@ pub struct PeerRow {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PeerConnection {
     /// Canonical remote socket, distinct from the peer's advertised candidates.
-    pub remote_address: String,
+    /// Absent for a relayed connection, which has no network path of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_address: Option<String>,
+    /// How the connection reaches the peer: direct, or relayed through a named
+    /// member (ADR 0016). Absent from older services.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<PeerRoute>,
     /// Number of UDP datagrams received on this connection.
     pub received_datagrams: u64,
     /// Number of UDP datagrams sent on this connection.
@@ -54,6 +65,59 @@ pub struct PeerConnection {
     /// Absent from older services.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel_limit: Option<usize>,
+}
+
+/// How an authenticated connection reaches its peer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PeerRoute {
+    /// Over a network path of its own.
+    Direct,
+    /// Inside a flow that a granted member relays; the relay carries only
+    /// end-to-end encrypted packets.
+    Relayed {
+        /// The member relaying the connection.
+        relay: RelayIdentity,
+    },
+}
+
+/// The member relaying a connection, by identity and signed name only.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RelayIdentity {
+    /// The relay's stable node identity.
+    pub node_id: String,
+    /// The relay's signed display name, when this computer knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl PeerRoute {
+    /// The route of a direct connection, or of one relayed through `relay`.
+    #[must_use]
+    pub fn of(relay: RouteRelay, names: &std::collections::BTreeMap<String, String>) -> Self {
+        let node_id = match relay {
+            RouteRelay::Direct => return Self::Direct,
+            RouteRelay::Via(node) => node.to_string(),
+            RouteRelay::Detached => "unknown".to_owned(),
+        };
+        Self::Relayed {
+            relay: RelayIdentity {
+                name: names.get(&node_id).cloned(),
+                node_id,
+            },
+        }
+    }
+}
+
+/// What a connection's route is known to be, before names are looked up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RouteRelay {
+    /// Not relayed.
+    Direct,
+    /// Relayed through this member.
+    Via(crate::ids::NodeId),
+    /// Relayed, but the flow has already detached from its relay.
+    Detached,
 }
 
 /// One QUIC path's congestion and loss state at the time of the read.
@@ -145,6 +209,10 @@ pub struct ResolveOutput {
     pub status: String,
     pub node_id: String,
     pub name: String,
+    /// Owner-assigned, root-signed gang name; never a name the computer
+    /// claimed for itself. Absent when the owner assigned none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gang_name: Option<String>,
     /// Local nicknames, never signed by or synchronized with the peer.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -167,4 +235,26 @@ impl From<&crate::record::ServiceAdvert> for ServiceRow {
             key_pin: advert.key_pin_hex(),
         }
     }
+}
+
+/// Every owner-assigned gang name in the verified root-signed map.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GangNamesOutput {
+    pub schema: String,
+    pub status: String,
+    /// Root map serial; 0 when the owner never assigned a gang name.
+    pub serial: u64,
+    pub issued_at: Option<u64>,
+    pub names: Vec<GangNameRow>,
+}
+
+/// One gang name and what a selector does with it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GangNameRow {
+    pub name: String,
+    /// `bound`, `revoked` (bound to a revoked computer, refused), or
+    /// `removed` (reserved, refused).
+    pub status: String,
+    pub node_id: Option<String>,
+    pub fingerprint: Option<String>,
 }

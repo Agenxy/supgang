@@ -263,8 +263,8 @@ fn parse_resolve_arguments(arguments: Option<&Value>) -> Result<String, RpcError
     let arguments = arguments.ok_or_else(|| RpcError::invalid_params("resolve requires peer"))?;
     let parsed: ResolveArguments = serde_json::from_value(arguments.clone())
         .map_err(|_| RpcError::invalid_params("resolve requires only a string peer"))?;
-    if !(2..=64).contains(&parsed.peer.len()) || !parsed.peer.is_ascii() {
-        return Err(RpcError::invalid_params("peer must be 2 through 64 ASCII characters"));
+    if !(1..=64).contains(&parsed.peer.len()) || !parsed.peer.is_ascii() {
+        return Err(RpcError::invalid_params("peer must be 1 through 64 ASCII characters"));
     }
     Ok(parsed.peer)
 }

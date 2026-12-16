@@ -9,13 +9,16 @@ use crate::{
     cli::{render_error, render_json},
     cli_peer,
     control::{self, ControlReply, ControlRequest},
+    gang_name::GangNameBook,
     ids::NodeId,
     peer_tag::{self, PeerTag},
     state,
 };
 
+mod gang_names;
 mod status;
 
+pub use gang_names::{gang_name_remove, gang_name_set, gang_names};
 pub use status::status;
 
 const EXIT_FAILURE: u8 = 3;
@@ -137,16 +140,19 @@ pub fn resolve(
     error: &mut dyn Write,
 ) -> ExitCode {
     if let Ok(node_id) = NodeId::from_str(selector) {
-        return resolve_node(state_directory, node_id, json, output, error);
+        return match cli_peer::gang_name_book(state_directory) {
+            Ok(book) => resolve_node(state_directory, node_id, &book, json, output, error),
+            Err(message) => render_error(json, &message, output, error),
+        };
     }
     // This computer is a peer a name may select too: its own row is among those
     // the selector is read against.
-    match peers_snapshot(state_directory).and_then(|value| {
+    match fleet_snapshot(state_directory).and_then(|(value, book)| {
         let mut rows = value.peers;
         rows.extend(value.this_computer);
-        cli_peer::resolve_selector_from_rows(&rows, selector)
+        cli_peer::resolve_peer_selector(&rows, &book, selector).map(|node_id| (node_id, book))
     }) {
-        Ok(node_id) => resolve_node(state_directory, node_id, json, output, error),
+        Ok((node_id, book)) => resolve_node(state_directory, node_id, &book, json, output, error),
         Err(message) => render_error(json, &message, output, error),
     }
 }
@@ -168,6 +174,18 @@ pub fn tag(
         Ok(node_id) => node_id,
         Err(message) => return render_error(json, &message, output, error),
     };
+    if peers.peers.iter().any(|peer| {
+        peer.gang_name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(tag.as_str()))
+    }) {
+        return render_error(
+            json,
+            "that tag is already an owner-assigned gang name; choose a different nickname",
+            output,
+            error,
+        );
+    }
     let Some(peer) = peers.peers.iter().find(|peer| peer.node_id == node_id.to_string()) else {
         return render_error(
             json,
@@ -207,6 +225,7 @@ pub fn untag(
 fn resolve_node(
     state_directory: &Path,
     node_id: NodeId,
+    book: &GangNameBook,
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
@@ -216,6 +235,7 @@ fn resolve_node(
             if let Err(message) = cli_peer::apply_tags_to_resolve(state_directory, &mut value) {
                 render_error(json, &message, output, error)
             } else {
+                cli_peer::apply_gang_name_to_resolve(book, &mut value);
                 render_resolve(&value, json, output, error)
             }
         }
@@ -229,7 +249,13 @@ fn resolve_node(
     }
 }
 
-fn peers_snapshot(state_directory: &Path) -> Result<cli_peer::PeersOutput, String> {
+pub fn peers_snapshot(state_directory: &Path) -> Result<cli_peer::PeersOutput, String> {
+    fleet_snapshot(state_directory).map(|(result, _book)| result)
+}
+
+/// The fleet with local tags and owner-assigned gang names applied, and the
+/// verified gang names a selector is read against.
+fn fleet_snapshot(state_directory: &Path) -> Result<(cli_peer::PeersOutput, GangNameBook), String> {
     let mut result = match control::request(state_directory, ControlRequest::Peers) {
         Ok(Some(ControlReply::Peers { value })) => value,
         Ok(Some(ControlReply::Error { message, .. })) => return Err(message),
@@ -238,12 +264,15 @@ fn peers_snapshot(state_directory: &Path) -> Result<cli_peer::PeersOutput, Strin
         Err(control_error) => return Err(control_error.to_string()),
     };
     cli_peer::apply_tags(state_directory, &mut result)?;
-    Ok(result)
+    let book = cli_peer::gang_name_book(state_directory)?;
+    cli_peer::apply_gang_names(&book, &mut result);
+    Ok((result, book))
 }
 
+/// Resolves the computer a routing command names, with gang names first.
 pub fn resolve_peer_node(state_directory: &Path, selector: &str) -> Result<NodeId, String> {
-    let peers = peers_snapshot(state_directory)?;
-    cli_peer::resolve_selector_from_rows(&peers.peers, selector)
+    let (peers, book) = fleet_snapshot(state_directory)?;
+    cli_peer::resolve_peer_selector(&peers.peers, &book, selector)
 }
 
 pub fn revoke(
@@ -373,9 +402,13 @@ fn render_computer(
     } else {
         format!(" ({})", computer.tags.join(", "))
     };
+    let gang = computer
+        .gang_name
+        .as_ref()
+        .map_or_else(String::new, |name| format!(" = {name}"));
     writeln!(
         output,
-        "{}{} [{}]  {}",
+        "{}{gang}{} [{}]  {}",
         computer.name, tags, computer.fingerprint, label
     )?;
     if all {
@@ -440,14 +473,18 @@ fn write_connection_line(
     connection: &crate::cli_peer_types::PeerConnection,
     output: &mut dyn Write,
 ) -> std::io::Result<()> {
+    let path = match (&connection.route, &connection.remote_address) {
+        (Some(crate::cli_peer_types::PeerRoute::Relayed { relay }), _) => format!(
+            "relay {} (relayed connection)",
+            relay.name.as_deref().unwrap_or(&relay.node_id)
+        ),
+        (_, Some(address)) => format!("{address} (current connection)"),
+        (_, None) => "current connection".to_owned(),
+    };
     if let (Some(active), Some(limit)) = (connection.active_tunnels, connection.tunnel_limit) {
-        writeln!(
-            output,
-            "  using  {} (current connection), {active}/{limit} tunnels",
-            connection.remote_address
-        )
+        writeln!(output, "  using  {path}, {active}/{limit} tunnels")
     } else {
-        writeln!(output, "  using  {} (current connection)", connection.remote_address)
+        writeln!(output, "  using  {path}")
     }
 }
 

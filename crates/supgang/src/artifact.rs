@@ -38,6 +38,22 @@ pub enum ArtifactError {
     AlreadyExists,
 }
 
+/// Refuses a path that already exists, symlink or not.
+///
+/// A running service is asked to commit a change only once its output path is
+/// free; `write_new` still refuses atomically if the path appears in between.
+///
+/// # Errors
+///
+/// Rejects an existing path and metadata failures other than absence.
+pub fn ensure_new(path: impl AsRef<Path>) -> Result<(), ArtifactError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err(ArtifactError::AlreadyExists),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Writes a new mode-0600 artifact without following a final symlink.
 ///
 /// # Errors

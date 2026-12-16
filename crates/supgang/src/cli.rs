@@ -273,6 +273,15 @@ where
         Some(Command::Revoke { node_id }) => cli_control::revoke(&state_directory, node_id, cli.json, output, error),
         Some(Command::Peers { all }) => cli_control::peers(&state_directory, cli.json, all, output, error),
         Some(Command::Resolve { peer }) => cli_control::resolve(&state_directory, &peer, cli.json, output, error),
+        Some(Command::GangName { command }) => match command {
+            crate::cli_args::GangNameCommand::Set { name, peer, replace } => {
+                cli_control::gang_name_set(&state_directory, &name, &peer, replace, cli.json, output, error)
+            }
+            crate::cli_args::GangNameCommand::Remove { name } => {
+                cli_control::gang_name_remove(&state_directory, &name, cli.json, output, error)
+            }
+        },
+        Some(Command::GangNames) => cli_control::gang_names(&state_directory, cli.json, output, error),
         Some(Command::Tag { peer, tag }) => cli_control::tag(&state_directory, &peer, tag, cli.json, output, error),
         Some(Command::Untag { tag }) => cli_control::untag(&state_directory, tag, cli.json, output, error),
         Some(Command::Mcp) => {
@@ -289,6 +298,9 @@ where
                     Err(mcp_error) => render_error(false, &mcp_error.to_string(), output, error),
                 }
             }
+        }
+        Some(Command::Relay { command }) => {
+            crate::cli_relay::relay(&state_directory, &command, cli.json, output, error)
         }
         Some(Command::Update { command }) => cli_update::update(&state_directory, &command, cli.json, output, error),
         Some(Command::Service { command }) => {
@@ -474,6 +486,32 @@ fn invite(
         Ok(request) => request,
         Err(invitation_error) => return render_error(json, &invitation_error.to_string(), output, error),
     };
+    match crate::cli_root::invite(
+        state_directory,
+        request_bytes,
+        options.expected_node,
+        options.days,
+        options.introducer,
+        options.bundle_file,
+    ) {
+        crate::cli_root::Live::Stopped => {}
+        crate::cli_root::Live::Done(Err(message)) => return render_error(json, &message, output, error),
+        crate::cli_root::Live::Done(Ok(invited)) => {
+            let result = JoinOutput {
+                schema: "supgang.invite/v1",
+                status: "ok",
+                hive_id: Some(invited.hive_id),
+                node_id: invited.node_id,
+            };
+            return render_join_output(
+                &result,
+                "Join bundle created by the running service. Carry it back to the computer that made the request.",
+                json,
+                output,
+                error,
+            );
+        }
+    }
     let now = match unix_time() {
         Ok(now) => now,
         Err(message) => return render_error(json, message, output, error),

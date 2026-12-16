@@ -44,10 +44,10 @@ struct ServicesOutput {
 
 /// Adds or removes a service advertisement in the owner-only profile.
 ///
-/// Like `name set`, this refuses while the service is running: the running
-/// service signed its record from the profile it read at start, and a
-/// profile that says one thing while the fleet is told another is the
-/// drift both verbs exist to prevent.
+/// A running service makes the change itself, as the profile's owner while it
+/// runs, and signs it into this computer's record at once, so the profile and
+/// what the fleet is told never drift. With no service running the profile
+/// is changed here and signed when the service next starts.
 pub fn advertise(
     state_directory: &Path,
     change: Advertise,
@@ -55,49 +55,29 @@ pub fn advertise(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
-    match control::request(state_directory, control::ControlRequest::Status) {
-        Ok(Some(_)) => {
-            return render_error(
-                json,
-                "stop the running Supgang service before changing the services it advertises",
-                output,
-                error,
-            );
-        }
-        Ok(None) => {}
-        Err(control_error) => return render_error(json, &control_error.to_string(), output, error),
-    }
-    let local_state = match state::open(state_directory) {
-        Ok(state) => state,
-        Err(state_error) => return render_error(json, &state_error.to_string(), output, error),
+    let (change, word) = match change {
+        Advertise::Add { name, port, key_pin } => match ServiceAdvert::new(name, port, &key_pin) {
+            Ok(advert) => (Ok(advert), "advertised"),
+            Err(record_error) => return render_error(json, &record_error.to_string(), output, error),
+        },
+        Advertise::Remove { name } => match ServiceName::new(name) {
+            Ok(name) => (Err(name), "unadvertised"),
+            Err(record_error) => return render_error(json, &record_error.to_string(), output, error),
+        },
     };
-    let node_id = local_state.identity().device.node_id();
-    let (services, changed) = match change {
-        Advertise::Add { name, port, key_pin } => {
-            let advert = match ServiceAdvert::new(name, port, &key_pin) {
-                Ok(advert) => advert,
-                Err(record_error) => return render_error(json, &record_error.to_string(), output, error),
-            };
-            (profile::advertise(state_directory, node_id, advert), "advertised")
-        }
-        Advertise::Remove { name } => {
-            let name = match ServiceName::new(name) {
-                Ok(name) => name,
-                Err(record_error) => return render_error(json, &record_error.to_string(), output, error),
-            };
-            (profile::unadvertise(state_directory, node_id, &name), "unadvertised")
-        }
-    };
-    drop(local_state);
-    let services = match services {
-        Ok(services) => services,
-        Err(profile_error) => return render_error(json, &profile_error.to_string(), output, error),
+    let (services, live) = match crate::cli_root::advertise(state_directory, change.clone()) {
+        crate::cli_root::Live::Done(Ok(services)) => (services, true),
+        crate::cli_root::Live::Done(Err(message)) => return render_error(json, &message, output, error),
+        crate::cli_root::Live::Stopped => match change_stopped(state_directory, change) {
+            Ok(services) => (services.iter().map(Into::into).collect(), false),
+            Err(message) => return render_error(json, &message, output, error),
+        },
     };
     let result = ServicesOutput {
         schema: "supgang.services/v1",
         status: "ok",
-        services: services.iter().map(Into::into).collect(),
-        change: changed,
+        services,
+        change: word,
     };
     if json {
         return render_json(&result, output, error);
@@ -113,16 +93,36 @@ pub fn advertise(
             )
         })
     };
+    let next = if live {
+        "The running service signed the change into this computer's record."
+    } else {
+        "Start the service to sign the change into this computer's record."
+    };
     let restart = writeln!(
         output,
-        "Start the service to sign the change into this computer's record. A record that advertises \
-         is version 3: members running a Supgang older than this cannot read it, addresses included."
+        "{next} A record that advertises is version 3: members running a Supgang older than this cannot read \
+         it, addresses included."
     );
     if written.is_ok() && restart.is_ok() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(EXIT_FAILURE)
     }
+}
+
+/// Changes the profile under exclusive state ownership; no service runs.
+fn change_stopped(
+    state_directory: &Path,
+    change: Result<ServiceAdvert, ServiceName>,
+) -> Result<Vec<ServiceAdvert>, String> {
+    let local_state = state::open(state_directory).map_err(|error| error.to_string())?;
+    let node_id = local_state.identity().device.node_id();
+    let services = match change {
+        Ok(advert) => profile::advertise(state_directory, node_id, advert),
+        Err(name) => profile::unadvertise(state_directory, node_id, &name),
+    };
+    drop(local_state);
+    services.map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Serialize)]
@@ -168,17 +168,12 @@ pub fn name(
                 Ok(name) => name,
                 Err(profile_error) => return render_error(json, &profile_error.to_string(), output, error),
             };
-            match control::request(state_directory, control::ControlRequest::Status) {
-                Ok(Some(_)) => {
-                    return render_error(
-                        json,
-                        "stop the running Supgang service before changing its signed computer name",
-                        output,
-                        error,
-                    );
+            match crate::cli_root::name_set(state_directory, name.clone()) {
+                crate::cli_root::Live::Done(Ok(name)) => {
+                    return render_name(&name, "updated", json, output, error);
                 }
-                Ok(None) => {}
-                Err(control_error) => return render_error(json, &control_error.to_string(), output, error),
+                crate::cli_root::Live::Done(Err(message)) => return render_error(json, &message, output, error),
+                crate::cli_root::Live::Stopped => {}
             }
             let local_state = match state::open(state_directory) {
                 Ok(state) => state,
@@ -191,6 +186,16 @@ pub fn name(
             (name, "updated")
         }
     };
+    render_name(&name, change, json, output, error)
+}
+
+fn render_name(
+    name: &PeerName,
+    change: &'static str,
+    json: bool,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+) -> ExitCode {
     let result = NameOutput {
         schema: "supgang.name/v1",
         status: "ok",

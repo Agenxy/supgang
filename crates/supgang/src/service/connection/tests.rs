@@ -21,6 +21,7 @@ mod filter;
 mod liveness_cases;
 mod nat_cases;
 mod nat_lab;
+mod relay_cases;
 use filter::FilteredSocket;
 
 struct Peer {

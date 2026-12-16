@@ -27,7 +27,53 @@ All notable project changes are recorded here.
   receipt's identifier, this medium's member index and the 2-of-3 parameters. No share content is printed.
   The unattended receipt now records each share's public SLIP-39 identifier and member index. Identity
   backups never enter the ceremony VM.
-
+- Run `invite`, `publish`, `import`, `name set`, `advertise` and `unadvertise` through the running
+  service instead of failing with "exclusive local state ownership failed" (ADR 0017, P1). The CLI
+  validates and reads its owner-only files, the service re-validates and commits as state owner, and
+  a join bundle or contact comes back in the bounded reply for the CLI to write owner-only, never over
+  an existing path. One root operation runs at a time, and `relay grant` and `relay revoke` share
+  that slot; a second is refused with the stable code `root_operation_busy`. `revoke` is never
+  refused as busy: it waits its turn on the service loop. With no service running, the exclusive-lock path is unchanged; an older
+  service gets an "update the service" error. Fix #85: a peer that becomes known or authorized while
+  the service runs is dialled at the next shared retry boundary instead of waiting its turn behind
+  every switched-off member, and `connect` calls a peer never connected since start "not yet
+  connected" rather than "reconnecting". A `connect` from an older CLI does not know that message and
+  fails at once instead of waiting; the CLI and the service ship as one binary.
+- Add owner-assigned gang names (ADR 0014): `supgang gang-name set|remove` root-signs a DNS-label name
+  for one member, `supgang gang-names` lists them, and the signed map reaches every running member over
+  authenticated sessions. An exact gang name wins in `resolve`, `connect`, `forward` and MCP `resolve`; a
+  removed name or one bound to a revoked computer is refused, never fuzzily matched elsewhere. Other
+  selectors resolve as before. `peers`, `resolve` and MCP gain `gang_name`; `peers` is
+  `supgang.peers/v7`. The MCP `resolve` peer may now be one character long.
+- Build the member-relay data path (ADR 0016, part 2). After two failed retry rounds for an
+  unreachable member, a member tries one relayed attempt through a directly connected member that
+  holds a current grant, rotating among such members. The relay splices two authenticated streams
+  (new stream kind 7) under the grant's byte-rate token bucket, with a 120 s idle timeout, a flow
+  budget (the grant's `max_flows`, 4 per requester, 4 relayed inbound at a target), byte-rate
+  shedding and a runtime-lag load guard. Every refusal is an explicit coded status, and a flow the
+  relay ends is reset with its code. A and C run an ordinary end-to-end authenticated session over
+  the relayed bytes, so the relay sees no plaintext and cannot impersonate either end. Direct
+  attempts continue and a direct session replaces the relayed one. This part and part 1 must ship
+  in the same release: relay-stream support is signalled by the part-1 grant announcement.
+- `peers`, `status` and the MCP `fleet` tool label each connection with `route`: `{"kind":
+  "direct"}` or `{"kind": "relayed", "relay": {"node_id", "name"}}`. A relayed connection reports
+  no `remote_address`, which is now optional in the `fleet` output schema. `history` reports a
+  relayed session's path as `relayed`.
+- Add the owner's local relay opt-out: `supgang config set --relay-serving off` makes this computer
+  refuse relay requests with `relay_disabled_locally` (status 10) even while it holds a grant. It
+  applies at once, without a restart. Serving is on only while a grant exists; no remote input
+  changes the switch. `supgang relay status` shows the setting, whether this computer serves now,
+  and, while the service runs, live flow, shed and refusal counters. The switch is written to
+  `settings.json` only when off; an older binary rejects a settings file that holds it, so turn it
+  back on before a downgrade.
+- `relay` is a reserved word and cannot be a local peer tag, since it names a subcommand. No
+  existing tag used it.
+- Add the root-signed member-relay grant (ADR 0016, part 1): `supgang relay grant PEER`,
+  `supgang relay revoke PEER` and `supgang relay status`. A grant names one member, expires (30
+  days by default, at most 366) and carries its own flow and byte-rate caps; no member relays
+  without one. Members announce the grant serial in a datagram older runtimes ignore and pull a
+  newer list on a new stream kind opened only toward announcing peers. The relay data path is
+  specified in the ADR and not yet built.
 - Never report a peer disconnected while its connection is being replaced. A read-only `peers` or `status`
   reply from the control snapshot could fall between the service closing a superseded connection and
   publishing its successor, and so showed no connection; the superseded connection now closes only after
