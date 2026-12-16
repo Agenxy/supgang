@@ -196,3 +196,57 @@ fn name_and_advertisements_change_while_the_service_runs() -> Result<(), Error> 
     assert!(matches!(reply, Some(ControlReply::Error { .. })), "{reply:?}");
     Ok(())
 }
+
+/// A relay grant is root-signed too, so it waits its turn behind an invite
+/// in flight: refused at once with the stable code, then accepted.
+#[test]
+fn a_relay_grant_is_refused_while_an_invite_is_in_flight() -> Result<(), Error> {
+    let (network, lab, mut fleet) = running_root(0, 88)?;
+    let (_index, request) = fleet.add_candidate(network.add_host(Some(lab))?)?;
+    let node = crate::ids::NodeId::from_verifying_key(&request.device_verifying_key);
+    let path = fleet.computer(0)?.path.clone();
+    let grant = || {
+        ControlRequest::Relay(crate::relay_grant::GrantRequest::Grant {
+            node_id: node,
+            days: 30,
+            max_flows: 4,
+            max_mbit: 10,
+        })
+    };
+    fleet.stall(0, Duration::from_secs(3))?;
+    let invite = ControlRequest::Invite {
+        expected_node: node,
+        days: 30,
+        introducer: false,
+        request: crate::invitation::encode_join_request(&request)?,
+    };
+    let invite_path = path.clone();
+    let first =
+        std::thread::spawn(move || control::request_root(&invite_path, invite).map_err(|error| error.to_string()));
+    std::thread::sleep(Duration::from_millis(500));
+    let started = Instant::now();
+    let refused = control::request_root(&path, grant())?;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the refusal waited for the loop"
+    );
+    assert!(
+        matches!(
+            &refused,
+            Some(ControlReply::Error {
+                code: Some(ErrorCode::RootOperationBusy),
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let first = first.join().map_err(|_| "invite panicked")??;
+    assert!(matches!(first, Some(ControlReply::Invited { .. })), "{first:?}");
+    // The invited member can now be granted, once the slot is free.
+    let granted = eventually(Duration::from_secs(10), || {
+        let reply = control::request_root(&path, grant())?;
+        Ok(matches!(reply, Some(ControlReply::RelayGrants { changed: true, .. })).then_some(()))
+    })?;
+    assert!(granted.is_some(), "the relay grant did not run after the invite");
+    Ok(())
+}

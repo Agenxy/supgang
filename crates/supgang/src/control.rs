@@ -178,6 +178,8 @@ impl ControlRequest {
                 | Self::NameSet { .. }
                 | Self::Advertise { .. }
                 | Self::Unadvertise { .. }
+                | Self::Revoke(_)
+                | Self::Relay(_)
         )
     }
 }

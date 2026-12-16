@@ -96,10 +96,15 @@ fn root_requests_round_trip_canonically_within_the_request_bound() -> Result<(),
         assert!(matches!(decode_request(&truncated), Err(ControlError::InvalidRequest)));
     }
     assert_eq!(commands, [21, 22, 23, 24, 25, 26].map(Some));
+    // Every other root-signed change shares the one slot; reads do not.
+    let member = NodeId::from_bytes([1; 32]);
     for request in [
-        ControlRequest::Status,
-        ControlRequest::Revoke(NodeId::from_bytes([1; 32])),
+        ControlRequest::Revoke(member),
+        ControlRequest::Relay(crate::relay_grant::GrantRequest::Revoke(member)),
     ] {
+        assert!(request.is_root_operation());
+    }
+    for request in [ControlRequest::Status, ControlRequest::RelayStatus] {
         assert!(!request.is_root_operation());
     }
     Ok(())
