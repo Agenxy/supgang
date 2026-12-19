@@ -6,6 +6,7 @@ use thiserror::Error;
 
 mod data;
 mod protocol;
+mod started_binary;
 mod transport;
 
 #[cfg(test)]

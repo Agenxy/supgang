@@ -14,6 +14,7 @@ use super::{protocol, transport::BoundedStdio};
 
 mod gang_name_schema;
 mod schema;
+mod started_binary;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 

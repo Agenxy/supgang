@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{
     data,
+    started_binary::{STALE_MESSAGE, StartedBinary},
     transport::{BoundedStdio, MAX_MCP_RESPONSE_BYTES},
 };
 use crate::VERSION;
@@ -330,7 +331,11 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let binary = StartedBinary::current();
     serve_with(transport, move |params, modern| {
+        if binary.replaced() {
+            return Ok(tool_failure(STALE_MESSAGE, modern));
+        }
         call_tool(&state_directory, params, modern)
     })
     .await
