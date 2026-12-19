@@ -4,6 +4,11 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- `supgang mcp` now notices when its binary has been replaced since it started, and answers every
+  tool call with an error asking the client to reconnect instead of serving the old code's view. An
+  MCP client keeps one server process for its whole session, so after an upgrade it could keep a
+  server whose tool schemas no longer matched the running service, and `fleet` failed its own
+  output schema.
 - Never refuse a root operation as `root_operation_busy` because the previous one has only just
   replied. The running service freed its one root-operation slot after writing the reply, so a
   script running `name set` then `publish` could find the slot still held; it is now freed once the
