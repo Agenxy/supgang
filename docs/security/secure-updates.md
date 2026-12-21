@@ -176,6 +176,31 @@ certificate-to-ad-hoc change, a change between certificates, and a change betwee
 remain refused. Background update, peer delivery, supervisor handoff, and revert never take the
 transition path.
 
+`service replace` is for an owner who no longer wants the earlier releases to run at all. It needs the
+service unloaded, holds the state and update locks, and applies the refresh's version floor and
+identity checks, the one transition above included. It then works in this order:
+
+1. write the new program into its content-addressed slot, which no record refers to yet;
+2. write `replacement.json`, with the replaced release and the version floor;
+3. remove the active record, without which no supervisor starts anything;
+4. remove the pending, staged, previous and fallback records, and the fallback copies;
+5. replace the supervisor and check its digest;
+6. write the new active record;
+7. remove every other slot and any leftover of an interrupted verification or copy;
+8. check that one copy is left, and remove `replacement.json`.
+
+Up to step 3 the old set is whole. From then until step 6 nothing starts. After step 6 the new set is
+whole. While `replacement.json` exists, this release's supervisor and its service and update commands
+refuse as well. Running the command again finishes the work from any step. The first refresh or update
+after it records the replaced release as the previous one, so a failed candidate returns to that
+release and to none before it. The service definition is not touched, and the command never enables,
+loads or starts the service.
+
+Releases become active only through `service install`, `service refresh`, `service replace`,
+`update apply` and `update revert`, each a local owner action, and through the return to the previous
+release when a refresh or an update fails. An update delivered by a peer is staged, and never
+activated by its delivery.
+
 An optional administrator-owned macOS boot definition runs the entire service as the ordinary
 owner. After the one-time setup approval, restart uses the existing owner-authenticated local
 socket and verifies a new random runtime instance. No network request gains administrator

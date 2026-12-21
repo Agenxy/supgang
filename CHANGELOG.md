@@ -31,6 +31,12 @@ All notable project changes are recorded here.
   session's tunnel streams until then, so they failed with "the session to the peer failed during
   tunnel setup" after 5 s. The computer that initiates syncs now syncs as soon as a session starts,
   and streams it accepts no longer postpone its next periodic sync.
+- Add `supgang service replace`, which makes the running program the only release a stopped service can
+  run. It installs the supervisor and the active release and removes the previous, staged, pending and
+  fallback ones, so that neither a failed update nor `supgang update revert` returns to an earlier
+  release. It asks first, or takes `--accept-no-way-back`, reports the digest of each remaining copy,
+  works while the service is disabled, and starts nothing. If it is interrupted, Supgang does not start
+  until it is run again.
 - Supgang no longer starts if a limit its owner set has gone missing. While a member is blocked, or
   remote signing or relay serving is off, `owner-limits.json` and a `[limits]` section in
   `settings.toml` record it. If `settings.toml` or `blocked-members.json` then disappears, every way

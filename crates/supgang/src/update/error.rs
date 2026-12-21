@@ -52,6 +52,11 @@ pub enum UpdateError {
     /// The verified target does not look like a native executable for this platform.
     #[error("the signed update target is not a supported native executable")]
     InvalidExecutable,
+    /// A replacement of every release was interrupted.
+    #[error(
+        "replacing the installed releases was interrupted, so nothing is started; run `supgang service replace` again to finish it"
+    )]
+    ReplacementUnfinished,
     /// A verified target would break the operating system's approved Supgang identity.
     #[error("the signed update target does not match this computer's approved Supgang identity")]
     IncompatibleCodeIdentity,

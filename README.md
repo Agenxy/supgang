@@ -212,6 +212,24 @@ Supgang itself. After reconnecting, `supgang update status` says what happened. 
 same version replaces the running release directly, with no probation, so do that only where you
 can recover by hand.
 
+A refresh keeps the release it replaces, so that you can return to it. To rule that out, stop the
+service and make the new program the only release it can run:
+
+```text
+supgang service stop
+supgang service replace
+```
+
+This installs the program you run it with as both the supervisor and the active release, and removes
+the previous, staged, pending and fallback releases with their copies. It lists them first and asks
+you to type `REPLACE`; without a terminal, add `--accept-no-way-back`. Afterwards it prints the SHA-256
+of each remaining copy, and warns about any other `supgang` on your `PATH`. It keeps the service's
+settings, works while the service is disabled, and never enables, loads or starts it. It applies the
+same version and signature checks as a refresh.
+
+If a replacement is interrupted, Supgang does not start until you run it again and it finishes. A
+later update that fails returns to the release you installed this way.
+
 The corresponding owner certificate must be trusted through an explicit local macOS approval.
 This is separate from TUF release authorization. TUF decides which bytes are an authorized Supgang
 release; the local code signature lets macOS recognize an approved program across updates. Every
