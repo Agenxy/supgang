@@ -69,6 +69,7 @@ these classes to choose its exit status: 75 for `peer_not_connected`, `session_f
 
 | Code | Meaning |
 | --- | --- |
+| `block_not_saved` | `supgang block` took effect in the running service and ended the member's sessions, but the list could not be saved, so the block ends when the service does. Fix the cause in the message and block the member again. |
 | `root_operation_busy` | Another root or state-changing operation is in progress on this computer; retry when it ends. |
 
 ## Which commands emit what
@@ -78,7 +79,7 @@ these classes to choose its exit status: 75 for `peer_not_connected`, `session_f
 | `resolve` | The four local-fault codes and the peer and selector codes except `peer_blocked`. Never a tunnel code: a signed record does not depend on a live connection. |
 | `peers` | The four local-fault codes. |
 | bare `supgang PEER` search | The four local-fault codes, `peer_unknown` and `selector_invalid`. |
-| `block`, `unblock` | The four local-fault codes and the peer and selector codes, except `peer_blocked`. `selector_invalid` also answers a computer asked to block itself. |
+| `block`, `unblock` | The four local-fault codes and the peer and selector codes, except `peer_blocked`. `block` may also give `block_not_saved`. `selector_invalid` also answers a computer asked to block itself. |
 | `connect` | No JSON; its exit status follows the class as described above. |
 
 ## Keep or evict

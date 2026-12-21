@@ -42,11 +42,17 @@ unreadable, malformed, too permissive, a link or of an unknown version, the serv
 and commands that need it say which file is wrong and how to recover. Saving never overwrites a list
 that cannot be read.
 
+A running service applies a block before it saves it, because the owner may be containing the
+member. If the save fails, for a full disk or an existing list that cannot be read, the member is
+blocked and its sessions have ended, and the command fails with the code `block_not_saved`: the
+block lasts only until the service stops. Blocking the member again tries the save again. `unblock`
+works the other way round. It is saved first, and a failed save leaves the member blocked.
+
 ### What a blocked member cannot do
 
 The list is live state shared by every part of the service, so each check sees a change at once.
 
-- **Existing sessions** end in the same turn of the service loop that saves the list: the active
+- **Existing sessions** end in the same turn of the service loop that applies the block: the active
   one, one draining old tunnels, and one held during a handover. Their tunnels end with them.
 - **New sessions** are refused in both directions right after the member has proved its identity and
   before any contact, membership or revocation data is exchanged. The check is repeated when the
@@ -149,7 +155,8 @@ Removing or changing an exposure used to end every session on the computer. That
 than the change, and an owner containing one member should not have to disturb the rest. The old
 behavior guarded against a tunnel admitted under the old grant living on. Each tunnel now holds the
 number of the grant it was admitted under, checks it again before it tells the caller that it is
-open, and ends when that number is no longer in force.
+open, and ends when that number is no longer in force. The number is read before the target, so a
+change between the two reads leaves an old number, which the second check refuses.
 
 ## Alternatives considered
 

@@ -399,6 +399,8 @@ pub enum ErrorCode {
     Revoked,
     /// The owner blocked the peer on this computer; final until unblocked.
     PeerBlocked,
+    /// The member is blocked until the service stops, but the list was not saved.
+    BlockNotSaved,
     /// The peer refused the named service; final until its exposure changes.
     Refused,
     /// The peer exposes the service but its loopback server did not accept

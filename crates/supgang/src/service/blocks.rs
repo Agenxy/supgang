@@ -1,6 +1,12 @@
 //! The live block list every part of the service consults (ADR 0018).
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use tokio::sync::watch;
 
@@ -17,13 +23,25 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct Blocks {
     list: watch::Sender<BlockedMembers>,
+    /// Whether a block took effect that is not in the saved list yet.
+    unsaved: Arc<AtomicBool>,
     log: TunnelLog,
+}
+
+/// Why a block is not fully in place.
+#[derive(Debug)]
+pub(super) enum BlockError {
+    /// The member is not blocked.
+    Refused(String),
+    /// The member is blocked in this run of the service only.
+    NotSaved(String),
 }
 
 impl Default for Blocks {
     fn default() -> Self {
         Self {
             list: watch::channel(BlockedMembers::default()).0,
+            unsaved: Arc::default(),
             log: TunnelLog::default(),
         }
     }
@@ -38,6 +56,7 @@ impl Blocks {
         let blocked = member_block::load(state_directory).map_err(ServiceError::BlockedMembers)?;
         Ok(Self {
             list: watch::channel(blocked).0,
+            unsaved: Arc::default(),
             log,
         })
     }
@@ -60,20 +79,38 @@ impl Blocks {
         self.list.borrow().clone()
     }
 
-    /// Saves a block or its removal, then applies it. Returns whether
-    /// anything changed; a failed save changes nothing.
-    pub(super) fn change(&self, state_directory: &Path, node: NodeId, blocked: bool, now: u64) -> Result<bool, String> {
+    /// Blocks `node` at once, then saves the list. Containing the member comes
+    /// first: a failed save leaves it blocked until the service stops, and the
+    /// next block tries the save again. Returns whether anything changed,
+    /// which includes saving an earlier block.
+    pub(super) fn block(&self, state_directory: &Path, node: NodeId, now: u64) -> Result<bool, BlockError> {
         let mut list = self.current();
-        let changed = if blocked {
-            list.block(node, now)?
-        } else {
-            list.unblock(&node)
-        };
-        if changed {
-            member_block::save(state_directory, &list)?;
-            self.list.send_replace(list);
+        if list.block(node, now).map_err(BlockError::Refused)? {
+            self.unsaved.store(true, Ordering::Release);
+            self.list.send_replace(list.clone());
         }
-        Ok(changed)
+        if !self.unsaved.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        member_block::save(state_directory, &list).map_err(BlockError::NotSaved)?;
+        self.unsaved.store(false, Ordering::Release);
+        Ok(true)
+    }
+
+    /// Saves the removal of a block, then applies it. Returns whether `node`
+    /// was blocked; a failed save leaves it blocked.
+    pub(super) fn unblock(&self, state_directory: &Path, node: &NodeId) -> Result<bool, String> {
+        let mut list = self.current();
+        if !list.unblock(node) {
+            return Ok(false);
+        }
+        // A failed save may still have replaced the file, so until one
+        // succeeds the next block saves the list again.
+        self.unsaved.store(true, Ordering::Release);
+        member_block::save(state_directory, &list)?;
+        self.unsaved.store(false, Ordering::Release);
+        self.list.send_replace(list);
+        Ok(true)
     }
 
     /// Returns once `node` is blocked.
@@ -86,3 +123,6 @@ impl Blocks {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

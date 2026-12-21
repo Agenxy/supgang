@@ -11,7 +11,8 @@ All notable project changes are recorded here.
   it is neither dialed nor used as a relay. Sessions and tunnels with other members are untouched.
   `peers`, `status` and the MCP `fleet` and `status` tools show it (`blocked`, `blocked_members`),
   and requests that would use it fail with the new code `peer_blocked`. The service does not start
-  with a block list it cannot read. See ADR 0018.
+  with a block list it cannot read. If a running service cannot save a block, the member is still
+  blocked until the service stops, and the command fails with `block_not_saved`. See ADR 0018.
 - Add `supgang tunnel-log`, this computer's own record of tunnels opened, closed and refused in both
   directions, and of blocked sessions, with `--peer`, `--since` and `--limit`. It is owner-only,
   hash-chained and at most 32 MiB, holds no address or content, and counts repeats together so a

@@ -224,6 +224,48 @@ fn a_block_survives_restart_and_one_made_while_stopped_applies_at_start() -> Res
 }
 
 #[test]
+fn a_block_that_cannot_be_saved_still_ends_the_session_and_a_repeat_saves_it() -> Result<(), Error> {
+    let fleet = connected_trio(0x018a)?;
+    let (at_owner, subject) = (fleet.computer(OWNER)?, node(&fleet, SUBJECT)?.to_string());
+    let file = at_owner.path.join(crate::member_block::FILE_NAME);
+    let damage = || {
+        std::fs::write(&file, b"{")?;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+    };
+    damage()?;
+    for _ in 0..2 {
+        let (ok, value) = supgang(at_owner, &["block", &subject])?;
+        assert!(!ok && field(&value, "/code") == "block_not_saved", "{value}");
+        let message = field(&value, "/error").to_string();
+        assert!(
+            message.contains("blocked now, but not saved: it will be admitted again when Supgang restarts")
+                && message.contains("is malformed"),
+            "{message}"
+        );
+        assert!(!sees(&fleet, OWNER, SUBJECT)?);
+        assert_eq!(std::fs::read(&file)?, b"{", "the damaged list was overwritten");
+    }
+    stays_apart(&fleet, OWNER, SUBJECT)?;
+
+    std::fs::remove_file(&file)?;
+    assert_eq!(field(&succeeds(at_owner, &["block", &subject])?, "/changed"), true);
+    assert_eq!(
+        crate::member_block::load(&at_owner.path)?.node_ids(),
+        std::slice::from_ref(&subject)
+    );
+    assert_eq!(field(&succeeds(at_owner, &["block", &subject])?, "/changed"), false);
+
+    damage()?;
+    let (ok, value) = supgang(at_owner, &["unblock", &subject])?;
+    assert!(!ok, "{value}");
+    assert_eq!(
+        field(&succeeds(at_owner, &["blocked"])?, "/members/0/node_id"),
+        subject.as_str()
+    );
+    stays_apart(&fleet, OWNER, SUBJECT)
+}
+
+#[test]
 fn a_malformed_list_starts_nothing_and_every_command_says_why() -> Result<(), Error> {
     let mut fleet = connected_trio(0x0185)?;
     let subject = node(&fleet, SUBJECT)?.to_string();

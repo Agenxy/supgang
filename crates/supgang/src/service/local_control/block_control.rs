@@ -6,7 +6,7 @@ use super::ControlView;
 use crate::{
     control::{BLOCK_SELF, ControlReply, ControlRequest, ErrorCode, PEER_BLOCKED},
     ids::NodeId,
-    service::{active::ActiveConnection, unix_time},
+    service::{active::ActiveConnection, blocks::BlockError, unix_time},
     state::LocalState,
     tunnel_log::{Direction, Outcome},
 };
@@ -33,7 +33,17 @@ pub(super) fn refusal(request: &ControlRequest, view: &ControlView<'_>) -> Optio
     Some(ControlReply::coded(ErrorCode::PeerBlocked, PEER_BLOCKED))
 }
 
-/// Saves and applies a block or its removal.
+fn not_saved(failure: &str) -> ControlReply {
+    ControlReply::coded(
+        ErrorCode::BlockNotSaved,
+        &format!(
+            "blocked now, but not saved: it will be admitted again when Supgang restarts. Fix the cause, then run \
+             `supgang block` again. Cause: {failure}"
+        ),
+    )
+}
+
+/// Applies and saves a block or its removal.
 ///
 /// A block ends every connection that carries this member before the reply:
 /// its own sessions, active or draining, and other members' sessions that run
@@ -48,17 +58,26 @@ pub(super) fn change(
     if node == local_state.identity().device.node_id() {
         return ControlReply::error(BLOCK_SELF.to_owned());
     }
-    let changed = match unix_time()
-        .map_err(|error| error.to_string())
-        .and_then(|now| view.blocks.change(view.state_directory, node, blocked, now))
-    {
-        Ok(changed) => changed,
-        Err(message) => return ControlReply::error(message),
+    let changed = if blocked {
+        // The time is only shown; a clock that cannot be read must not keep
+        // the member connected.
+        let result = view.blocks.block(view.state_directory, node, unix_time().unwrap_or(0));
+        if !matches!(result, Err(BlockError::Refused(_))) {
+            end_sessions(node, active);
+            view.draining.end_blocked(node);
+        }
+        match result {
+            Ok(changed) => changed,
+            Err(BlockError::Refused(message)) => return ControlReply::error(message),
+            Err(BlockError::NotSaved(failure)) => return not_saved(&failure),
+        }
+    } else {
+        match view.blocks.unblock(view.state_directory, &node) {
+            Ok(changed) => changed,
+            Err(message) => return ControlReply::error(message),
+        }
     };
-    if blocked {
-        end_sessions(node, active);
-        view.draining.end_blocked(node);
-    } else if changed {
+    if !blocked && changed {
         view.fresh_peers.notify(node);
     }
     ControlReply::BlockChanged {
