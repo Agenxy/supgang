@@ -23,6 +23,10 @@ pub struct PeerRow {
     /// Owner-only live transport diagnostics, not an advertised or durable address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<PeerConnection>,
+    /// Whether the owner of this computer blocked the member here. A local
+    /// decision, never signed or shared; absent when it is not blocked.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub blocked: bool,
     pub status: String,
     pub generation: u64,
     pub sequence: u64,

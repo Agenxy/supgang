@@ -30,8 +30,8 @@ Separate-network acceptance passed on 2026-10-13. It is opt-in:
 on the destination, `supgang expose ssh 22` grants authenticated hive members access only to
 that named IPv4 loopback service. `supgang connect solis ssh` carries application bytes on stdin and
 stdout through the existing authenticated QUIC connection. SSH still checks its own host key and
-user credentials. `supgang unexpose ssh` removes the grant and closes existing peer sessions before
-acknowledging the change. No public TCP SSH port or arbitrary destination proxy is added.
+user credentials. `supgang unexpose ssh` removes the grant and ends the tunnels open to
+it; peer sessions and tunnels to other services stay up. No public TCP SSH port or arbitrary destination proxy is added.
 For an SSH `ProxyCommand`, `connect` exits 0 after a completed tunnel, 75 when the peer session
 or local service is temporarily unavailable after its bounded 45-second setup wait, and 3 for a
 peer refusal or misconfiguration. It keeps the reason on stderr. `supgang --json capabilities`
@@ -815,6 +815,26 @@ Revocation is permanent for that stable device key. The authority persists a new
 before responding, stops dialing and resolving the target immediately, and pushes the signed proof
 over established authenticated links. A target that receives proof of its own revocation persists
 it, exits, and refuses future startup. Repeating the command is idempotent.
+
+## Block a computer on this one
+
+To refuse one member on this computer only, without the hive root:
+
+```text
+supgang block laptop
+supgang blocked
+supgang unblock laptop
+```
+
+A block ends the member's sessions and tunnels here at once and admits no new one in either
+direction, not even through a relay. Other members are not disturbed, no other computer is told,
+and it can be undone. Other computers still admit the member; use `supgang revoke` to remove it from
+the hive for good. A block made while the service is stopped applies when it starts.
+
+`supgang tunnel-log` shows this computer's own record of which member opened, or was refused, which
+service and when. `--peer laptop --since 24h` narrows it. It holds no addresses or content, is
+bounded, and stays on this computer. See
+[ADR 0018](docs/architecture/0018-local-member-block-and-tunnel-record.md).
 
 ## Security posture
 

@@ -13,6 +13,7 @@ use crate::{
     ids::{HiveId, NodeId},
     peer_stream::{self, StreamKind},
     sync::SyncPage,
+    tunnel_log::Direction,
     update_wire::{self, UpdateWireError},
 };
 
@@ -80,11 +81,19 @@ pub(super) struct PeerUpdateContext {
     /// This member's current root-signed gang-name map, announced and served
     /// on every session.
     pub(super) gang_names: Option<Arc<tokio::sync::watch::Sender<super::gang_names::GangNameShare>>>,
+    /// Members the owner refuses on this computer (ADR 0018).
+    pub(super) blocks: super::blocks::Blocks,
 }
 
 impl PeerUpdateContext {
-    pub(super) fn new(state_directory: &std::path::Path, identity: &crate::storage::LocalIdentity) -> Self {
-        Self {
+    /// Fails if this computer cannot tell which members its owner blocked.
+    pub(super) fn new(
+        state_directory: &std::path::Path,
+        identity: &crate::storage::LocalIdentity,
+        tunnels: &super::tunnel::TunnelRuntime,
+    ) -> Result<Self, super::ServiceError> {
+        let blocks = super::blocks::Blocks::load(state_directory, tunnels.log.clone())?;
+        Ok(Self {
             state_directory: Arc::new(state_directory.to_path_buf()),
             root_key: identity.root_verifying_key,
             hive_id: identity.hive_id,
@@ -92,11 +101,12 @@ impl PeerUpdateContext {
             admission: Arc::new(tokio::sync::Semaphore::new(1)),
             sign_admission: Arc::new(tokio::sync::Semaphore::new(4)),
             authority_commit: Arc::new(std::sync::Mutex::new(())),
-            tunnels: None,
+            tunnels: Some(tunnels.clone()),
             relay_grants: None,
             relay: None,
             gang_names: None,
-        }
+            blocks,
+        })
     }
 }
 
@@ -263,6 +273,11 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
                 let Ok((kind, mut send, mut receive)) = accepted else {
                     return b"peer stream acceptance ended";
                 };
+                // Blocking a member ends its session; this holds for every
+                // stream kind even if one was accepted just before.
+                if update.as_ref().is_some_and(|context| context.blocks.refuses(peer, Direction::Inbound)) {
+                    return b"session authorization lapsed";
+                }
                 match kind {
                     StreamKind::Sync if !initiator => {
                         let page = pages.borrow().clone();

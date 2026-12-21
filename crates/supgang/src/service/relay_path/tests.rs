@@ -47,6 +47,7 @@ fn member(identity_from: Option<&LocalState>) -> Result<(Member, Option<LocalSta
         identity,
         Arc::new(state_path.clone()),
         receiver,
+        super::super::blocks::Blocks::default(),
     )?;
     let node = local.identity().device.node_id();
     Ok((

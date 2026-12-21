@@ -25,8 +25,10 @@ end to end. This grants every authorized hive member access to the exposed appli
 application must retain its own authorization.
 
 Fixed stream headers, five-second setup deadlines, nonqueued per-peer and global admission, bounded
-copy buffers, transport receive windows and configurable idle deadlines bound resource use. Removing
-an exposure closes existing authenticated sessions before the owner receives acknowledgement.
+copy buffers, transport receive windows and configurable idle deadlines bound resource use. Removing,
+retargeting or changing the preamble of an exposure ends the tunnels admitted under it: once the owner
+receives acknowledgement, none of them carries another byte. The peer sessions and tunnels to other
+services are not touched.
 Revocation and expiry cancel both loopback and QUIC I/O. Verified contact refresh can extend only a
 still-current session bound to the same device, transport key and generation; it cannot revive
 expired or revoked authority. Persistent policy is owner-only, size bounded and atomically replaced.
@@ -193,6 +195,14 @@ Trust boundaries:
 19. A raw traversal offer never enters signed endpoint authority or durable route history. It can only start a bounded
     attempt using the target's independently verified membership, stable identity, and transport
     key pin. A resulting authenticated route can then become a locally signed recovery hint.
+
+20. A member blocked by this computer's owner is refused right after it proves its identity, again when
+    a session or replacement path is admitted, and before every typed stream is dispatched. It has no
+    standing as a relay or as either end of a relayed flow. The list is local, owner-only and bounded,
+    and a list that cannot be read keeps the service from starting. Blocking changes no signed state.
+21. The local tunnel record holds authenticated node IDs, validated service names, times and outcomes,
+    never addresses or content. Its files, queue and per-peer line rate are bounded, repeats are
+    counted, and no tunnel waits for it to be written.
 
 ## Threat analysis
 
@@ -561,6 +571,20 @@ and packet floods below the application authentication boundary require transpor
 system defenses. The anchor is a user-operated availability point, not a claim that its host or
 network is uncompromised. Endpoint-dependent NAT, blocked UDP, anchor failure, or simultaneous loss
 of every known edge can still prevent recovery.
+
+### T19: a member the owner no longer trusts
+
+**Attack.** An authorized member uses exposed services it should not, reconnects after being shut out,
+returns through another member's relay, or floods this computer to hide what it did.
+
+**Controls.** `supgang block` needs no root key, ends the member's sessions at once and refuses it on
+every path (invariant 20). The tunnel record shows its earlier use (invariant 21). ADR 0018 has the
+exact bounds.
+
+**Residual risk.** A block covers one computer. The member keeps its membership, what it already read
+and what other members tell it, until the root revokes it. It can still make this computer verify a
+handshake, within the pending-session limits. The record's hash chain has no key, so a program running
+as the owner can rewrite the record or lift the block. A crash loses up to 15 minutes of repeat counts.
 
 ## Verification evidence in this snapshot
 

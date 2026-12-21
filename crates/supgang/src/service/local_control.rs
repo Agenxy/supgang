@@ -26,6 +26,7 @@ use crate::{
 mod acceptor;
 mod agent_keygen_control;
 mod agent_sign_control;
+mod block_control;
 mod snapshot;
 pub(super) use acceptor::{CONTROL_FORWARD_QUEUE, ControlAcceptor, ForwardedControl};
 pub(super) use snapshot::{ControlPublisher, ControlSnapshot, SnapshotSource};
@@ -212,6 +213,7 @@ pub(super) struct ControlView<'a> {
     pub transport_identity: &'a crate::transport::TransportIdentity,
     pub router_mapping: RouterMappingStatus,
     pub anchor_mode: bool,
+    pub blocks: &'a super::blocks::Blocks,
     pub tunnels: &'a super::tunnel::TunnelRuntime,
     pub relay_grants: &'a super::relay_grants::RelayGrantRuntime,
     pub relay_path: Option<&'a super::relay_path::RelayPath>,
@@ -245,6 +247,7 @@ impl ControlView<'_> {
             listen: self.listen,
             anchor_mode: self.anchor_mode,
             router_mapping: self.router_mapping,
+            blocked: self.blocks.current(),
             exposures: self.tunnels.exposure_view(),
             recent_connections: self.recent_connections.clone(),
             relay_path: self.relay_path,
@@ -307,6 +310,10 @@ async fn handle_control(
     active: &mut BTreeMap<NodeId, ActiveConnection>,
     mut view: ControlView<'_>,
 ) -> Result<bool, ServiceError> {
+    if let Some(refused) = block_control::refusal(&request, &view) {
+        let _write = tokio::time::timeout(Duration::from_secs(2), control::write_reply(&mut stream, &refused)).await;
+        return Ok(false);
+    }
     match &request {
         ControlRequest::Connect { target, name } => {
             tunnel_control::connect(
@@ -402,11 +409,7 @@ async fn handle_control(
         )
         .into_unchanged(),
         ControlRequest::Expose { .. } | ControlRequest::ExposeTarget { .. } => {
-            let (reply, removes_grant) = tunnel_control::expose(view.tunnels, view.state_directory, &request, active);
-            if removes_grant {
-                view.draining.invalidate_all(b"local tunnel policy changed");
-            }
-            Some(reply).into_unchanged()
+            Some(tunnel_control::expose(view.tunnels, view.state_directory, &request)).into_unchanged()
         }
         ControlRequest::Restart => {
             Some(restart_reply(view.instance_id, view.restart_requested, is_supervised())).into_unchanged()
@@ -428,6 +431,9 @@ async fn handle_control(
         ControlRequest::Revoke(node_id) => {
             let (reply, changed) = revoke_from_control(local_state, directory, active, view.draining, *node_id)?;
             (Some(reply), changed)
+        }
+        ControlRequest::Block { target, blocked } => {
+            Some(block_control::change(*target, *blocked, local_state, active, &mut view)).into_unchanged()
         }
         // A grant change is an owner mutation of signed relay state, so it
         // runs on the service loop like any other change.
@@ -457,6 +463,7 @@ async fn handle_control(
         | ControlRequest::Exposures
         | ControlRequest::RelayStatus
         | ControlRequest::GangNames
+        | ControlRequest::BlockedMembers
         | ControlRequest::Connect { .. }
         | ControlRequest::AgentSign { .. }
         | ControlRequest::AgentKeygen { .. } => None.into_unchanged(),

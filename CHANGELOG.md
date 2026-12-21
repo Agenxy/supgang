@@ -4,6 +4,25 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Add `supgang block PEER`, `supgang unblock PEER` and `supgang blocked`: refuse one member on this
+  computer only. It needs no hive root, is never signed or shared, and can be undone, unlike
+  `supgang revoke`. It takes effect at once in a running service and at the next start in a stopped
+  one. The member's sessions end, no new one is admitted in either direction or through a relay, and
+  it is neither dialed nor used as a relay. Sessions and tunnels with other members are untouched.
+  `peers`, `status` and the MCP `fleet` and `status` tools show it (`blocked`, `blocked_members`),
+  and requests that would use it fail with the new code `peer_blocked`. The service does not start
+  with a block list it cannot read. If a running service cannot save a block, the member is still
+  blocked until the service stops, and the command fails with `block_not_saved`. See ADR 0018.
+- Add `supgang tunnel-log`, this computer's own record of tunnels opened, closed and refused in both
+  directions, and of blocked sessions, with `--peer`, `--since` and `--limit`. It is owner-only,
+  hash-chained and at most 32 MiB, holds no address or content, and counts repeats together so a
+  flood cannot push out older entries. A failing disk shows in `supgang status` as `tunnel_log` and
+  never holds up a tunnel. See ADR 0018.
+- Changing or removing an exposure now ends only the tunnels open to that service. Before,
+  `supgang unexpose`, a new target or a new preamble setting closed every authenticated peer
+  session on the computer, and with them tunnels to unrelated services. Each tunnel now holds the
+  grant it was admitted under and ends when that grant does, including when the owner removes and
+  restores the exposure at once, and no byte moves on it after the change is acknowledged.
 - `supgang mcp` now notices when its binary has been replaced since it started, and answers every
   tool call with an error asking the client to reconnect instead of serving the old code's view. An
   MCP client keeps one server process for its whole session, so after an upgrade it could keep a

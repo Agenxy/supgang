@@ -10,6 +10,9 @@ use crate::{
     peer_tag::PeerTag,
 };
 
+mod vault;
+pub use vault::VaultCommand;
+
 /// Supgang's command-line arguments.
 #[derive(Debug, Parser)]
 #[command(
@@ -164,7 +167,7 @@ pub enum Command {
         #[arg(long, value_name = "VERSION", value_parser = ["v1"])]
         identity_preamble: Option<String>,
     },
-    /// Remove a service exposure and end existing sessions under that policy.
+    /// Remove a service exposure and end the tunnels open to it, nothing else.
     Unexpose { name: String },
     /// List named loopback exposures and tunnel limits without changing policy.
     Exposures,
@@ -297,6 +300,39 @@ pub enum Command {
         /// Stable 64-character device identifier to revoke.
         #[arg(value_name = "NODE_ID")]
         node_id: NodeId,
+    },
+    /// Refuse one member on this computer only, until `supgang unblock`.
+    ///
+    /// Ends its sessions at once and admits no new one in either direction, not
+    /// even through a relay. It needs no hive root and tells no other computer:
+    /// to remove a member from the whole hive for good, use `supgang revoke`.
+    Block {
+        /// Gang name, computer name, local tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+    },
+    /// Admit a member again that `supgang block` refused on this computer.
+    Unblock {
+        /// Gang name, computer name, local tag, fingerprint, or node ID.
+        #[arg(value_name = "PEER")]
+        peer: String,
+    },
+    /// List the members blocked on this computer.
+    Blocked,
+    /// Show this computer's own record of tunnel use, oldest first.
+    ///
+    /// Reads local files only. It names peers, services, times and outcomes,
+    /// and never an address or what a tunnel carried.
+    TunnelLog {
+        /// Only this member: gang name, computer name, local tag, fingerprint, or node ID.
+        #[arg(long, value_name = "PEER")]
+        peer: Option<String>,
+        /// Only from this time on: an age such as `90m`, `24h` or `7d`, or a time such as `2026-01-31T08:00:00Z`.
+        #[arg(long, value_name = "WHEN")]
+        since: Option<String>,
+        /// Show at most this many of the newest matching records.
+        #[arg(long, value_name = "COUNT", default_value_t = 200, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: u32,
     },
     /// List computers and their most useful signed addresses.
     ///
@@ -577,124 +613,4 @@ pub enum ServiceCommand {
     Restart,
     /// Remove the background service without deleting Supgang data.
     Uninstall,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum VaultCommand {
-    /// List stored secret names and notes; never their values.
-    List,
-    /// Generate a non-exportable Ed25519 signing or SSH key in a local or member vault.
-    Keygen {
-        /// Generate a context-bound signing key.
-        #[arg(long, value_parser = ["ed25519"], conflicts_with = "ssh", required_unless_present = "ssh")]
-        signing: Option<String>,
-        /// Generate an SSH agent key.
-        #[arg(long, value_parser = ["ed25519"], conflicts_with = "signing", required_unless_present = "signing")]
-        ssh: Option<String>,
-        /// Fix an allowed signing context at creation; repeat for more than one.
-        /// A signing key with contexts is an unattended agent-purpose key.
-        #[arg(long = "context", value_name = "CONTEXT", conflicts_with = "ssh")]
-        contexts: Vec<String>,
-        /// Narrow a remote key request to exact member identities; default is all members.
-        #[arg(long = "member", value_name = "NODE_ID")]
-        members: Vec<crate::ids::NodeId>,
-        /// Create the key on an authenticated hive member.
-        #[arg(long)]
-        remote: Option<String>,
-        /// Lowercase vault entry name.
-        name: String,
-        /// Short note on what the key is for.
-        #[arg(long, default_value = "")]
-        note: String,
-    },
-    /// Attach an immutable agent policy to an existing signing key after checking its public pin.
-    MigrateAgentPolicy {
-        /// Existing signing-key name; key bytes and fingerprint stay unchanged.
-        name: String,
-        /// Exact lowercase SHA-256 fingerprint already reviewed at the consumer.
-        #[arg(long, value_name = "FINGERPRINT")]
-        expect_fingerprint: String,
-        /// Exact allowed signing context; repeat for more than one.
-        #[arg(long = "context", value_name = "CONTEXT", required = true)]
-        contexts: Vec<String>,
-        /// Narrow signing to exact certified member identities; default is all members.
-        #[arg(long = "member", value_name = "NODE_ID")]
-        members: Vec<crate::ids::NodeId>,
-    },
-    /// Show a signing key's public key and fingerprint.
-    PublicKey { name: String },
-    /// Show an SSH key's OpenSSH public line and fingerprint.
-    SshPublicKey { name: String },
-    /// Create a vault NC0 LMS root; this takes time and needs an owner terminal.
-    LmsKeygen {
-        /// Lowercase vault entry name.
-        name: String,
-        /// Short note on what the root is for.
-        #[arg(long, default_value = "")]
-        note: String,
-    },
-    /// Show a vault LMS root's 56-byte RFC 8554 public key.
-    LmsPublicKey { name: String },
-    /// Sign one unsigned NC0 format-2 package after owner confirmation.
-    LmsSign {
-        name: String,
-        #[arg(long)]
-        package: std::path::PathBuf,
-        #[arg(long)]
-        output: std::path::PathBuf,
-        /// Only valid when no q has ever been reserved locally.
-        #[arg(long, conflicts_with = "after_q", required_unless_present = "after_q")]
-        first_signature: bool,
-        /// Highest q in the independent release log.
-        #[arg(
-            long,
-            conflicts_with = "first_signature",
-            required_unless_present = "first_signature"
-        )]
-        after_q: Option<u32>,
-    },
-    /// Burn q forward after comparing both local records with the release log.
-    LmsAdvance {
-        name: String,
-        #[arg(long)]
-        to_q: u32,
-        #[arg(long)]
-        after_q: u32,
-    },
-    /// Store a secret read from stdin, or from a login-keychain item.
-    Add {
-        /// Lowercase name, e.g. github or anthropic-api.
-        name: String,
-        /// Short note on what the secret is for.
-        #[arg(long, default_value = "")]
-        note: String,
-        /// Replace a secret already stored under this name.
-        #[arg(long)]
-        replace: bool,
-        /// Copy the password of this login-keychain item (approve once).
-        #[arg(long, value_name = "SERVICE")]
-        from_keychain: Option<String>,
-        /// Keychain account, when several items share the service.
-        #[arg(long, value_name = "ACCOUNT", requires = "from_keychain")]
-        account: Option<String>,
-    },
-    /// Run a program with named secrets in its environment, never in its arguments.
-    Run {
-        /// An environment variable and a secret name, joined by `=`; repeat for several.
-        #[arg(long = "env", value_name = "VAR=NAME", required = true)]
-        env: Vec<String>,
-        /// The program and its arguments, after --.
-        #[arg(last = true, required = true, value_name = "PROGRAM")]
-        command: Vec<std::ffi::OsString>,
-    },
-    /// Write one secret to stdout for a pipe; refuses a terminal.
-    Get {
-        /// The secret's name.
-        name: String,
-    },
-    /// Delete one secret.
-    Remove {
-        /// The secret's name.
-        name: String,
-    },
 }

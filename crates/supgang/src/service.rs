@@ -31,6 +31,7 @@ mod active;
 mod admission;
 mod agent_keygen;
 mod agent_sign;
+mod blocks;
 mod config;
 mod connection;
 mod contact_state;
@@ -157,6 +158,9 @@ pub enum ServiceError {
     /// The durable peer cache failed to open.
     #[error("service peer directory failed validation")]
     PeerDirectory(#[from] PeerDirectoryError),
+    /// The list of members blocked on this computer is unusable.
+    #[error("{0}")]
+    BlockedMembers(String),
     /// The private local-control socket failed validation or setup.
     #[error("service local control failed validation")]
     Control(#[from] control::ControlError),
@@ -211,6 +215,7 @@ pub fn run_with_ready(
     let policy =
         crate::tunnel_policy::load(state_directory.as_ref()).map_err(|_| ServiceError::InvalidConfiguration)?;
     config.clone().with_mapped_addresses(&policy.mapped)?;
+    crate::member_block::load(state_directory.as_ref()).map_err(ServiceError::BlockedMembers)?;
     if local_state
         .revocations()
         .contains(&local_state.identity().device.node_id())
@@ -316,9 +321,8 @@ async fn service_loop(
     let mut interface_refresh_health = InterfaceRefreshHealth::new();
     let mut known_networks = crate::network::interface_networks().unwrap_or_default();
     let anchor_mode = config.max_active_peers > MAX_ACTIVE_PEERS;
-    let mut update_context = PeerUpdateContext::new(state_directory, local_state.identity());
-    let tunnels = tunnel::TunnelRuntime::new(state_directory).map_err(|_| ServiceError::InvalidConfiguration)?;
-    update_context.tunnels = Some(tunnels.clone());
+    let tunnels = tunnel::TunnelRuntime::start(state_directory)?;
+    let mut update_context = PeerUpdateContext::new(state_directory, local_state.identity(), &tunnels)?;
     let relay_grants =
         relay_grants::RelayGrantRuntime::load(state_directory, &local_state.identity().root_verifying_key);
     update_context.relay_grants = Some(relay_grants.subscribe());
@@ -327,6 +331,7 @@ async fn service_loop(
         local_state.identity(),
         Arc::clone(&update_context.state_directory),
         relay_grants.subscribe(),
+        update_context.blocks.clone(),
     )?;
     update_context.relay = Some(relay_path.clone());
     let _relay_guard = relay_path.start_guard();
@@ -603,6 +608,7 @@ async fn service_loop(
                     .as_ref()
                     .map_or(RouterMappingStatus::Disabled, RouterMapping::status),
                 anchor_mode,
+                blocks: &update_context.blocks,
                 tunnels: &tunnels,
                 relay_grants: &relay_grants,
                 relay_path: Some(&relay_path),
@@ -670,7 +676,7 @@ async fn service_loop(
     priority_inbound_tasks.shutdown().await;
     outbound_tasks.shutdown().await;
     live_session::cancel_pending_replacements(&mut replacements, &mut replacement_tasks, b"service handoff").await;
-    actor_tasks.shutdown().await;
+    tunnels.finish(&mut actor_tasks, &mut tunnel_tasks).await;
     shutdown_router_mapping(&mut router_mapping).await;
     Ok(())
 }

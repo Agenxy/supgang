@@ -37,6 +37,7 @@ fn a_gang_name_row_validates_against_the_fleet_and_resolve_schemas() -> Result<(
             active_tunnels: Some(0),
             tunnel_limit: Some(1),
         }),
+        blocked: true,
         status: "fresh".to_owned(),
         generation: 0,
         sequence: 1,

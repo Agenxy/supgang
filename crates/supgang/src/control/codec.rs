@@ -2,11 +2,11 @@
 
 use super::{
     ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_ADVERTISE, REQUEST_AGENT_KEYGEN,
-    REQUEST_AGENT_SIGN, REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSE_TARGET, REQUEST_EXPOSURES,
-    REQUEST_GANG_NAME_REMOVE, REQUEST_GANG_NAME_SET, REQUEST_GANG_NAMES, REQUEST_IMPORT, REQUEST_INVITE, REQUEST_MAGIC,
-    REQUEST_NAME_SET, REQUEST_PEERS, REQUEST_PUBLISH, REQUEST_RELAY_GRANT, REQUEST_RELAY_REVOKE, REQUEST_RELAY_STATUS,
-    REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS, REQUEST_TUNNEL_LIMITS, REQUEST_UNADVERTISE,
-    REQUEST_UPDATE,
+    REQUEST_AGENT_SIGN, REQUEST_BLOCK, REQUEST_BLOCKED_MEMBERS, REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSE_TARGET,
+    REQUEST_EXPOSURES, REQUEST_GANG_NAME_REMOVE, REQUEST_GANG_NAME_SET, REQUEST_GANG_NAMES, REQUEST_IMPORT,
+    REQUEST_INVITE, REQUEST_MAGIC, REQUEST_NAME_SET, REQUEST_PEERS, REQUEST_PUBLISH, REQUEST_RELAY_GRANT,
+    REQUEST_RELAY_REVOKE, REQUEST_RELAY_STATUS, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS,
+    REQUEST_TUNNEL_LIMITS, REQUEST_UNADVERTISE, REQUEST_UPDATE,
 };
 use crate::{
     caller_preamble::PreambleVersion,
@@ -201,6 +201,12 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
             bytes.push(REQUEST_REVOKE);
             bytes.extend_from_slice(node_id.as_bytes());
         }
+        ControlRequest::Block { target, blocked } => {
+            bytes.push(REQUEST_BLOCK);
+            bytes.extend_from_slice(target.as_bytes());
+            bytes.push(u8::from(blocked));
+        }
+        ControlRequest::BlockedMembers => bytes.push(REQUEST_BLOCKED_MEMBERS),
         ControlRequest::Relay(GrantRequest::Grant {
             node_id,
             days,
@@ -475,9 +481,23 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
             })
         }
         REQUEST_GANG_NAME_SET | REQUEST_GANG_NAME_REMOVE => decode_gang_name_request(command, bytes),
+        REQUEST_BLOCK => decode_block(bytes.get(HEADER..).unwrap_or(&[])),
+        REQUEST_BLOCKED_MEMBERS if bytes.len() == HEADER => Ok(ControlRequest::BlockedMembers),
         REQUEST_INVITE..=REQUEST_UNADVERTISE => decode_root(command, bytes.get(HEADER..).unwrap_or(&[])),
         _ => Err(ControlError::InvalidRequest),
     }
+}
+
+/// Decodes a member and whether it is to be blocked (1) or admitted (0).
+fn decode_block(body: &[u8]) -> Result<ControlRequest, ControlError> {
+    let mut fields = Fields { rest: body };
+    let target = NodeId::from_bytes(fields.array()?);
+    let blocked = match fields.array()? {
+        [0] => false,
+        [1] => true,
+        [_] => return Err(ControlError::InvalidRequest),
+    };
+    fields.finish(ControlRequest::Block { target, blocked })
 }
 
 const TARGET_LOOPBACK: u8 = 1;
