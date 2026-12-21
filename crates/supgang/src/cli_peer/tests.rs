@@ -95,7 +95,7 @@ fn a_revoked_computer_does_not_make_a_loose_match_ambiguous() -> Result<(), Box<
     let old = revoked("alpha-old", 2);
     let current_id = NodeId::from_str(&current.node_id)?;
     let old_id = NodeId::from_str(&old.node_id)?;
-    let rows = [current.clone(), old.clone()];
+    let rows = [current, old.clone()];
     // A prefix or a typo picks the one current computer.
     assert_eq!(resolve_selector_from_rows(&rows, "alp")?, current_id);
     assert_eq!(resolve_selector_from_rows(&rows, "alpa")?, current_id);
