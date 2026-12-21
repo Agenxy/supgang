@@ -877,8 +877,14 @@ Once you lift the last limit, Supgang removes the section and an older release c
 
 This protects against accidents, incomplete restores and clean-ups. It does not protect against
 someone who controls your account, who can edit these files. Supgang also cannot notice that all of
-them were lost together, or that an older but valid file was put back. After restoring a backup, check
-`supgang blocked` and `supgang config`.
+them were lost together.
+
+If an older copy of `settings.toml` or `blocked-members.json` is put back, `supgang status`,
+`supgang blocked` and `supgang doctor` warn that the file is not what Supgang last wrote, and each start
+notes it in `supgang tunnel-log`. Supgang still uses the file: you may have edited the settings
+yourself. Check them; any `supgang config set`, or a change to the block list, records the file as it
+is and ends the warning. A whole state directory put back from a backup is not noticed, because the
+record comes back with it. After restoring one, check `supgang blocked` and `supgang config`.
 
 `supgang tunnel-log` shows this computer's own record of which member opened, or was refused, which
 service and when. `--peer laptop --since 24h` narrows it. It holds no addresses or content, is

@@ -85,3 +85,29 @@ fn a_default_log_records_nothing_and_reports_nothing() {
     log.session_refused(PEER, Direction::Inbound, Outcome::Blocked);
     assert_eq!(log.health(), None);
 }
+
+#[tokio::test]
+async fn a_start_records_a_limit_file_that_is_not_what_supgang_wrote() -> Result<(), Error> {
+    let temporary = crate::storage::test_tempdir()?;
+    let path = temporary.path().join("state");
+    drop(crate::state::initialize(&path)?);
+    crate::settings::set_remote_signing(&path, false)?;
+    let settings = path.join(crate::settings::SETTINGS_FILE_NAME);
+    let text = std::fs::read_to_string(&settings)?;
+    std::fs::write(&settings, text.replace("address_history = 16", "address_history = 24"))?;
+    let log = TunnelLog::start(&path);
+    log.close().await;
+    let seen = read(&path)?
+        .records
+        .iter()
+        .map(|record| (record.entry.event, record.entry.limit_file))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        seen,
+        [
+            (Event::Started, None),
+            (Event::LimitFileChanged, Some(crate::settings::LimitFile::Settings))
+        ]
+    );
+    Ok(())
+}

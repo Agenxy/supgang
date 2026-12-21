@@ -92,8 +92,37 @@ settles if the files are there and refuses if one is not; or a limit with both i
 
 **What this does not do.** It guards against accidents, incomplete restores and clean-ups. It is no
 protection from someone who controls the owner's account, who can edit or remove all of it. It does not
-detect that the files and their notes were lost together, or that an older but valid file was put
-back. The older file's limits are then in force, and no error is given.
+detect that the files and their notes were lost together.
+
+### An older copy put back
+
+While a limit is set, `owner-limits-written.json` holds the SHA-256 of `settings.toml` and of
+`blocked-members.json` as Supgang last wrote them. The settings count as Supgang would write them, so
+spacing and comments do not matter. If a file differs, as when an older copy came back from a backup:
+
+- `status` lists it in `limit_warnings`, `blocked` in `saved_list_warning`, and `doctor` in its
+  `limit-files` check;
+- each start of the service adds a `limit-file-changed` line, naming the file, to the tunnel record.
+
+It only warns. The file is still used as it is, because the owner may edit the settings by hand. Any
+`supgang config set`, or a change to the block list, records the file as it then is and ends the
+warning.
+
+Before a limit file is replaced, the record accepts it as it is and as it will be. After, only the new
+one. A crash at any step therefore gives no false warning, and the next start keeps only the file that
+is there. A record that cannot be read gives a warning of its own, until the next change writes it
+again. If limits were set before this record existed, the next start records the files as they are.
+The record is removed with the last limit, so a computer with no limit has no such file.
+
+What this does not catch:
+
+- a whole state directory put back from a backup: the record comes back with the files it describes,
+  and they match;
+- a file put back after the last limit was lifted, when there is no record. The next start then
+  records it as it is;
+- someone who controls the owner's account, who can rewrite the record too.
+
+It is a check against mistakes, not a defence.
 
 ### What a blocked member cannot do
 
@@ -195,7 +224,8 @@ queued and up to 15 minutes of counts.
 `supgang tunnel-log [--peer PEER] [--since WHEN] [--limit COUNT]` reads the files directly, with
 the service running or stopped. `WHEN` is an age (`90m`, `24h`, `7d`) or an RFC 3339 time. The
 output is oldest first, and says how many older records the limit left out and how many damaged
-lines there are. Nothing is sent anywhere, and no peer or MCP client can read the record.
+lines there are. Nothing is sent anywhere, and no peer or MCP client can read the record. It also
+shows each `limit-file-changed` line written at a start (see "An older copy put back").
 
 ## Exposure changes end only their own tunnels
 

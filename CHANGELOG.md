@@ -4,6 +4,12 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Warn when an older copy of `settings.toml` or `blocked-members.json` is put back. While a limit is
+  set, `owner-limits-written.json` records the SHA-256 of each as Supgang last wrote it. A file that
+  differs is shown by `status` (new `limit_warnings` field), `blocked` (`saved_list_warning`) and
+  `doctor` (`limit-files`), and noted at each start in the tunnel record (`limit-file-changed`). It
+  only warns, as settings may be edited by hand; the next change records the file. A whole state
+  directory put back is not noticed. See ADR 0018.
 - Supgang no longer starts if a limit its owner set has gone missing. While a member is blocked, or
   remote signing or relay serving is off, `owner-limits.json` and a `[limits]` section in
   `settings.toml` record it. If `settings.toml` or `blocked-members.json` then disappears, every way

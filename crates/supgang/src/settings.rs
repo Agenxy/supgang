@@ -14,9 +14,11 @@ use crate::storage::{self, no_follow_flag, sync_directory, validate_directory, v
 
 mod limits;
 mod record;
+mod written;
 
 use limits::Saved;
 pub use limits::{LostLimits, accept_lost_block_list, around_block_list, block_list_is_lost, check_missing_block_list};
+pub use written::{FILE_NAME as WRITTEN_FILE_NAME, LimitFile, changed_limit_files, limit_file_warnings};
 
 /// Name of the optional owner-only configuration document.
 pub const SETTINGS_FILE_NAME: &str = "settings.toml";
@@ -321,11 +323,16 @@ fn load_path(path: &Path) -> Result<Option<Saved>, SettingsError> {
     .map_err(|_| SettingsError::InvalidFile)
 }
 
-fn replace_path(directory: &Path, path: &Path, saved: Saved) -> Result<(), SettingsError> {
+/// The settings as Supgang writes them.
+fn encode(saved: Saved) -> Result<String, SettingsError> {
     let text = toml::to_string(&SettingsDocument::from(saved)).map_err(|_| SettingsError::InvalidFile)?;
     if text.is_empty() || u64::try_from(text.len()).map_or(true, |length| length > MAX_SETTINGS_BYTES) {
         return Err(SettingsError::InvalidFile);
     }
+    Ok(text)
+}
+
+fn replace_path(directory: &Path, path: &Path, text: &str) -> Result<(), SettingsError> {
     let temporary = temporary_path(directory)?;
     let result = (|| {
         let mut file = OpenOptions::new()

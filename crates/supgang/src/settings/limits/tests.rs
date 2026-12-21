@@ -311,7 +311,7 @@ fn state_during(owner: &Owner, nodes: &[u8]) -> Result<Owner, Error> {
         }
         Ok(())
     };
-    around_block_list(&owner.path, !nodes.is_empty(), || {
+    around_block_list(&owner.path, !nodes.is_empty(), b"{}", || {
         copy(&owner.path, &crashed.path).map_err(|error| error.to_string())
     })?;
     Ok(crashed)
@@ -401,7 +401,7 @@ fn a_first_block_that_fails_can_be_tried_again() -> TestResult {
         if existing_settings {
             set_address_history(&owner.path, 32)?;
         }
-        let failed = around_block_list(&owner.path, true, || Err("no space".to_owned()));
+        let failed = around_block_list(&owner.path, true, b"{}", || Err("no space".to_owned()));
         assert_eq!(failed, Err("no space".to_owned()));
         assert_eq!(owner.file(SETTINGS_FILE_NAME).exists(), existing_settings);
         assert!(!owner.file(record::FILE_NAME).exists());
