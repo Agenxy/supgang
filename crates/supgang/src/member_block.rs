@@ -8,7 +8,13 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{artifact, ids::NodeId, state::MAX_HIVE_MEMBERS, storage};
+use crate::{
+    artifact,
+    ids::NodeId,
+    settings::{self, LostLimits},
+    state::MAX_HIVE_MEMBERS,
+    storage,
+};
 
 /// Name of the owner-only block list in protected state.
 pub const FILE_NAME: &str = "blocked-members.json";
@@ -94,21 +100,36 @@ impl BlockedMembers {
 fn unusable(reason: &str) -> String {
     format!(
         "the list of members blocked on this computer ({FILE_NAME} in the state directory) {reason}, so Supgang \
-         cannot tell who is blocked and admits no one; restore the file, or remove it and block each member again"
+         cannot tell who is blocked and admits no one; restore the file, or remove it and block each member again, the \
+         first with --forget-lost-limits if Supgang then says that the file is missing"
     )
 }
 
-/// Reads the block list. Only an absent file means that no one is blocked.
+/// Whether the saved list names anyone, or `None` if there is no list. A list
+/// that cannot be read counts as naming someone.
+#[must_use]
+pub fn saved_list_blocks(directory: &Path) -> Option<bool> {
+    match fs::symlink_metadata(directory.join(FILE_NAME)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some(load(directory).map_or(true, |blocked| !blocked.members.is_empty())),
+    }
+}
+
+/// Reads the block list. No one is blocked only if the file is absent and
+/// nothing says that it must exist.
 ///
 /// # Errors
 ///
-/// Fails for an unsafe directory, and for a list that is unreadable, not
+/// Fails for an unsafe directory, for a missing list that must exist, and for a list that is unreadable, not
 /// owner-only, oversized, malformed, of another version or ambiguous.
 pub fn load(directory: &Path) -> Result<BlockedMembers, String> {
     let directory = storage::validate_directory(directory).map_err(|_| unusable("is in an unsafe directory"))?;
     let path = directory.join(FILE_NAME);
     match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BlockedMembers::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            settings::check_missing_block_list(&directory)?;
+            return Ok(BlockedMembers::default());
+        }
         Err(_) => return Err(unusable("cannot be examined")),
         Ok(_) => {}
     }
@@ -134,10 +155,18 @@ pub fn load(directory: &Path) -> Result<BlockedMembers, String> {
 ///
 /// # Errors
 ///
-/// Refuses to overwrite a list it cannot read, and reports write failures.
-pub fn save(directory: &Path, blocked: &BlockedMembers) -> Result<(), String> {
+/// Refuses to overwrite a list it cannot read, or to replace a missing one
+/// unless the owner accepts the loss, and reports write failures.
+pub fn save(directory: &Path, blocked: &BlockedMembers, lost: LostLimits) -> Result<(), String> {
     let directory = storage::validate_directory(directory).map_err(|_| unusable("is in an unsafe directory"))?;
-    let _existing = load(&directory)?;
+    match lost {
+        LostLimits::Refuse => drop(load(&directory)?),
+        LostLimits::Forget => settings::accept_lost_block_list(&directory)?,
+    }
+    settings::around_block_list(&directory, !blocked.members.is_empty(), || replace(&directory, blocked))
+}
+
+fn replace(directory: &Path, blocked: &BlockedMembers) -> Result<(), String> {
     let failed = |step: &str| format!("the list of blocked members could not be saved: {step} failed");
     let bytes = serde_json::to_vec(&Document {
         version: VERSION,
@@ -150,7 +179,7 @@ pub fn save(directory: &Path, blocked: &BlockedMembers) -> Result<(), String> {
     let result = artifact::write_new(&temporary, &bytes, MAX_BYTES)
         .map_err(|error| failed(&format!("writing the replacement ({error})")))
         .and_then(|()| fs::rename(&temporary, directory.join(FILE_NAME)).map_err(|_| failed("the replacement")))
-        .and_then(|()| storage::sync_directory(&directory).map_err(|_| failed("the directory sync")));
+        .and_then(|()| storage::sync_directory(directory).map_err(|_| failed("the directory sync")));
     if result.is_err() {
         let _cleanup = fs::remove_file(temporary);
     }

@@ -4,6 +4,16 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Supgang no longer starts if a limit its owner set has gone missing. While a member is blocked, or
+  remote signing or relay serving is off, `owner-limits.json` and a `[limits]` section in
+  `settings.toml` record it. If `settings.toml` or `blocked-members.json` then disappears, every way
+  of starting the service refuses, and so do `block`, `unblock` and `config set`. The error names the
+  file. If it cannot be restored, `--forget-lost-limits` on one of those commands starts again without
+  the earlier limits. A running service refuses remote signing while its settings are missing. `status`
+  has a new `limit_problems` field. See ADR 0018.
+- Releases that do not know the `[limits]` section refuse to start while any limit is set, because they
+  would ignore it. Relay serving turned off counts too. An automatic return to such a release after a
+  failed update then leaves the service stopped. Lift every limit to let one start again.
 - Add `supgang config set --remote-signing off`: this computer refuses every signature, new signing
   key and new SSH key that another member asks it for, and keeps using its own keys. It applies to
   the next request, works on any member, and is on by default. The caller gets the new error code

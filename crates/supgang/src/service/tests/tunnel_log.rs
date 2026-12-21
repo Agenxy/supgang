@@ -31,7 +31,14 @@ fn count(records: &[Record], peer: NodeId, direction: Direction, scope: Scope, o
 }
 
 fn block(computer: &Computer, target: NodeId, blocked: bool) -> Result<(), Error> {
-    match request(&computer.path, ControlRequest::Block { target, blocked })? {
+    match request(
+        &computer.path,
+        ControlRequest::Block {
+            target,
+            blocked,
+            lost: crate::settings::LostLimits::Refuse,
+        },
+    )? {
         Some(ControlReply::BlockChanged { changed: true, .. }) => Ok(()),
         other => Err(format!("the block did not change: {other:?}").into()),
     }

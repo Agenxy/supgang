@@ -264,11 +264,19 @@ where
             Err(message) => render_error(cli.json, &message, output, error),
         },
         Some(Command::Revoke { node_id }) => cli_control::revoke(&state_directory, node_id, cli.json, output, error),
-        Some(Command::Block { peer }) => {
-            crate::cli_block::change(&state_directory, &peer, true, cli.json, output, error)
+        Some(Command::Block {
+            peer,
+            forget_lost_limits,
+        }) => {
+            let choice = (true, forget_lost_limits.into());
+            crate::cli_block::change(&state_directory, &peer, choice, cli.json, output, error)
         }
-        Some(Command::Unblock { peer }) => {
-            crate::cli_block::change(&state_directory, &peer, false, cli.json, output, error)
+        Some(Command::Unblock {
+            peer,
+            forget_lost_limits,
+        }) => {
+            let choice = (false, forget_lost_limits.into());
+            crate::cli_block::change(&state_directory, &peer, choice, cli.json, output, error)
         }
         Some(Command::TunnelLog { peer, since, limit }) => {
             let filter = crate::cli_tunnel_log::Filter { peer, since, limit };

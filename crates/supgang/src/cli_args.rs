@@ -310,12 +310,20 @@ pub enum Command {
         /// Gang name, computer name, local tag, fingerprint, or node ID.
         #[arg(value_name = "PEER")]
         peer: String,
+        /// Start a new list although the saved one is missing: every earlier
+        /// block is forgotten, except those a running service still holds.
+        #[arg(long)]
+        forget_lost_limits: bool,
     },
     /// Admit a member again that `supgang block` refused on this computer.
     Unblock {
         /// Gang name, computer name, local tag, fingerprint, or node ID.
         #[arg(value_name = "PEER")]
         peer: String,
+        /// Start a new list although the saved one is missing: every earlier
+        /// block is forgotten, except those a running service still holds.
+        #[arg(long)]
+        forget_lost_limits: bool,
     },
     /// List the members blocked on this computer.
     Blocked,
@@ -581,6 +589,10 @@ pub enum ConfigCommand {
         /// its keys is unaffected. Takes effect at once.
         #[arg(long, value_name = "on|off", group = "setting", value_parser = parse_on_off)]
         remote_signing: Option<bool>,
+        /// Start again from the defaults although the saved settings are missing:
+        /// every earlier limit in them is forgotten and must be set again.
+        #[arg(long)]
+        forget_lost_limits: bool,
     },
 }
 

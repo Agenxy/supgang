@@ -93,7 +93,7 @@ impl PeerUpdateContext {
         identity: &crate::storage::LocalIdentity,
         tunnels: &super::tunnel::TunnelRuntime,
     ) -> Result<Self, super::ServiceError> {
-        crate::settings::load_or_explain(state_directory).map_err(super::ServiceError::OwnerLimits)?;
+        crate::settings::load_for_start(state_directory).map_err(super::ServiceError::OwnerLimits)?;
         let blocks = super::blocks::Blocks::load(state_directory, tunnels.log.clone())?;
         Ok(Self {
             state_directory: Arc::new(state_directory.to_path_buf()),
