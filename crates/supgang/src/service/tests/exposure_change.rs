@@ -93,3 +93,24 @@ async fn an_exposure_removed_and_restored_at_once_still_ends_its_grant() -> Resu
     let _policy: TunnelPolicy = crate::tunnel_policy::load(&path)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn an_exposure_retargeted_between_the_two_reads_never_gets_the_new_grant() -> Result<(), Error> {
+    let temporary = crate::storage::test_tempdir()?;
+    let path = temporary.path().join("state");
+    drop(crate::state::initialize(&path)?);
+    let runtime = super::super::tunnel::TunnelRuntime::new(&path)?;
+    let name = ServiceName::new("moved")?;
+    let target = |port| crate::tunnel_policy::Exposure::loopback(name.clone(), port);
+    runtime.expose(&path, crate::tunnel_policy::ExposureChange::Set(target(22)))?;
+    let (grant, _exposure) = runtime
+        .granted(&name, || {
+            let before = runtime.policy.borrow().exposure(&name).cloned();
+            let change = crate::tunnel_policy::ExposureChange::Set(target(23));
+            runtime.expose(&path, change).ok().and(before)
+        })
+        .ok_or("the exposure was not granted")?;
+    // Whichever target was read, the pair is stale and the later check ends it.
+    assert_ne!(runtime.grant_number(&name), Some(grant));
+    Ok(())
+}

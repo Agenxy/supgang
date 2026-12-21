@@ -166,6 +166,22 @@ impl TunnelRuntime {
         Ok(())
     }
 
+    /// The grant in force for `name` and the exposure it covers.
+    ///
+    /// The number must be read before the exposure, because [`Self::expose`]
+    /// publishes the exposure before the number. A change between the two
+    /// reads then pairs a new target with the old number, which the caller's
+    /// later check refuses. Read the other way round, it would pair the old
+    /// target with the new number: a tunnel nothing would ever end.
+    pub(super) fn granted(
+        &self,
+        name: &ServiceName,
+        read_exposure: impl FnOnce() -> Option<Exposure>,
+    ) -> Option<(u64, Exposure)> {
+        let grant = self.grants.borrow().number(name)?;
+        Some((grant, read_exposure()?))
+    }
+
     /// The number of the grant now in force for `name`.
     #[cfg(test)]
     pub(super) fn grant_number(&self, name: &ServiceName) -> Option<u64> {
@@ -338,9 +354,8 @@ async fn incoming(
         let name = tunnel_policy::decoded_name(bytes).map_err(|_| Outcome::Failed)?;
         // Only a name that passed the service-name rules reaches the record.
         attempt.name(name.clone());
-        let exposure = runtime.policy.borrow().exposure(&name).cloned();
-        let grant = runtime.grants.borrow().number(&name);
-        let (Some(exposure), Some(grant)) = (exposure, grant) else {
+        let read_exposure = || runtime.policy.borrow().exposure(&name).cloned();
+        let Some((grant, exposure)) = runtime.granted(&name, read_exposure) else {
             let _refusal = send.write_all(&[REPLY_REFUSED]).await;
             return Err(Outcome::NotExposed);
         };
