@@ -816,6 +816,26 @@ before responding, stops dialing and resolving the target immediately, and pushe
 over established authenticated links. A target that receives proof of its own revocation persists
 it, exits, and refuses future startup. Repeating the command is idempotent.
 
+## Block a computer on this one
+
+To refuse one member on this computer only, without the hive root:
+
+```text
+supgang block laptop
+supgang blocked
+supgang unblock laptop
+```
+
+A block ends the member's sessions and tunnels here at once and admits no new one in either
+direction, not even through a relay. Other members are not disturbed, no other computer is told,
+and it can be undone. Other computers still admit the member; use `supgang revoke` to remove it from
+the hive for good. A block made while the service is stopped applies when it starts.
+
+`supgang tunnel-log` shows this computer's own record of which member opened, or was refused, which
+service and when. `--peer laptop --since 24h` narrows it. It holds no addresses or content, is
+bounded, and stays on this computer. See
+[ADR 0018](docs/architecture/0018-local-member-block-and-tunnel-record.md).
+
 ## Security posture
 
 - State directories must be owned by the current user and mode `0700`; sensitive files and the

@@ -55,6 +55,10 @@ pub struct ControlStatus {
     /// Members the owner blocked on this computer, by node identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_members: Vec<String>,
+    /// Whether the local tunnel record is being kept; absent from a service
+    /// that keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_log: Option<crate::tunnel_log::Health>,
     /// Advisory release awareness from live authenticated peers; never triggers an update.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_notice: Option<crate::release::UpdateNotice>,

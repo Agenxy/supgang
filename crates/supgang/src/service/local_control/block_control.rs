@@ -8,6 +8,7 @@ use crate::{
     ids::NodeId,
     service::{active::ActiveConnection, unix_time},
     state::LocalState,
+    tunnel_log::{Direction, Outcome},
 };
 
 /// Refuses a request that would use a blocked member, whatever kind it is.
@@ -19,9 +20,17 @@ pub(super) fn refusal(request: &ControlRequest, view: &ControlView<'_>) -> Optio
     else {
         return None;
     };
-    view.blocks
-        .contains(target)
-        .then(|| ControlReply::coded(ErrorCode::PeerBlocked, PEER_BLOCKED))
+    if !view.blocks.contains(target) {
+        return None;
+    }
+    if let ControlRequest::Connect { name, .. } = request {
+        let name = crate::tunnel_policy::decoded_name(*name).ok();
+        view.tunnels
+            .log
+            .attempt(*target, Direction::Outbound, name)
+            .refuse(Outcome::Blocked);
+    }
+    Some(ControlReply::coded(ErrorCode::PeerBlocked, PEER_BLOCKED))
 }
 
 /// Saves and applies a block or its removal.

@@ -219,6 +219,7 @@ impl ControlSnapshot {
                 event_count: self.event_count,
                 recent_connections: self.recent_connections.clone(),
                 blocked_members: self.blocked.node_ids(),
+                tunnel_log: self.exposures.log_health(),
                 update_notice: current_update_notice(&self.release_identity, &self.connections, &self.directory, now),
             },
         }

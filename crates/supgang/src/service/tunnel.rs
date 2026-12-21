@@ -12,6 +12,7 @@ use crate::{
     caller_preamble::{self, CallerIdentity},
     peer_stream::{self, StreamKind},
     record::ServiceName,
+    tunnel_log::{Attempt, Direction, Outcome, TunnelLog},
     tunnel_policy::{self, Exposure, ExposureChange, ExposureSnapshot, ExposureTarget, TunnelPolicy},
 };
 
@@ -63,6 +64,8 @@ pub(super) struct TunnelRuntime {
     grants: watch::Sender<Grants>,
     pub(super) admission: Arc<Semaphore>,
     pub(super) admission_total: usize,
+    /// The owner's local record of tunnel use (ADR 0018).
+    pub(super) log: TunnelLog,
 }
 
 /// Live, read-only exposure state for local-control replies.
@@ -71,9 +74,15 @@ pub(super) struct ExposureView {
     policy: watch::Receiver<TunnelPolicy>,
     admission: Arc<Semaphore>,
     admission_total: usize,
+    log: TunnelLog,
 }
 
 impl ExposureView {
+    /// Whether the tunnel record is being kept, read live.
+    pub(super) fn log_health(&self) -> Option<crate::tunnel_log::Health> {
+        self.log.health()
+    }
+
     pub(super) fn reply(&self) -> crate::control::ControlReply {
         let active_tunnels = self.admission_total.saturating_sub(self.admission.available_permits());
         crate::control::ControlReply::Exposures {
@@ -91,6 +100,26 @@ impl ExposureView {
 }
 
 impl TunnelRuntime {
+    /// Loads the exposure policy and starts the tunnel record.
+    pub(super) fn start(directory: &Path) -> Result<Self, super::ServiceError> {
+        let mut runtime = Self::new(directory).map_err(|_| super::ServiceError::InvalidConfiguration)?;
+        runtime.log = TunnelLog::start(directory);
+        Ok(runtime)
+    }
+
+    /// Ends every peer session and tunnel of a stopping service, then writes
+    /// what they left to record, within the record's own time bound.
+    pub(super) async fn finish(
+        &self,
+        sessions: &mut tokio::task::JoinSet<()>,
+        outgoing: &mut tokio::task::JoinSet<()>,
+    ) {
+        sessions.shutdown().await;
+        outgoing.shutdown().await;
+        self.log.close().await;
+    }
+
+    /// The exposure policy without a record.
     pub(super) fn new(directory: &Path) -> Result<Self, String> {
         let policy = tunnel_policy::load(directory)?;
         let admission_total = policy.total;
@@ -102,6 +131,7 @@ impl TunnelRuntime {
             grants,
             admission,
             admission_total,
+            log: TunnelLog::default(),
         })
     }
 
@@ -112,6 +142,7 @@ impl TunnelRuntime {
             policy: self.policy.subscribe(),
             admission: Arc::clone(&self.admission),
             admission_total: self.admission_total,
+            log: self.log.clone(),
         }
     }
 
@@ -189,6 +220,8 @@ pub(super) fn dispatch_incoming(
     // otherwise falsely count against per_peer until after a bogus refusal.
     while tunnels.try_join_next().is_some() {}
     while refusals.try_join_next().is_some() {}
+    // Dropped anywhere below without an answer, it is recorded as failed.
+    let attempt = runtime.log.attempt(session.caller.node(), Direction::Inbound, None);
     // A draining connection closes its per-peer semaphore so callers retry on
     // the replacement session instead of seeing a permanent capacity refusal.
     if peer_admission.is_closed() {
@@ -202,24 +235,36 @@ pub(super) fn dispatch_incoming(
         })
         .flatten();
     if let Some((global, peer)) = permits {
-        tunnels.spawn(incoming(send, receive, runtime, session, global, peer));
+        tunnels.spawn(incoming(send, receive, runtime, session, (global, peer), attempt));
     } else if refusals.len() < MAX_CAPACITY_REFUSALS {
-        refusals.spawn(refuse_at_capacity(send, receive, session.authorization));
+        refusals.spawn(refuse_at_capacity(send, receive, session.authorization, attempt));
+    } else {
+        attempt.refuse(Outcome::AtCapacity);
     }
 }
 
-async fn refuse_at_capacity(mut send: SendStream, mut receive: RecvStream, authorization: SessionAuthorization) {
+async fn refuse_at_capacity(
+    mut send: SendStream,
+    mut receive: RecvStream,
+    authorization: SessionAuthorization,
+    mut attempt: Attempt,
+) {
     let reply = async {
         // Consume the fixed 16-byte service name before answering so the peer's
         // write does not race with STOP_SENDING and mask the explicit refusal.
         let mut bytes = [0; 16];
-        let _name = receive.read_exact(&mut bytes).await;
+        if receive.read_exact(&mut bytes).await.is_ok()
+            && let Ok(name) = tunnel_policy::decoded_name(bytes)
+        {
+            attempt.name(name);
+        }
         let _refusal = send.write_all(&[REPLY_AT_CAPACITY]).await;
     };
     tokio::select! {
         _result = tokio::time::timeout(SETUP_TIMEOUT, reply) => {}
         () = authorization.wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => {}
     }
+    attempt.refuse(Outcome::AtCapacity);
 }
 
 /// A connected local server of either target kind.
@@ -271,56 +316,63 @@ async fn connect_local(exposure: &Exposure, caller: &CallerIdentity) -> std::io:
     Ok(local)
 }
 
+/// The runtime's and the peer's slot a tunnel holds while it lives.
+pub(super) type Permits = (tokio::sync::OwnedSemaphorePermit, tokio::sync::OwnedSemaphorePermit);
+
 async fn incoming(
     mut send: SendStream,
     mut receive: RecvStream,
     runtime: TunnelRuntime,
     session: IncomingSession,
-    global: tokio::sync::OwnedSemaphorePermit,
-    peer: tokio::sync::OwnedSemaphorePermit,
+    _admission: Permits,
+    mut attempt: Attempt,
 ) {
-    let _admission = (global, peer);
     let IncomingSession { authorization, caller } = session;
     let mut grants = runtime.grants.subscribe();
     let setup = async {
-        if !authorization.is_current(unix_time().map_err(|_| ())?) {
-            return Err(());
+        if !authorization.is_current(unix_time().map_err(|_| Outcome::Failed)?) {
+            return Err(Outcome::Failed);
         }
         let mut bytes = [0; 16];
-        receive.read_exact(&mut bytes).await.map_err(|_| ())?;
-        let name = tunnel_policy::decoded_name(bytes).map_err(|_| ())?;
+        receive.read_exact(&mut bytes).await.map_err(|_| Outcome::Failed)?;
+        let name = tunnel_policy::decoded_name(bytes).map_err(|_| Outcome::Failed)?;
+        // Only a name that passed the service-name rules reaches the record.
+        attempt.name(name.clone());
         let exposure = runtime.policy.borrow().exposure(&name).cloned();
         let grant = runtime.grants.borrow().number(&name);
         let (Some(exposure), Some(grant)) = (exposure, grant) else {
             let _refusal = send.write_all(&[REPLY_REFUSED]).await;
-            return Err(());
+            return Err(Outcome::NotExposed);
         };
-        if !authorization.is_current(unix_time().map_err(|_| ())?) {
-            return Err(());
+        if !authorization.is_current(unix_time().map_err(|_| Outcome::Failed)?) {
+            return Err(Outcome::Failed);
         }
         let Ok(local) = connect_local(&exposure, &caller).await else {
             let _refusal = send.write_all(&[REPLY_UPSTREAM_UNAVAILABLE]).await;
-            return Err(());
+            return Err(Outcome::UpstreamUnavailable);
         };
-        if !authorization.is_current(unix_time().map_err(|_| ())?) {
-            return Err(());
+        if !authorization.is_current(unix_time().map_err(|_| Outcome::Failed)?) {
+            return Err(Outcome::Failed);
         }
         // The owner may have changed the exposure while its server was being
         // connected; a tunnel never starts on a grant that has ended.
         if runtime.grants.borrow().number(&exposure.name) != Some(grant) {
             let _refusal = send.write_all(&[REPLY_REFUSED]).await;
-            return Err(());
+            return Err(Outcome::NotExposed);
         }
-        send.write_all(&[REPLY_ACCEPTED]).await.map_err(|_| ())?;
+        send.write_all(&[REPLY_ACCEPTED]).await.map_err(|_| Outcome::Failed)?;
         Ok((local, exposure.name, grant))
     };
     let setup = tokio::select! {
         result = tokio::time::timeout(SETUP_TIMEOUT, setup) => result,
         () = authorization.wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => return,
     };
-    let Ok(Ok((local, name, grant))) = setup else {
-        return;
+    let (local, name, grant) = match setup {
+        Ok(Ok(opened)) => opened,
+        Ok(Err(outcome)) => return attempt.refuse(outcome),
+        Err(_) => return,
     };
+    let _open = attempt.open();
     let idle = Duration::from_secs(runtime.policy.borrow().idle_seconds);
     let transfer = local.relay(send, receive, idle);
     let cancellation = async {
@@ -352,10 +404,9 @@ pub(super) async fn outgoing(
     active: ActiveConnection,
     name: ServiceName,
     runtime: TunnelRuntime,
-    global: tokio::sync::OwnedSemaphorePermit,
-    peer: tokio::sync::OwnedSemaphorePermit,
+    _admission: Permits,
+    attempt: Attempt,
 ) {
-    let _admission = (global, peer);
     let setup = async {
         let (mut send, mut receive) = peer_stream::open(active.connection(), StreamKind::Service)
             .await
@@ -382,6 +433,12 @@ pub(super) async fn outgoing(
     let (send, receive) = match setup {
         Ok(Ok(streams)) => streams,
         failure => {
+            attempt.refuse(match failure {
+                Ok(Err(SetupFailure::Refused)) => Outcome::NotExposed,
+                Ok(Err(SetupFailure::PeerAtCapacity)) => Outcome::AtCapacity,
+                Ok(Err(SetupFailure::UpstreamUnavailable)) => Outcome::UpstreamUnavailable,
+                _ => Outcome::Failed,
+            });
             let reply = match failure {
                 Ok(Err(SetupFailure::Refused)) => crate::control::ControlReply::coded(
                     crate::control::ErrorCode::Refused,
@@ -420,6 +477,7 @@ pub(super) async fn outgoing(
     {
         return;
     }
+    let _open = attempt.open();
     let idle = Duration::from_secs(runtime.policy.borrow().idle_seconds);
     let (read, write) = local.into_split();
     tokio::select! {

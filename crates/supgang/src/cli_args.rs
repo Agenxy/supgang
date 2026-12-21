@@ -319,6 +319,21 @@ pub enum Command {
     },
     /// List the members blocked on this computer.
     Blocked,
+    /// Show this computer's own record of tunnel use, oldest first.
+    ///
+    /// Reads local files only. It names peers, services, times and outcomes,
+    /// and never an address or what a tunnel carried.
+    TunnelLog {
+        /// Only this member: gang name, computer name, local tag, fingerprint, or node ID.
+        #[arg(long, value_name = "PEER")]
+        peer: Option<String>,
+        /// Only from this time on: an age such as `90m`, `24h` or `7d`, or a time such as `2026-01-31T08:00:00Z`.
+        #[arg(long, value_name = "WHEN")]
+        since: Option<String>,
+        /// Show at most this many of the newest matching records.
+        #[arg(long, value_name = "COUNT", default_value_t = 200, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: u32,
+    },
     /// List computers and their most useful signed addresses.
     ///
     /// `fleet` is the same command, named as the MCP tool is.

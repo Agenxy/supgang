@@ -9,6 +9,7 @@ use crate::{
     contact::PeerContact,
     ids::NodeId,
     network, session, sync, transport,
+    tunnel_log::Direction,
 };
 
 use super::{CANDIDATE_RACE_DELAY_MILLIS, CONNECT_TIMEOUT_SECONDS, SESSION_TIMEOUT_SECONDS, SyncPage, unix_time};
@@ -128,7 +129,7 @@ async fn outbound_session(
     )
     .await
     .map_err(|_| ())?;
-    authentication.admit(&authenticated)?;
+    authentication.admit(&authenticated, Direction::Outbound)?;
     let synchronized = sync::exchange_outbound(connection, authentication.page)
         .await
         .map_err(|_| ())?;
@@ -165,7 +166,7 @@ pub(super) async fn inbound_session(
     )
     .await
     .map_err(|_| ())?;
-    authentication.admit(&authenticated)?;
+    authentication.admit(&authenticated, Direction::Inbound)?;
     let synchronized = sync::exchange_inbound(connection, authentication.page)
         .await
         .map_err(|_| ())?;
@@ -210,9 +211,13 @@ pub(super) struct SessionAuthentication<'a> {
 impl SessionAuthentication<'_> {
     /// Refuses a member the owner blocked here as soon as its identity is
     /// proved, before any state is exchanged with it.
-    fn admit(&self, authenticated: &session::AuthenticatedPeer) -> Result<(), ()> {
+    fn admit(&self, authenticated: &session::AuthenticatedPeer, direction: Direction) -> Result<(), ()> {
         let peer = authenticated.contact.endpoint.record.node_id;
-        if self.blocks.contains(&peer) { Err(()) } else { Ok(()) }
+        if self.blocks.refuses(peer, direction) {
+            Err(())
+        } else {
+            Ok(())
+        }
     }
 }
 

@@ -75,9 +75,10 @@ these classes to choose its exit status: 75 for `peer_not_connected`, `session_f
 
 | Command | Codes |
 | --- | --- |
-| `resolve` | The four local-fault codes and the six peer and selector codes. Never a tunnel code: a signed record does not depend on a live connection. |
+| `resolve` | The four local-fault codes and the peer and selector codes except `peer_blocked`. Never a tunnel code: a signed record does not depend on a live connection. |
 | `peers` | The four local-fault codes. |
 | bare `supgang PEER` search | The four local-fault codes, `peer_unknown` and `selector_invalid`. |
+| `block`, `unblock` | The four local-fault codes and the peer and selector codes, except `peer_blocked`. `selector_invalid` also answers a computer asked to block itself. |
 | `connect` | No JSON; its exit status follows the class as described above. |
 
 ## Keep or evict

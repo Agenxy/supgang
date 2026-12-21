@@ -22,6 +22,7 @@ mod release_awareness;
 mod scenarios;
 mod sim_harness;
 mod trio;
+mod tunnel_log;
 
 const _: () = {
     assert!(MAX_PENDING_INBOUND_SESSIONS > 0);

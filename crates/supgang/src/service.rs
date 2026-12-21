@@ -215,7 +215,7 @@ pub fn run_with_ready(
     let policy =
         crate::tunnel_policy::load(state_directory.as_ref()).map_err(|_| ServiceError::InvalidConfiguration)?;
     config.clone().with_mapped_addresses(&policy.mapped)?;
-    let _usable = blocks::Blocks::load(state_directory.as_ref())?;
+    crate::member_block::load(state_directory.as_ref()).map_err(ServiceError::BlockedMembers)?;
     if local_state
         .revocations()
         .contains(&local_state.identity().device.node_id())
@@ -321,10 +321,8 @@ async fn service_loop(
     let mut interface_refresh_health = InterfaceRefreshHealth::new();
     let mut known_networks = crate::network::interface_networks().unwrap_or_default();
     let anchor_mode = config.max_active_peers > MAX_ACTIVE_PEERS;
-    let mut update_context = PeerUpdateContext::new(state_directory, local_state.identity());
-    update_context.blocks = blocks::Blocks::load(state_directory)?;
-    let tunnels = tunnel::TunnelRuntime::new(state_directory).map_err(|_| ServiceError::InvalidConfiguration)?;
-    update_context.tunnels = Some(tunnels.clone());
+    let tunnels = tunnel::TunnelRuntime::start(state_directory)?;
+    let mut update_context = PeerUpdateContext::new(state_directory, local_state.identity(), &tunnels)?;
     let relay_grants =
         relay_grants::RelayGrantRuntime::load(state_directory, &local_state.identity().root_verifying_key);
     update_context.relay_grants = Some(relay_grants.subscribe());
@@ -678,7 +676,7 @@ async fn service_loop(
     priority_inbound_tasks.shutdown().await;
     outbound_tasks.shutdown().await;
     live_session::cancel_pending_replacements(&mut replacements, &mut replacement_tasks, b"service handoff").await;
-    actor_tasks.shutdown().await;
+    tunnels.finish(&mut actor_tasks, &mut tunnel_tasks).await;
     shutdown_router_mapping(&mut router_mapping).await;
     Ok(())
 }

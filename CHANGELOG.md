@@ -4,6 +4,19 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Add `supgang block PEER`, `supgang unblock PEER` and `supgang blocked`: refuse one member on this
+  computer only. It needs no hive root, is never signed or shared, and can be undone, unlike
+  `supgang revoke`. It takes effect at once in a running service and at the next start in a stopped
+  one. The member's sessions end, no new one is admitted in either direction or through a relay, and
+  it is neither dialed nor used as a relay. Sessions and tunnels with other members are untouched.
+  `peers`, `status` and the MCP `fleet` and `status` tools show it (`blocked`, `blocked_members`),
+  and requests that would use it fail with the new code `peer_blocked`. The service does not start
+  with a block list it cannot read. See ADR 0018.
+- Add `supgang tunnel-log`, this computer's own record of tunnels opened, closed and refused in both
+  directions, and of blocked sessions, with `--peer`, `--since` and `--limit`. It is owner-only,
+  hash-chained and at most 32 MiB, holds no address or content, and counts repeats together so a
+  flood cannot push out older entries. A failing disk shows in `supgang status` as `tunnel_log` and
+  never holds up a tunnel. See ADR 0018.
 - Changing or removing an exposure now ends only the tunnels open to that service. Before,
   `supgang unexpose`, a new target or a new preamble setting closed every authenticated peer
   session on the computer, and with them tunnels to unrelated services. Each tunnel now holds the

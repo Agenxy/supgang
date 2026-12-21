@@ -270,6 +270,10 @@ where
         Some(Command::Unblock { peer }) => {
             crate::cli_block::change(&state_directory, &peer, false, cli.json, output, error)
         }
+        Some(Command::TunnelLog { peer, since, limit }) => {
+            let filter = crate::cli_tunnel_log::Filter { peer, since, limit };
+            crate::cli_tunnel_log::show(&state_directory, &filter, cli.json, output, error)
+        }
         Some(Command::Blocked) => crate::cli_block::list(&state_directory, cli.json, output, error),
         Some(Command::Peers { all }) => cli_control::peers(&state_directory, cli.json, all, output, error),
         Some(Command::Resolve { peer }) => cli_control::resolve(&state_directory, &peer, cli.json, output, error),

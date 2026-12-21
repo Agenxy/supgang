@@ -8,6 +8,7 @@ use super::ServiceError;
 use crate::{
     ids::NodeId,
     member_block::{self, BlockedMembers},
+    tunnel_log::{Direction, Outcome, TunnelLog},
 };
 
 /// Cloneable handle on the members this computer blocks. The service loop is
@@ -16,12 +17,14 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct Blocks {
     list: watch::Sender<BlockedMembers>,
+    log: TunnelLog,
 }
 
 impl Default for Blocks {
     fn default() -> Self {
         Self {
             list: watch::channel(BlockedMembers::default()).0,
+            log: TunnelLog::default(),
         }
     }
 }
@@ -29,15 +32,27 @@ impl Default for Blocks {
 impl Blocks {
     /// Loads the saved list, or fails: a service that cannot tell who is
     /// blocked must not admit anyone.
-    pub(super) fn load(state_directory: &Path) -> Result<Self, ServiceError> {
+    ///
+    /// What it refuses is recorded in `log`.
+    pub(super) fn load(state_directory: &Path, log: TunnelLog) -> Result<Self, ServiceError> {
         let blocked = member_block::load(state_directory).map_err(ServiceError::BlockedMembers)?;
         Ok(Self {
             list: watch::channel(blocked).0,
+            log,
         })
     }
 
     pub(super) fn contains(&self, node: &NodeId) -> bool {
         self.list.borrow().contains(node)
+    }
+
+    /// Whether `node`, which proved that identity, is refused; records it if so.
+    pub(super) fn refuses(&self, node: NodeId, direction: Direction) -> bool {
+        let blocked = self.contains(&node);
+        if blocked {
+            self.log.session_refused(node, direction, Outcome::Blocked);
+        }
+        blocked
     }
 
     /// A copy of the list as it is now.

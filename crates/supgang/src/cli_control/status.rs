@@ -37,6 +37,8 @@ struct StatusOutput {
     recent_connections: Option<Vec<crate::control::ConnectionEvent>>,
     /// Members the owner blocked on this computer, by node identity.
     blocked_members: Vec<String>,
+    /// Whether the running service keeps its tunnel record.
+    tunnel_log: Option<crate::tunnel_log::Health>,
 }
 
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
@@ -123,6 +125,7 @@ fn render_status(
         mode: runtime.map(|value| value.mode.clone()),
         recent_connections: runtime.map(|value| value.recent_connections.clone()),
         blocked_members,
+        tunnel_log: runtime.and_then(|value| value.tunnel_log.clone()),
     };
     if json {
         render_json(&result, output, error)
@@ -193,17 +196,36 @@ fn render_status_human(result: &StatusOutput, output: &mut dyn Write) -> ExitCod
     {
         return ExitCode::from(EXIT_FAILURE);
     }
-    if !result.blocked_members.is_empty()
-        && writeln!(
-            output,
-            "Blocked on this computer: {} (supgang blocked)",
-            result.blocked_members.len()
-        )
-        .is_err()
-    {
+    if render_access(result, output).is_err() {
         return ExitCode::from(EXIT_FAILURE);
     }
     render_recent_connections(result.recent_connections.as_deref().unwrap_or_default(), output)
+}
+
+/// Who is blocked here and whether tunnel use is being recorded.
+fn render_access(result: &StatusOutput, output: &mut dyn Write) -> std::io::Result<()> {
+    if !result.blocked_members.is_empty() {
+        writeln!(
+            output,
+            "Blocked on this computer: {} (supgang blocked)",
+            result.blocked_members.len()
+        )?;
+    }
+    let Some(log) = &result.tunnel_log else {
+        return Ok(());
+    };
+    match (&log.failure, log.lost) {
+        (Some(failure), lost) => writeln!(
+            output,
+            "Tunnel record: NOT being written ({failure}); {lost} events lost; tunnels are unaffected, and Supgang keeps \
+             retrying. Check free space and the permissions of the state directory."
+        ),
+        (None, 0) => writeln!(output, "Tunnel record: being kept (supgang tunnel-log)"),
+        (None, lost) => writeln!(
+            output,
+            "Tunnel record: being kept (supgang tunnel-log); {lost} events were lost since the service started"
+        ),
+    }
 }
 
 /// Shows the last few connection changes, newest last, by age and path kind.
