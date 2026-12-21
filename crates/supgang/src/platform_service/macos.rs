@@ -248,6 +248,19 @@ fn uninstall(state_directory: &Path, definition: &Path) -> Result<Report, Servic
     Ok(report(MANAGER, false, false, false))
 }
 
+/// Requires an installed service that launchd has not loaded in any domain. A
+/// service the owner disabled counts, since nothing here starts it.
+pub(super) fn require_unloaded(state_directory: &Path) -> Result<(), ServiceError> {
+    let boot = super::system_boot::installed(state_directory)?;
+    if !boot && !validate_definition(&definition_path(false)?)? {
+        return Err(ServiceError::NotInstalled);
+    }
+    if active()? || (boot && super::system_boot::active()?) {
+        return Err(ServiceError::StillLoaded);
+    }
+    Ok(())
+}
+
 fn bootout() -> Result<(), ServiceError> {
     let target = loaded_target()?.ok_or(ServiceError::NotInstalled)?;
     if !manager_status(Path::new(LAUNCHCTL), &["bootout", &target])? {
