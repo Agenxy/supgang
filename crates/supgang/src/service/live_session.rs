@@ -483,6 +483,8 @@ pub(super) fn schedule_incoming_peer(
     live: &LiveSessionState<'_>,
 ) {
     let snapshot = live.snapshot(device);
+    // This reads the interfaces once per accepted handshake, which inbound
+    // admission bounds per source and the pending pools bound in total.
     let footing = Footing::now([incoming.remote_address().ip()]);
     tasks.spawn(footing, None, async move {
         let connecting = match capped_server_config {
