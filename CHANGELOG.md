@@ -13,6 +13,17 @@ All notable project changes are recorded here.
   and every way of starting the service refuses it.
 - `supgang sign --remote` and `supgang vault keygen --remote` now give their `--json` errors a stable
   `code` where one applies.
+- Add `supgang vault limit-members`: permanently shorten the list of members an existing agent key
+  signs for, keeping the key and its fingerprint. It cannot be undone, shows both lists, asks for
+  confirmation, and refuses older vault files afterwards. Once used, earlier releases refuse the
+  agent audit, so their agent keys stop signing. It refuses, and changes nothing, unless the audit has
+  room for the whole change and for a signature after it. See ADR 0011.
+- `supgang vault migrate-agent-policy` and agent key creation also refuse to start what the agent audit
+  has no room to finish, and nothing else can use the room an interrupted change needs. Before, a full
+  audit could leave such a key unable to sign for good.
+- `supgang vault migrate-agent-policy` refuses a key that already had another policy, even with a
+  vault file from before that policy.
+- A refused `supgang sign --remote` now says that the signing peer's switch was not the reason.
 - Refused member requests can no longer fill the agent audit and so stop this computer's own signing.
 - Add `supgang block PEER`, `supgang unblock PEER` and `supgang blocked`: refuse one member on this
   computer only. It needs no hive root, is never signed or shared, and can be undone, unlike

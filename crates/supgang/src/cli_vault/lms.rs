@@ -2,7 +2,7 @@
 
 use std::{
     fs::OpenOptions,
-    io::{self, IsTerminal, Read, Write},
+    io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     process::ExitCode,
@@ -12,6 +12,7 @@ use std::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::confirm::{confirm, owner_present};
 use crate::{
     cli::render_json,
     storage::{no_follow_flag, sync_directory},
@@ -293,33 +294,11 @@ pub(super) fn advance(
 }
 
 fn owner_terminal() -> Result<(), String> {
-    if io::stdin().is_terminal() && io::stderr().is_terminal() {
+    if owner_present() {
         Ok(())
     } else {
         Err("NC0 LMS ceremonies require an interactive owner terminal".to_owned())
     }
-}
-
-fn confirm(error: &mut dyn Write, expected: &str) -> Result<(), String> {
-    write!(error, "Type {expected} to continue: ").map_err(|_| "could not show confirmation prompt")?;
-    error.flush().map_err(|_| "could not flush confirmation prompt")?;
-    let mut line = Vec::with_capacity(32);
-    let mut byte = [0_u8; 1];
-    while line.len() < 32 {
-        let count = io::stdin().read(&mut byte).map_err(|_| "could not read confirmation")?;
-        if count == 0 {
-            return Err("confirmation ended without a line".to_owned());
-        }
-        if byte[0] == b'\n' || byte[0] == b'\r' {
-            return if line == expected.as_bytes() {
-                Ok(())
-            } else {
-                Err("confirmation did not match; no LMS state changed".to_owned())
-            };
-        }
-        line.push(byte[0]);
-    }
-    Err("confirmation was too long; no LMS state changed".to_owned())
 }
 
 #[cfg(test)]

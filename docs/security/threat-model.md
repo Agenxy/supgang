@@ -206,6 +206,8 @@ Trust boundaries:
 22. With the owner's remote-signing switch off, no request from another member signs with or creates a
     key on this computer, whatever a key's policy says. The switch is local, is checked before the
     vault is opened, and keeps the service from starting when it cannot be read.
+23. The member list of an agent key only gets shorter. The audit retires every earlier list, so an older
+    vault file neither signs under a longer list nor can be given another policy.
 
 ## Threat analysis
 

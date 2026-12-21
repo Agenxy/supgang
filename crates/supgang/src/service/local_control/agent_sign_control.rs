@@ -53,7 +53,7 @@ pub(super) async fn handle(
                     }
                     Ok(SignReply::Refused { .. }) => ControlReply::Error {
                         code: None,
-                        message: "the signing peer refused the request".to_owned(),
+                        message: control::SIGNATURE_REFUSED.to_owned(),
                     },
                     Err(message) => ControlReply::Error {
                         code: None,

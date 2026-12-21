@@ -1,7 +1,7 @@
 //! Fail-closed, append-only audit segments for agent-purpose keys.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::{self, OpenOptions},
     io::Write as _,
     os::unix::fs::OpenOptionsExt as _,
@@ -47,6 +47,8 @@ enum Action {
     CreateReserved,
     CreateActivated,
     RevokeReserved,
+    LimitReserved,
+    LimitActivated,
     Sign,
     NonceReserved,
     Denied,
@@ -107,20 +109,17 @@ struct VerifiedRecord {
     at: u64,
 }
 
-type KeyRef = (String, String, String);
-
-enum KeyEvent {
-    Reserved(KeyRef, bool),
-    Activated(KeyRef),
-}
-
 impl Record {
     fn new(sequence: u64, previous: [u8; 32], event: Event<'_>) -> Result<Self, VaultError> {
         validate_name(event.purpose)?;
         if !matches!(
             (event.action, event.context),
             (
-                Action::CreateReserved | Action::CreateActivated | Action::RevokeReserved,
+                Action::CreateReserved
+                    | Action::CreateActivated
+                    | Action::RevokeReserved
+                    | Action::LimitReserved
+                    | Action::LimitActivated,
                 None
             ) | (Action::Sign | Action::NonceReserved | Action::Denied, Some(_))
         ) || (event.public_key.is_none() && !matches!(event.action, Action::Denied))
@@ -137,8 +136,10 @@ impl Record {
             requester: event.requester,
             action: event.action,
             decision: match event.action {
-                Action::CreateReserved | Action::RevokeReserved | Action::NonceReserved => Decision::Reserved,
-                Action::CreateActivated | Action::Sign => Decision::Authorized,
+                Action::CreateReserved | Action::RevokeReserved | Action::LimitReserved | Action::NonceReserved => {
+                    Decision::Reserved
+                }
+                Action::CreateActivated | Action::LimitActivated | Action::Sign => Decision::Authorized,
                 Action::Denied => Decision::Denied,
             },
             purpose: event.purpose.to_owned(),
@@ -217,23 +218,33 @@ impl Record {
             || !matches!(
                 (record.action, record.context.as_ref()),
                 (
-                    Action::CreateReserved | Action::CreateActivated | Action::RevokeReserved,
+                    Action::CreateReserved
+                        | Action::CreateActivated
+                        | Action::RevokeReserved
+                        | Action::LimitReserved
+                        | Action::LimitActivated,
                     None
                 ) | (Action::Sign | Action::NonceReserved | Action::Denied, Some(_))
             )
             || !matches!(
                 (record.action, record.decision),
                 (
-                    Action::CreateReserved | Action::RevokeReserved | Action::NonceReserved,
+                    Action::CreateReserved | Action::RevokeReserved | Action::LimitReserved | Action::NonceReserved,
                     Decision::Reserved
-                ) | (Action::CreateActivated | Action::Sign, Decision::Authorized)
-                    | (Action::Denied, Decision::Denied)
+                ) | (
+                    Action::CreateActivated | Action::LimitActivated | Action::Sign,
+                    Decision::Authorized
+                ) | (Action::Denied, Decision::Denied)
             )
             || (matches!(record.action, Action::NonceReserved | Action::Denied)
                 && (record.nonce.is_none() || record.expires_at.is_none()))
             || (matches!(
                 record.action,
-                Action::CreateActivated | Action::Sign | Action::RevokeReserved
+                Action::CreateActivated
+                    | Action::Sign
+                    | Action::RevokeReserved
+                    | Action::LimitReserved
+                    | Action::LimitActivated
             ) && (record.nonce.is_some() || record.expires_at.is_some()))
             || record.digest.len() != 64
             || (record.fingerprint.len() != 64
@@ -281,16 +292,7 @@ impl Record {
         }
         let creation = matches!(record.action, Action::CreateReserved).then_some((record.requester, record.at));
         let denial = matches!(record.action, Action::Denied).then_some((record.requester, record.at));
-        let key = (
-            record.purpose.clone(),
-            record.fingerprint.clone(),
-            record.digest.clone(),
-        );
-        let key_event = match record.action {
-            Action::CreateReserved => Some(KeyEvent::Reserved(key, record.nonce.is_some())),
-            Action::CreateActivated => Some(KeyEvent::Activated(key)),
-            _ => None,
-        };
+        let key_event = record.key_event();
         Ok(VerifiedRecord {
             hash,
             creation,
@@ -299,6 +301,21 @@ impl Record {
             key_event,
             at: record.at,
         })
+    }
+
+    /// What this record changes about which policy of a key is in force.
+    fn key_event(&self) -> Option<KeyEvent> {
+        let key = (self.purpose.clone(), self.fingerprint.clone(), self.digest.clone());
+        match self.action {
+            Action::CreateReserved => Some(KeyEvent::Reserved {
+                key,
+                remote: self.nonce.is_some(),
+            }),
+            Action::CreateActivated => Some(KeyEvent::Activated(key)),
+            Action::LimitReserved => Some(KeyEvent::LimitReserved(key)),
+            Action::LimitActivated => Some(KeyEvent::LimitActivated(key)),
+            Action::RevokeReserved | Action::Sign | Action::NonceReserved | Action::Denied => None,
+        }
     }
 }
 
@@ -373,7 +390,7 @@ struct Scan {
     live_nonce_members: Vec<NodeId>,
     recent_signs: Vec<(NodeId, String)>,
     recent_denials: Vec<NodeId>,
-    created_keys: BTreeMap<KeyRef, bool>,
+    keys: KeyStates,
 }
 
 fn scan(directory: &Path) -> Result<Scan, VaultError> {
@@ -388,7 +405,7 @@ fn scan(directory: &Path) -> Result<Scan, VaultError> {
     let mut live_nonce_members = Vec::new();
     let mut recent_signs = Vec::new();
     let mut recent_denials = Vec::new();
-    let mut created_keys = BTreeMap::new();
+    let mut keys = KeyStates::default();
     let now = unix_now();
     let cutoff = now.saturating_sub(CREATION_WINDOW_SECONDS);
     for index in 0..MAX_SEGMENTS {
@@ -408,20 +425,7 @@ fn scan(directory: &Path) -> Result<Scan, VaultError> {
             sequence = sequence.checked_add(1).ok_or(VaultError::AgentAudit)?;
             let verified = Record::verify(line, sequence, hash)?;
             if let Some(key_event) = verified.key_event {
-                match key_event {
-                    KeyEvent::Reserved(key, remote) => {
-                        if created_keys.insert(key, !remote).is_some() {
-                            return Err(VaultError::AgentAudit);
-                        }
-                    }
-                    KeyEvent::Activated(key) => {
-                        let active = created_keys.get_mut(&key).ok_or(VaultError::AgentAudit)?;
-                        if *active {
-                            return Err(VaultError::AgentAudit);
-                        }
-                        *active = true;
-                    }
-                }
+                keys.apply(key_event)?;
             }
             if verified.at < last_at || verified.at > now {
                 return Err(VaultError::AgentAudit);
@@ -481,7 +485,7 @@ fn scan(directory: &Path) -> Result<Scan, VaultError> {
         live_nonce_members,
         recent_signs,
         recent_denials,
-        created_keys,
+        keys,
     })
 }
 
@@ -492,11 +496,8 @@ fn append(
     nonce: Option<([u8; 32], u64)>,
 ) -> Result<(), VaultError> {
     let _lock = Lock::open_briefly(directory, LOCK_NAME).map_err(|_| VaultError::AgentAudit)?;
-    let state = scan(directory)?;
+    let mut state = scan(directory)?;
     if require_existing && state.sequence == 0 {
-        return Err(VaultError::AgentAudit);
-    }
-    if matches!(event.action, Action::CreateActivated) && state.created_keys.get(&key_ref(&event)?) != Some(&false) {
         return Err(VaultError::AgentAudit);
     }
     if matches!(event.action, Action::CreateReserved)
@@ -572,19 +573,20 @@ fn append(
         return Err(VaultError::AgentAudit);
     }
     let hash = record.compute_hash()?;
+    if let Some(key_event) = record.key_event() {
+        state.keys.apply(key_event)?;
+    }
     let line = record.encode()?;
     let segments = if matches!(event.action, Action::Denied) {
         MAX_SEGMENTS - SEGMENTS_KEPT_FROM_DENIALS
     } else {
         MAX_SEGMENTS
     };
-    let (index, fresh) = match state.last {
-        None => (0, true),
-        Some(index) if index < segments && state.last_bytes + line.len() <= MAX_SEGMENT_BYTES => (index, false),
-        Some(index) if index + 1 < segments => (index + 1, true),
-        Some(_) => return Err(VaultError::AgentAuditFull),
-    };
-    let path = directory.join(segment_name(index));
+    let start = Position::of(&state);
+    let end = start.after(line.len(), segments).ok_or(VaultError::AgentAuditFull)?;
+    keep_for_activations(&state.keys, sequence, end)?;
+    let fresh = start.bytes == 0 || end.segment != start.segment;
+    let path = directory.join(segment_name(end.segment));
     if fresh {
         artifact::write_new(&path, &line, MAX_SEGMENT_BYTES).map_err(|_| VaultError::AgentAudit)?;
     } else {
@@ -608,22 +610,21 @@ fn append(
     Ok(())
 }
 
-fn key_ref(event: &Event<'_>) -> Result<KeyRef, VaultError> {
-    let public_key = event.public_key.ok_or(VaultError::AgentAudit)?;
-    Ok((
-        event.purpose.to_owned(),
-        hex::encode(Sha256::digest(public_key)),
-        hex::encode(event.digest),
-    ))
-}
-
 /// Refuses replay before the key-opening read audit. The caller holds the
 /// vault lock through the later durable nonce reservation.
+mod key_state;
 mod operations;
+mod room;
+pub(super) use key_state::KeyState;
+use key_state::{KeyEvent, KeyRef, KeyStates, Unfinished};
 pub(super) use operations::{
-    create_activated, create_reserved, creation_state, denied, ensure_activated, preflight_creation_nonce,
-    preflight_nonce, reserve_nonce, revoke_reserved, signed,
+    create_activated, create_reserved, denied, ensure_activated, key_states, limit_activated, limit_reserved,
+    policy_digest, preflight_creation_nonce, preflight_nonce, reserve_nonce, revoke_reserved, signed,
 };
+#[cfg(test)]
+pub(super) use room::tests as room_tests;
+pub(super) use room::{Change, require_room};
+use room::{Position, keep_for_activations};
 
 #[cfg(test)]
 mod tests;

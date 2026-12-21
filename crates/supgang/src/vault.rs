@@ -35,6 +35,7 @@ mod enclave;
 mod error;
 mod format;
 mod keys;
+mod limit;
 mod lms;
 mod lms_rfc;
 mod lock;
@@ -49,13 +50,14 @@ mod ssh;
 
 use aad::associated_data;
 use audit::{append_audit, audit};
-/// The vault custody a running service uses for members' requests. Simulated
-/// services have no Secure Enclave.
+/// Vault custody for code that also runs on simulated computers, which have
+/// no Secure Enclave.
 #[cfg(not(test))]
 pub(crate) use enclave::SecureEnclave as ServiceEnclave;
 pub use enclave::{Enclave, SecureEnclave};
 pub use error::VaultError;
 use format::{decode, encode};
+pub use limit::{MemberLimit, limit_members, preview_member_limit};
 #[cfg(test)]
 pub(crate) use lms::derive_public_h5_for_test;
 pub use lms::{

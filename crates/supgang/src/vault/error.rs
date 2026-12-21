@@ -1,6 +1,6 @@
 //! Public vault refusal types with no secret-bearing messages.
 
-use crate::{artifact, device_key::custody::CustodyError, storage};
+use crate::{artifact, device_key::custody::CustodyError, ids::NodeId, storage};
 use std::io;
 use thiserror::Error;
 
@@ -31,6 +31,31 @@ pub enum VaultError {
     /// An already scoped key cannot be given a different immutable policy.
     #[error("the signing key already has a different immutable agent policy; rotate to a new key")]
     AgentPolicyAlreadySet,
+    /// The audit records that a shorter member list replaced this one.
+    #[error(
+        "this vault file is older than a permanent change to the key's member list, so the key is refused; restore the current vault file, or run supgang vault limit-members again with the exact list it was limited to"
+    )]
+    AgentPolicyReplaced,
+    /// A shorter member list was saved, but not activated.
+    #[error(
+        "a change to the key's member list did not finish, so the key is refused; run the same supgang vault limit-members command again, for which the audit keeps room"
+    )]
+    MemberLimitUnfinished,
+    /// The key has no policy whose list could be shortened.
+    #[error("the signing key has no agent policy, so no member can use it; see supgang vault migrate-agent-policy")]
+    MemberLimitNeedsPolicy,
+    /// The new list names someone the key does not sign for now.
+    #[error("the key does not sign for {0} now, and its member list can only get shorter; nothing changed")]
+    MemberLimitWidens(NodeId),
+    /// The new list names someone who is not a current member.
+    #[error("{0} is not a current member of this hive; nothing changed")]
+    MemberLimitUnknown(NodeId),
+    /// The new list would stop this computer's own signing.
+    #[error("the new member list leaves out this computer, which would stop its own signing; add its node ID")]
+    MemberLimitExcludesSelf,
+    /// The key or its audit changed after the owner confirmed.
+    #[error("the key changed while you were confirming; nothing changed, so check it and run the command again")]
+    MemberLimitChanged,
     /// Current certified membership could not be established.
     #[error("current local hive membership could not be verified for agent signing")]
     MemberAuthority,
@@ -45,6 +70,11 @@ pub enum VaultError {
     /// All bounded agent audit segments are full.
     #[error("agent audit is full; signing is paused until a reviewed audit checkpoint can be installed")]
     AgentAuditFull,
+    /// The agent audit cannot take every record of a change.
+    #[error(
+        "the agent audit is full: it has no room for every record of this change and a signature after it, so nothing changed; it stays full until a reviewed audit checkpoint can be installed"
+    )]
+    AgentAuditNoRoom,
     /// Agent key creation reached an operational rolling-day limit.
     #[error("agent key creation reached its per-member or hive 24-hour limit")]
     AgentKeyCreationLimit,
