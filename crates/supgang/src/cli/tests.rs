@@ -1,5 +1,6 @@
 use super::{doctor::reachability_check, run};
 
+mod doctor_not_joined;
 mod error_codes;
 
 #[test]

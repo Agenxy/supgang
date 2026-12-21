@@ -139,6 +139,9 @@ pub(super) fn reachability_check(live: Option<&(String, String, usize)>) -> Doct
 
 use super::{DoctorOutput, EXIT_FAILURE, VERSION, control, render_json, state, storage};
 use std::{io::Write, path::PathBuf, process::ExitCode};
+
+mod join;
+
 pub(super) fn run(
     state_directory: &PathBuf,
     peer: Option<&str>,
@@ -151,6 +154,9 @@ pub(super) fn run(
         status: "ok",
         detail: "strict mode has no hosted discovery, account, telemetry, DNS publisher, or vendor relay".to_owned(),
     }];
+    if let Some(stage) = join::not_joined(state_directory) {
+        return not_joined(stage, checks, json, output, error);
+    }
     let identity_result = storage::load_identity(state_directory);
     checks.push(match &identity_result {
         Ok(_) => DoctorCheck {
@@ -293,6 +299,43 @@ pub(super) fn run(
         ExitCode::from(EXIT_FAILURE)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// A computer that has not joined is not damaged: say so, with the next step,
+/// and succeed. Nothing else can be checked before there is an identity.
+fn not_joined(
+    stage: join::NotJoined,
+    mut checks: Vec<DoctorCheck>,
+    json: bool,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+) -> ExitCode {
+    checks.push(DoctorCheck {
+        id: "identity",
+        status: "not-joined",
+        detail: join::NO_IDENTITY_YET.to_owned(),
+    });
+    checks.push(DoctorCheck {
+        id: "authoritative-state",
+        status: "not-joined",
+        detail: stage.next_step().to_owned(),
+    });
+    let result = DoctorOutput {
+        schema: "supgang.doctor/v1",
+        status: "not-joined",
+        version: VERSION,
+        commit: crate::SOURCE_COMMIT,
+        strict_mode: true,
+        public_dependencies: 0,
+        checks,
+        custody: CustodyOutput::current(false),
+        update_notice: None,
+    };
+    if json {
+        render_json(&result, output, error)
+    } else {
+        render_doctor_human(&result, output)
     }
 }
 
