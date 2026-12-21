@@ -21,6 +21,7 @@ mod executable;
 mod guarded;
 pub mod observation;
 mod refresh;
+pub mod replace;
 #[cfg(target_os = "macos")]
 mod system_boot;
 
@@ -93,6 +94,20 @@ pub enum ServiceError {
         "the current Supgang command is older than protected update state and cannot replace the installed supervisor"
     )]
     UpdateRollback,
+    #[error(
+        "the background manager still has the service loaded, so nothing changed; stop it first with `supgang service stop`, or unload a boot job with the macOS owner setup script"
+    )]
+    StillLoaded,
+    #[error("another Supgang process is using this computer's state, so nothing changed; stop it and try again")]
+    StateInUse,
+    #[error("the installed releases cannot be replaced by this program, and nothing changed: {0}")]
+    NotReplaced(String),
+    #[error(
+        "the replacement stopped halfway, and Supgang does not start until it is finished: {0}; fix the cause, then run `supgang service replace` again"
+    )]
+    ReplacementInterrupted(String),
+    #[error("an earlier `supgang service replace` was interrupted, so nothing is started; run it again to finish it")]
+    ReplacementUnfinished,
     #[error("the installed supervisor cannot be refreshed while another update operation is in progress")]
     UpdateBusy,
     #[error(
@@ -164,7 +179,17 @@ pub fn preflight_restart(state_directory: &Path) -> Result<(), ServiceError> {
     Err(ServiceError::Unsupported)
 }
 
+/// Checks everything a start reads, for the commands that start the service.
 pub fn validate_state(state_directory: &Path) -> Result<(), ServiceError> {
+    validate_owner_files(state_directory)?;
+    match crate::update::replacement_unfinished(state_directory) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(ServiceError::ReplacementUnfinished),
+        Err(_) => Err(ServiceError::InvalidState),
+    }
+}
+
+fn validate_owner_files(state_directory: &Path) -> Result<(), ServiceError> {
     storage::validate_directory(state_directory).map_err(|_| ServiceError::InvalidState)?;
     let state = crate::state::open_read_only(state_directory).map_err(|_| ServiceError::InvalidState)?;
     if state.revocations().contains(&state.identity().device.node_id()) {
@@ -461,6 +486,19 @@ mod linux {
             return Err(ServiceError::DisabledByOwner);
         }
         Ok(())
+    }
+
+    /// Requires an installed unit that systemd is not running or about to run.
+    pub(super) fn require_unloaded() -> Result<(), ServiceError> {
+        if !validate_definition(&definition_path(false)?)? {
+            return Err(ServiceError::NotInstalled);
+        }
+        let (_, text) = super::observation::command(Path::new(SYSTEMCTL), &["--user", "is-active", UNIT])?;
+        if matches!(text.trim(), "inactive" | "failed") {
+            Ok(())
+        } else {
+            Err(ServiceError::StillLoaded)
+        }
     }
 
     fn install(

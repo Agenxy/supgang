@@ -77,7 +77,7 @@ pub(super) fn installed(state: &Path) -> Result<bool, ServiceError> {
     Ok(true)
 }
 
-fn active() -> Result<bool, ServiceError> {
+pub(super) fn active() -> Result<bool, ServiceError> {
     manager_status(Path::new(LAUNCHCTL), &["print", &target()])
 }
 

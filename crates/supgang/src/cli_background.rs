@@ -9,6 +9,8 @@ use crate::{
     platform_service::{self, Action},
 };
 
+mod replace;
+
 const EXIT_FAILURE: u8 = 3;
 
 #[derive(Debug, Serialize)]
@@ -43,6 +45,10 @@ pub fn service(
             router_mapping: *router_mapping,
         },
         ServiceCommand::Refresh => Action::Refresh,
+        ServiceCommand::Replace { accept_no_way_back } => {
+            return replace::run(state_directory, *accept_no_way_back, json, output, error)
+                .unwrap_or_else(|message| render_error(&message, json, output, error));
+        }
         ServiceCommand::Status => Action::Status,
         ServiceCommand::Start => Action::Start,
         ServiceCommand::Stop => Action::Stop,
@@ -52,19 +58,7 @@ pub fn service(
     let report = match platform_service::perform(state_directory, action) {
         Ok(report) => report,
         Err(service_error) => {
-            let message = service_error.to_string();
-            if json {
-                let value = serde_json::json!({
-                    "schema": "supgang.error/v1",
-                    "status": "error",
-                    "error": message,
-                });
-                let _written = serde_json::to_writer(&mut *output, &value);
-                let _newline = writeln!(output);
-                return ExitCode::from(EXIT_FAILURE);
-            }
-            let _written = writeln!(error, "Error: {message}");
-            return ExitCode::from(EXIT_FAILURE);
+            return render_error(&service_error.to_string(), json, output, error);
         }
     };
     let value = ServiceOutput {
@@ -94,6 +88,7 @@ pub fn service(
         ServiceCommand::Refresh => {
             "Supgang's installed program was refreshed without changing its background-service settings."
         }
+        ServiceCommand::Replace { .. } => return ExitCode::from(EXIT_FAILURE),
         ServiceCommand::Status if report.state == "disabled-by-owner" => "Supgang startup is disabled by the owner.",
         ServiceCommand::Status if report.state == "running-outside-manager" => {
             "Supgang is running, but not as this background service."
@@ -135,6 +130,21 @@ pub fn service(
         return ExitCode::from(EXIT_FAILURE);
     }
     ExitCode::SUCCESS
+}
+
+fn render_error(message: &str, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
+    if json {
+        let value = serde_json::json!({
+            "schema": "supgang.error/v1",
+            "status": "error",
+            "error": message,
+        });
+        let _written = serde_json::to_writer(&mut *output, &value);
+        let _newline = writeln!(output);
+    } else {
+        let _written = writeln!(error, "Error: {message}");
+    }
+    ExitCode::from(EXIT_FAILURE)
 }
 
 fn render_observation(
