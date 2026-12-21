@@ -35,6 +35,10 @@ struct StatusOutput {
     connection_recovery: Option<String>,
     mode: Option<String>,
     recent_connections: Option<Vec<crate::control::ConnectionEvent>>,
+    /// Members the owner blocked on this computer, by node identity.
+    blocked_members: Vec<String>,
+    /// Whether the running service keeps its tunnel record.
+    tunnel_log: Option<crate::tunnel_log::Health>,
 }
 
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
@@ -44,7 +48,7 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
                 &value.name,
                 &value.hive_id,
                 &value.node_id,
-                Some(&value),
+                RuntimeView::Running(&value),
                 json,
                 output,
                 error,
@@ -57,6 +61,10 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
     }
     match state::open_read_only(state_directory) {
         Ok(state) => {
+            let blocked = match crate::member_block::load(state_directory) {
+                Ok(blocked) => blocked.node_ids(),
+                Err(message) => return render_error(json, &message, output, error),
+            };
             let node_id = state.identity().device.node_id();
             let name = match crate::profile::load(state_directory) {
                 Ok(name) => name,
@@ -66,7 +74,7 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
                 name.as_str(),
                 &state.identity().hive_id.to_string(),
                 &node_id.to_string(),
-                None,
+                RuntimeView::Stopped { blocked },
                 json,
                 output,
                 error,
@@ -76,15 +84,25 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
     }
 }
 
+/// What is known of the service: its own report, or what its saved state says.
+enum RuntimeView<'a> {
+    Running(&'a ControlStatus),
+    Stopped { blocked: Vec<String> },
+}
+
 fn render_status(
     name: &str,
     hive_id: &str,
     node_id: &str,
-    runtime: Option<&ControlStatus>,
+    view: RuntimeView<'_>,
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
+    let (runtime, blocked_members) = match view {
+        RuntimeView::Running(value) => (Some(value), value.blocked_members.clone()),
+        RuntimeView::Stopped { blocked } => (None, blocked),
+    };
     let result = StatusOutput {
         schema: "supgang.status/v4",
         status: "ok",
@@ -106,6 +124,8 @@ fn render_status(
         connection_recovery: runtime.map(|value| value.connection_recovery.clone()),
         mode: runtime.map(|value| value.mode.clone()),
         recent_connections: runtime.map(|value| value.recent_connections.clone()),
+        blocked_members,
+        tunnel_log: runtime.and_then(|value| value.tunnel_log.clone()),
     };
     if json {
         render_json(&result, output, error)
@@ -176,7 +196,36 @@ fn render_status_human(result: &StatusOutput, output: &mut dyn Write) -> ExitCod
     {
         return ExitCode::from(EXIT_FAILURE);
     }
+    if render_access(result, output).is_err() {
+        return ExitCode::from(EXIT_FAILURE);
+    }
     render_recent_connections(result.recent_connections.as_deref().unwrap_or_default(), output)
+}
+
+/// Who is blocked here and whether tunnel use is being recorded.
+fn render_access(result: &StatusOutput, output: &mut dyn Write) -> std::io::Result<()> {
+    if !result.blocked_members.is_empty() {
+        writeln!(
+            output,
+            "Blocked on this computer: {} (supgang blocked)",
+            result.blocked_members.len()
+        )?;
+    }
+    let Some(log) = &result.tunnel_log else {
+        return Ok(());
+    };
+    match (&log.failure, log.lost) {
+        (Some(failure), lost) => writeln!(
+            output,
+            "Tunnel record: NOT being written ({failure}); {lost} events lost; tunnels are unaffected, and Supgang keeps \
+             retrying. Check free space and the permissions of the state directory."
+        ),
+        (None, 0) => writeln!(output, "Tunnel record: being kept (supgang tunnel-log)"),
+        (None, lost) => writeln!(
+            output,
+            "Tunnel record: being kept (supgang tunnel-log); {lost} events were lost since the service started"
+        ),
+    }
 }
 
 /// Shows the last few connection changes, newest last, by age and path kind.

@@ -452,6 +452,7 @@ fn render_services(computer: &cli_peer::PeerRow, output: &mut dyn Write) -> std:
 fn peer_status_label(computer: &cli_peer::PeerRow) -> &str {
     match computer.status.as_str() {
         "revoked" => return "revoked",
+        _ if computer.blocked => return "blocked here",
         "equivocation" => return "conflicting signed records",
         "expired" => return "saved address expired",
         _ => {}
@@ -459,12 +460,7 @@ fn peer_status_label(computer: &cli_peer::PeerRow) -> &str {
     match computer.connected {
         Some(true) => "connected",
         Some(false) => "not connected",
-        None => match computer.status.as_str() {
-            "expired" => "saved address expired",
-            "revoked" => "revoked",
-            "equivocation" => "conflicting signed records",
-            _ => "connection unknown",
-        },
+        None => "connection unknown",
     }
 }
 
@@ -687,7 +683,7 @@ fn render_revoke(
     }
 }
 
-fn unix_time() -> Result<u64, &'static str> {
+pub fn unix_time() -> Result<u64, &'static str> {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|duration| duration.as_secs())

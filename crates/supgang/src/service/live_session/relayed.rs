@@ -10,7 +10,8 @@ use std::{io::Write as _, sync::Arc};
 use quinn::Endpoint;
 
 use super::{
-    LiveSessionState, RememberedPeerSchedule, SessionAuthentication, SessionTaskResult, completed, schedule_direct_peer,
+    LiveSessionState, RememberedPeerSchedule, SessionAuthentication, SessionTaskResult, completed,
+    direct::schedule_direct_peer,
 };
 use crate::{
     identity::DeviceIdentity,
@@ -60,6 +61,7 @@ fn schedule_relayed_peer(
                     root_key: &snapshot.root_key,
                     revocations: &snapshot.revocations,
                     page: &snapshot.page,
+                    blocks: &snapshot.blocks,
                 };
                 let dialed = dial_addresses(path.endpoint(), &authentication, &expected, &[address]).await;
                 if let Some((_, connection)) = &dialed {

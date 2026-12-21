@@ -274,7 +274,7 @@ pub fn expose(
                     );
                 }
             }
-            message.push_str(" Changed exposures end existing sessions before acknowledgement.");
+            message.push_str(" Tunnels open under a changed exposure of this name were ended; no other tunnel was.");
             if writeln!(output, "{message}").is_ok() {
                 ExitCode::SUCCESS
             } else {
@@ -298,7 +298,7 @@ pub fn unexpose(directory: &Path, name: &str, json: bool, output: &mut dyn Write
         Ok(()) => {
             if writeln!(
                 output,
-                "Exposure removed. Existing sessions were ended before acknowledgement."
+                "Exposure removed. Tunnels open to it were ended; peer sessions and other tunnels stay up."
             )
             .is_ok()
             {

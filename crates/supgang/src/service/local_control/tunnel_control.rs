@@ -5,6 +5,7 @@ use crate::{
     control::{self, ControlReply},
     ids::NodeId,
     state::LocalState,
+    tunnel_log::{Direction, Outcome},
     tunnel_policy::ExposureChange,
 };
 use std::{collections::BTreeMap, net::SocketAddr};
@@ -25,21 +26,24 @@ pub(super) async fn connect(
             refusal
         }
     });
-    let refusal = match (admitted, crate::tunnel_policy::decoded_name(name)) {
+    let name = crate::tunnel_policy::decoded_name(name);
+    let attempt = tunnels.log.attempt(target, Direction::Outbound, name.clone().ok());
+    let refusal = match (admitted, name) {
         (Ok((connection, global, peer)), Ok(name)) => {
             tunnel_tasks.spawn(super::super::tunnel::outgoing(
                 stream,
                 connection,
                 name,
                 tunnels.clone(),
-                global,
-                peer,
+                (global, peer),
+                attempt,
             ));
             return;
         }
         (Err(refusal), _) => refusal,
         (Ok(_), Err(_)) => Refusal::InvalidName,
     };
+    attempt.refuse(refusal.outcome());
     let _reply = control::write_reply(&mut stream, &ControlReply::coded(refusal.code(), refusal.message())).await;
 }
 
@@ -65,6 +69,16 @@ impl Refusal {
             Self::RuntimeFull => control::ErrorCode::RuntimeFull,
             Self::PeerFull => control::ErrorCode::PeerFull,
             Self::InvalidName => control::ErrorCode::InvalidName,
+        }
+    }
+
+    /// How the refusal is named in the tunnel record.
+    const fn outcome(self) -> Outcome {
+        match self {
+            Self::RuntimeFull | Self::PeerFull => Outcome::AtCapacity,
+            Self::Revoked | Self::NotConnected | Self::NotYetConnected | Self::Unauthorized | Self::InvalidName => {
+                Outcome::Failed
+            }
         }
     }
 
@@ -147,28 +161,16 @@ pub(super) fn expose(
     tunnels: &TunnelRuntime,
     state_directory: &std::path::Path,
     request: &control::ControlRequest,
-    active: &BTreeMap<NodeId, ActiveConnection>,
-) -> (ControlReply, bool) {
+) -> ControlReply {
     let result = exposure_change(request).and_then(|change| {
         // The service is the process that will connect, so it checks the
         // socket target as itself before saving.
         change.check_configurable()?;
-        let removes_grant = change.ends_grant(&tunnels.policy.borrow());
-        tunnels.expose(state_directory, change).map(|()| removes_grant)
+        tunnels.expose(state_directory, change)
     });
     match result {
-        Ok(removes_grant) => {
-            // End existing session authority before acknowledging a policy
-            // removal, retarget or preamble change. A newly added grant does
-            // not invalidate an unrelated live tunnel or require a new peer handshake.
-            if removes_grant {
-                for connection in active.values() {
-                    connection.invalidate(b"local tunnel policy changed");
-                }
-            }
-            (ControlReply::ExposureChanged, removes_grant)
-        }
-        Err(message) => (ControlReply::error(message), false),
+        Ok(()) => ControlReply::ExposureChanged,
+        Err(message) => ControlReply::error(message),
     }
 }
 

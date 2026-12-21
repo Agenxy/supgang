@@ -255,13 +255,18 @@ impl DrainingConnections {
         });
     }
 
-    /// Ends every tunnel drain. Superseded connections are already ending:
-    /// they close after the next publication, with their own reason.
-    pub(super) fn invalidate_all(&mut self, reason: &'static [u8]) {
-        for drain in self.slots.values() {
-            drain.connection.invalidate(reason);
+    /// Ends every connection still held for a member the owner just blocked.
+    pub(super) fn end_blocked(&mut self, peer: NodeId) {
+        self.superseded.retain(|held| {
+            let blocked = held.peer == peer;
+            if blocked {
+                held.connection.end_blocked();
+            }
+            !blocked
+        });
+        if let Some(drain) = self.slots.remove(&peer) {
+            drain.connection.end_blocked();
         }
-        self.slots.clear();
     }
 
     pub(super) fn bound_wait(&self, wait: Duration) -> Duration {

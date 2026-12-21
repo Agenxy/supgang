@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    net::SocketAddr,
     sync::Arc,
     time::Duration,
 };
@@ -17,10 +16,10 @@ use super::{
     AuthenticatedExchange, CONNECT_TIMEOUT_SECONDS, ConnectionOrigin, PeerActorRegistry, PeerEvent, PeerUpdateContext,
     SESSION_TIMEOUT_SECONDS, ServiceConfig, ServiceError, SessionAuthentication,
     active::{ActiveConnection, SessionAuthorization},
-    dial_observed_peer, dial_peer, gossip_page, import_received, import_received_reachability, inbound_session,
+    dial_observed_peer, gossip_page, import_received, import_received_reachability, inbound_session,
     merge_received_revocations, register_connection,
     rendezvous::RendezvousOfferEvent,
-    should_attempt_peer, unix_time,
+    unix_time,
 };
 
 #[cfg(test)]
@@ -28,6 +27,7 @@ use super::make_local_contact;
 
 mod completion;
 mod dials;
+mod direct;
 mod owed;
 mod recovery;
 mod relayed;
@@ -36,7 +36,8 @@ pub(super) use dials::OutboundDials;
 pub(super) use owed::schedule_owed_peers;
 #[cfg(test)]
 use recovery::eligible_hints;
-use recovery::{on_link_bypass_candidates, recovery_candidates};
+#[cfg(test)]
+use recovery::recovery_candidates;
 pub(super) use relayed::schedule_remembered_peer;
 
 pub(super) struct LiveSessionState<'a> {
@@ -65,6 +66,7 @@ struct SessionSnapshot {
     revocations: SignedRevocationList,
     local_contact: PeerContact,
     page: SyncPage,
+    blocks: super::blocks::Blocks,
     /// The connection registered for each peer when the session began, so an
     /// authenticated replacement over a new path can test whether it is gone.
     registered: BTreeMap<NodeId, Connection>,
@@ -144,6 +146,20 @@ pub(super) struct RememberedPeerSchedule {
 }
 
 impl LiveSessionState<'_> {
+    fn blocks(&self) -> super::blocks::Blocks {
+        self.update
+            .map_or_else(super::blocks::Blocks::default, |update| update.blocks.clone())
+    }
+
+    /// Whether the peer may have no session here, and why it is told so.
+    fn refused(&self, peer: &NodeId) -> Option<&'static [u8]> {
+        if self.local_state.revocations().contains(peer) {
+            return Some(b"peer revoked");
+        }
+        // A blocked member hears what any failed authentication says.
+        self.blocks().contains(peer).then_some(b"authentication failed")
+    }
+
     fn snapshot(&self, device: &Arc<DeviceIdentity>) -> SessionSnapshot {
         SessionSnapshot {
             device: Arc::clone(device),
@@ -151,6 +167,7 @@ impl LiveSessionState<'_> {
             revocations: self.local_state.revocations().clone(),
             local_contact: self.local_contact.clone(),
             page: self.page_sender.borrow().clone(),
+            blocks: self.blocks(),
             registered: self
                 .active
                 .iter()
@@ -168,8 +185,8 @@ impl LiveSessionState<'_> {
         superseded: Option<super::liveness::Superseded>,
         registered_old: Option<(usize, bool)>,
     ) -> Result<(), ServiceError> {
-        if self.local_state.revocations().contains(&exchange.peer) {
-            connection.close(3_u8.into(), b"peer revoked");
+        if let Some(reason) = self.refused(&exchange.peer) {
+            connection.close(3_u8.into(), reason);
             return Ok(());
         }
         let now = unix_time()?;
@@ -263,9 +280,12 @@ impl LiveSessionState<'_> {
         let root = self.local_state.identity().root_verifying_key;
         let local = self.local_node;
         let retry_interval = self.config.retry_interval;
+        let blocks = self.blocks();
         self.replacement_tasks.spawn(async move {
-            let deferred =
-                super::replacement_proof::prove(&connection, local, peer, &page, &root, retry_interval).await;
+            let deferred = tokio::select! {
+                proved = super::replacement_proof::prove(&connection, local, peer, &page, &root, retry_interval) => proved,
+                () = blocks.until_blocked(&peer) => None,
+            };
             ReplacementResult {
                 connection,
                 exchange,
@@ -285,8 +305,8 @@ impl LiveSessionState<'_> {
         superseded: Option<usize>,
         deferred: VecDeque<super::replacement_proof::DeferredStream>,
     ) -> Result<(), ServiceError> {
-        if self.local_state.revocations().contains(&exchange.peer) {
-            connection.close(3_u8.into(), b"peer revoked");
+        if let Some(reason) = self.refused(&exchange.peer) {
+            connection.close(3_u8.into(), reason);
             return Ok(());
         }
         let now = unix_time()?;
@@ -422,141 +442,6 @@ impl LiveSessionState<'_> {
     }
 }
 
-fn schedule_direct_peer(
-    endpoint: &Endpoint,
-    (dial_cursor, dials): (&mut usize, &mut OutboundDials),
-    device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
-    live: &mut LiveSessionState<'_>,
-) -> Option<RememberedPeerSchedule> {
-    let now = tokio::time::Instant::now();
-    let unix_now = unix_time().ok()?;
-    let networks = network::interface_networks().unwrap_or_default();
-    let mut peers = BTreeMap::<NodeId, Vec<_>>::new();
-    for hint in live.directory.dial_hints(unix_now) {
-        let peer = hint.contact().endpoint.record.node_id;
-        if live.replacements.contains_key(&peer) || dials.dialing(&peer) {
-            continue;
-        }
-        let wants_on_link = super::retry_schedule::wants_on_link_path(live.active, peer, &networks);
-        let bypass = wants_on_link
-            && !live.quality.allows_replacement(peer, now)
-            && live.directory.usable(&peer, unix_now).is_some_and(|contact| {
-                let record = &contact.endpoint.record;
-                live.quality
-                    .allows_on_link_bypass(peer, (record.generation, record.sequence))
-            })
-            && !live
-                .directory
-                .authenticated_on_link_routes(peer, &networks, unix_now)
-                .is_empty();
-        if should_attempt_peer(live.active, peer)
-            || (live.quality.allows_replacement(peer, now)
-                && (wants_on_link || live.quality.wants_replacement(peer, now)))
-            || bypass
-        {
-            peers.entry(peer).or_default().push(hint);
-        }
-    }
-    let round = *dial_cursor;
-    let peer_count = peers.len();
-    let order = peers.keys().copied().collect::<Vec<_>>();
-    #[cfg(test)]
-    let order = super::test_controls::round_robin_order(order);
-    let selected = order.get(round % peer_count.max(1)).copied()?;
-    let (target, hints) = peers.get_key_value(&selected)?;
-    let peer_cycle = round / peer_count.max(1);
-    let bypass_record = live.directory.usable(target, unix_now).and_then(|contact| {
-        let record = &contact.endpoint.record;
-        let version = (record.generation, record.sequence);
-        (!live.quality.allows_replacement(*target, now)
-            && super::retry_schedule::wants_on_link_path(live.active, *target, &networks)
-            && live.quality.allows_on_link_bypass(*target, version))
-        .then_some(version)
-    });
-    let mut candidates = if bypass_record.is_some() {
-        on_link_bypass_candidates(live.directory, *target, &networks, unix_now)
-    } else {
-        recovery_candidates(hints, &networks, peer_cycle)
-    };
-    let quality_replacement = live.quality.wants_replacement(*target, now);
-    if let Some(active) = live.active.get(target).filter(|active| !active.is_relayed()) {
-        // A connected peer is dialled only over a directly attached path,
-        // unless its live path is measurably degraded. Never redial its same
-        // address as a candidate for a quality replacement.
-        let current = crate::candidate::canonical_socket_address(active.remote_address());
-        candidates.retain(|(_, address)| {
-            let ip = address.ip().to_canonical();
-            crate::candidate::canonical_socket_address(*address) != current
-                && (quality_replacement || networks.iter().any(|network| network.contains(ip)))
-        });
-    }
-    *dial_cursor = dial_cursor.wrapping_add(1);
-    if quality_replacement {
-        live.quality.mark_attempt(*target, now);
-    }
-    if candidates.is_empty() {
-        #[cfg(test)]
-        super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::EmptyCandidates);
-        return Some(RememberedPeerSchedule { target: *target });
-    }
-    if let Some(record) = bypass_record {
-        live.quality.mark_on_link_bypass(*target, record, now);
-    }
-    #[cfg(test)]
-    if candidates
-        .iter()
-        .any(|(_, address)| networks.iter().any(|network| network.contains(address.ip())))
-    {
-        super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::OnLinkDial);
-    }
-    spawn_dial(endpoint, (device, dials), tasks, live, (*target, candidates), true);
-    Some(RememberedPeerSchedule { target: *target })
-}
-
-/// Dials `target` over `candidates` in a session task. A dial that claims the
-/// round's outbound slot releases it when it completes.
-fn spawn_dial(
-    endpoint: &Endpoint,
-    (device, dials): (&Arc<DeviceIdentity>, &mut OutboundDials),
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
-    live: &LiveSessionState<'_>,
-    (target, candidates): (NodeId, Vec<(PeerContact, SocketAddr)>),
-    claims_outbound_slot: bool,
-) {
-    let endpoint = endpoint.clone();
-    let snapshot = live.snapshot(device);
-    let capped_address = live.quality.capped_address(target);
-    dials.start(target, claims_outbound_slot);
-    tasks.spawn(async move {
-        let authenticated = dial_peer(
-            &endpoint,
-            &SessionAuthentication {
-                local_contact: &snapshot.local_contact,
-                device: &snapshot.device,
-                root_key: &snapshot.root_key,
-                revocations: &snapshot.revocations,
-                page: &snapshot.page,
-            },
-            &candidates,
-            capped_address,
-        )
-        .await;
-        let result = completed(
-            ConnectionOrigin::Outbound,
-            claims_outbound_slot,
-            authenticated,
-            &snapshot.registered,
-            &snapshot.recent_admissions,
-        )
-        .await;
-        SessionTaskResult {
-            dialed: Some(target),
-            ..result
-        }
-    });
-}
-
 #[cfg(test)]
 mod recovery_tests;
 
@@ -611,6 +496,7 @@ pub(super) fn schedule_incoming_peer(
                             root_key: &snapshot.root_key,
                             revocations: &snapshot.revocations,
                             page: &snapshot.page,
+                            blocks: &snapshot.blocks,
                         },
                     ),
                 )
@@ -647,6 +533,7 @@ pub(super) fn schedule_rendezvous_offers(
         if tasks.len() >= super::MAX_PENDING_SESSIONS
             || offer.target == live.local_node
             || live.active.contains_key(&offer.target)
+            || live.blocks().contains(&offer.target)
             || !live.active.contains_key(&offer.introducer)
             || !scheduled.insert((offer.target, offer.rendezvous_id))
         {
@@ -666,6 +553,7 @@ pub(super) fn schedule_rendezvous_offers(
                     root_key: &snapshot.root_key,
                     revocations: &snapshot.revocations,
                     page: &snapshot.page,
+                    blocks: &snapshot.blocks,
                 },
                 &expected,
                 offer.address,

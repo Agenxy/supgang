@@ -24,6 +24,7 @@ fn row(name: &str, byte: u8) -> PeerRow {
         node_id: node_id.to_string(),
         connected: None,
         connection: None,
+        blocked: false,
         status: "fresh".to_owned(),
         generation: 0,
         sequence: 1,

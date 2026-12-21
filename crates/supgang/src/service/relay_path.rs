@@ -75,6 +75,8 @@ struct Shared {
     root_key: VerifyingKey,
     state_directory: Arc<PathBuf>,
     held: tokio::sync::watch::Receiver<HeldGrants>,
+    /// Members refused here, as either end of a flow and as a relay.
+    blocks: super::blocks::Blocks,
     /// Verified, unrevoked members and their membership expiry, this
     /// computer included, refreshed from the state owner.
     members: Mutex<(BTreeMap<NodeId, u64>, Option<Instant>)>,
@@ -127,6 +129,7 @@ impl RelayPath {
         identity: &crate::storage::LocalIdentity,
         state_directory: Arc<PathBuf>,
         held: tokio::sync::watch::Receiver<HeldGrants>,
+        blocks: super::blocks::Blocks,
     ) -> Result<Self, ServiceError> {
         let socket = RelaySocket::new();
         let endpoint = Endpoint::new_with_abstract_socket(
@@ -136,7 +139,14 @@ impl RelayPath {
             Arc::new(quinn::TokioRuntime),
         )
         .map_err(TransportError::Endpoint)?;
-        Ok(Self::with_endpoint(socket, endpoint, identity, state_directory, held))
+        Ok(Self::with_endpoint(
+            socket,
+            endpoint,
+            identity,
+            state_directory,
+            held,
+            blocks,
+        ))
     }
 
     pub(super) fn with_endpoint(
@@ -145,6 +155,7 @@ impl RelayPath {
         identity: &crate::storage::LocalIdentity,
         state_directory: Arc<PathBuf>,
         held: tokio::sync::watch::Receiver<HeldGrants>,
+        blocks: super::blocks::Blocks,
     ) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -154,6 +165,7 @@ impl RelayPath {
                 root_key: identity.root_verifying_key,
                 state_directory,
                 held,
+                blocks,
                 members: Mutex::new((BTreeMap::new(), None)),
                 routes: Mutex::new(BTreeMap::new()),
                 budget: FlowBudget::new(),
@@ -224,9 +236,12 @@ impl RelayPath {
         *members = (standing, Some(now));
     }
 
+    /// A member's standing here. One the owner blocked has none, so it is
+    /// neither a relay nor either end of a flow, whatever it was granted.
     fn standing(&self, node: &NodeId) -> MemberStanding {
+        let blocked = self.shared.blocks.contains(node);
         MemberStanding {
-            membership_expires_at: lock(&self.shared.members).0.get(node).copied(),
+            membership_expires_at: lock(&self.shared.members).0.get(node).copied().filter(|_| !blocked),
             revoked: false,
         }
     }

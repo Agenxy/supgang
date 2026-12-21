@@ -429,5 +429,6 @@ pub(super) fn retire_unroutable(
     });
 }
 
+mod blocked;
 #[cfg(test)]
 mod tests;

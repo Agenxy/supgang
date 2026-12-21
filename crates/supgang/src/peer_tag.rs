@@ -31,6 +31,8 @@ const TEMPORARY_ATTEMPTS: usize = 8;
 const RESERVED_TAGS: &[&str] = &[
     "advertise",
     "anchor",
+    "block",
+    "blocked",
     "capabilities",
     "connect",
     "doctor",
@@ -69,6 +71,8 @@ const RESERVED_TAGS: &[&str] = &[
     "supervise",
     "tag",
     "tunnel-limits",
+    "tunnel-log",
+    "unblock",
     "untag",
     "unadvertise",
     "unexpose",

@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use quinn::Endpoint;
 
-use super::{LiveSessionState, OutboundDials, SessionTaskResult, recovery::recovery_candidates, spawn_dial};
+use super::{LiveSessionState, OutboundDials, SessionTaskResult, direct::spawn_dial, recovery::recovery_candidates};
 use crate::{
     identity::DeviceIdentity,
     ids::NodeId,
@@ -20,8 +20,8 @@ use crate::{
 };
 
 /// Starts every owed dial that is due, while the pending-session pool has
-/// room. A peer is eligible while it has no direct session, no replacement
-/// in progress and no dial in flight: a second dial would only spend the
+/// room. A peer is eligible while it is not blocked here and has no direct
+/// session, no replacement in progress and no dial in flight: a second dial would only spend the
 /// peer's per-source admission allowance on a duplicate session.
 pub(in crate::service) fn schedule_owed_peers(
     endpoint: &Endpoint,
@@ -35,10 +35,15 @@ pub(in crate::service) fn schedule_owed_peers(
     };
     let now = tokio::time::Instant::now();
     let networks = network::interface_networks().unwrap_or_default();
+    let blocks = live.blocks();
     let mut peers = BTreeMap::<NodeId, Vec<_>>::new();
     for hint in live.directory.dial_hints(unix_now) {
         let peer = hint.contact().endpoint.record.node_id;
-        if !live.replacements.contains_key(&peer) && !dials.dialing(&peer) && should_attempt_peer(live.active, peer) {
+        if !live.replacements.contains_key(&peer)
+            && !dials.dialing(&peer)
+            && !blocks.contains(&peer)
+            && should_attempt_peer(live.active, peer)
+        {
             peers.entry(peer).or_default().push(hint);
         }
     }

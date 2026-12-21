@@ -29,6 +29,7 @@ struct Peer {
     device: DeviceIdentity,
     contact: PeerContact,
     page: SyncPage,
+    blocks: super::super::blocks::Blocks,
 }
 
 impl Peer {
@@ -96,6 +97,7 @@ impl Peer {
             device,
             contact,
             page,
+            blocks: super::super::blocks::Blocks::default(),
         })
     }
 
@@ -106,6 +108,7 @@ impl Peer {
             root_key: root,
             revocations: &self.page.revocations,
             page: &self.page,
+            blocks: &self.blocks,
         }
     }
 
