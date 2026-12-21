@@ -152,8 +152,7 @@ fn require_unloaded(state_directory: &Path) -> Result<(), ServiceError> {
     }
     #[cfg(target_os = "linux")]
     {
-        let _any = state_directory;
-        return super::linux::require_unloaded();
+        return super::linux::require_unloaded(state_directory);
     }
     #[allow(unreachable_code)]
     Err(ServiceError::Unsupported)

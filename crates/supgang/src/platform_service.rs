@@ -489,7 +489,7 @@ mod linux {
     }
 
     /// Requires an installed unit that systemd is not running or about to run.
-    pub(super) fn require_unloaded() -> Result<(), ServiceError> {
+    pub(super) fn require_unloaded(_state_directory: &Path) -> Result<(), ServiceError> {
         if !validate_definition(&definition_path(false)?)? {
             return Err(ServiceError::NotInstalled);
         }
