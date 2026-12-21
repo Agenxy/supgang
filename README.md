@@ -763,6 +763,10 @@ refused. Repeat `--member` for each member that keeps access, and include this c
 is in `supgang status`. Naming only this computer keeps every other member out. The command shows the
 old and new lists and asks you to confirm. In a script, add `--accept-permanent-limit`.
 
+If the change is interrupted, run the same command again. The agent audit has a fixed size and keeps
+the room to finish. If it has no room for the change and one signature after it, the command says so
+and changes nothing.
+
 For an SSH login key held by another member computer, ask that computer to create it over
 the authenticated session. The target must be a non-root member with a fresh, durably cached
 contact for the requesting member. The private key stays in the target's vault; this command
@@ -795,7 +799,8 @@ different policy requires a new key and a reviewed consumer pin rotation, except
 list (`supgang vault limit-members`).
 It reserves the migration in the durable agent audit, reseals the original
 seed under the policy, and activates it only after the vault write succeeds.
-An interrupted entry cannot sign until an exact retry completes activation.
+An interrupted entry cannot sign until an exact retry completes activation, for which the audit
+keeps room. If the audit has no room for the migration and one signature after it, nothing changes.
 This is for agent-purpose keys; the launcher release key needs the separate
 phone assertion and consumer two-proof format before rotation.
 

@@ -139,7 +139,18 @@ supgang vault limit-members NAME --expect-fingerprint FINGERPRINT --member PEER.
   `limit-reserved`, the vault file is replaced, and the audit records `limit-activated`. It writes no
   other durable file.
 - **Interruptions.** Before the vault file is replaced, the old list stays in force. After that and
-  before activation, the key signs for nobody. Running the same command again finishes the change.
+  before activation, the key signs for nobody. Running the same command again finishes the change,
+  because the audit keeps room for the missing activation. If a member on the list has left the hive
+  since, a list without them finishes it instead. That is a new change, which the audit needs room for.
+- **Room in the audit.** The audit has a fixed size and is never emptied. Before anything is written,
+  and again under the vault lock, the command requires room for both records and for the two records of
+  one signature afterwards: a key that a full audit stops is no better than one stopped halfway.
+  Otherwise it says that the audit is full and changes nothing. A key that an unfinished change already
+  stopped needs only the room to finish. Sizes are those of the encoded records, and a record never
+  spans two segments. No append of any kind may use the last room for an activation that is still
+  missing, whether or not its writer holds the vault lock, so the promise also holds across a crash.
+  `migrate-agent-policy` follows the same rules, and remote key creation reserves both of its records.
+  An abandoned creation keeps the room for its one record.
 - **Older vault files.** Activation retires every earlier policy of the key in the audit. A vault
   file from before the change is refused for local and remote signing. The same command with the
   exact current list repairs it. `migrate-agent-policy` never gives such a key another policy.

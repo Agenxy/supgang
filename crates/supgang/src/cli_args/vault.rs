@@ -52,6 +52,8 @@ pub enum VaultCommand {
     /// service may be running or stopped. The new list must include this
     /// computer if it can use the key now, and naming only this computer keeps
     /// every other member out. It shows both lists and asks you to confirm.
+    /// If it is interrupted, run it again with the same list. It changes
+    /// nothing if the agent audit has no room for all of it.
     LimitMembers {
         /// Existing signing key with an agent policy.
         name: String,

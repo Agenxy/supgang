@@ -120,3 +120,29 @@ fn reservation_before_vault_save_can_be_resumed_without_a_second_creation() -> R
     sign(&path, &Software, "build", "build.stage", &[3; 32])?;
     Ok(())
 }
+
+#[test]
+fn a_migration_the_audit_cannot_take_whole_changes_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::vault::agent_audit::room_tests::{Written, bytes_for, fill};
+
+    let change = bytes_for(Written::Migration, "build", "build.stage")?;
+    let signature = bytes_for(Written::Signature, "build", "build.stage")?;
+    let needed = change.iter().chain(&signature).sum::<usize>();
+    let policy = AgentPolicy::new(vec!["build.stage".to_owned()], None)?;
+    for missing in [1, 0] {
+        let (_temporary, path) = state_directory()?;
+        let original = keygen(&path, &Software, "build", "")?;
+        fill(&path, needed - missing)?;
+        let before = fs::read(path.join(crate::vault::VAULT_FILE_NAME))?;
+        let result = migrate_agent_policy(&path, &Software, "build", &original.fingerprint, &policy);
+        if missing == 1 {
+            assert!(matches!(result, Err(VaultError::AgentAuditNoRoom)));
+            assert_eq!(fs::read(path.join(crate::vault::VAULT_FILE_NAME))?, before);
+        } else {
+            result?;
+        }
+        // Without a policy it needs no agent audit; with one it has the room.
+        sign(&path, &Software, "build", "build.stage", &[1; 32])?;
+    }
+    Ok(())
+}

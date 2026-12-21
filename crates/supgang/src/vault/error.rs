@@ -38,7 +38,7 @@ pub enum VaultError {
     AgentPolicyReplaced,
     /// A shorter member list was saved, but not activated.
     #[error(
-        "a change to the key's member list did not finish, so the key is refused; run the same supgang vault limit-members command again"
+        "a change to the key's member list did not finish, so the key is refused; run the same supgang vault limit-members command again, for which the audit keeps room"
     )]
     MemberLimitUnfinished,
     /// The key has no policy whose list could be shortened.
@@ -70,6 +70,11 @@ pub enum VaultError {
     /// All bounded agent audit segments are full.
     #[error("agent audit is full; signing is paused until a reviewed audit checkpoint can be installed")]
     AgentAuditFull,
+    /// The agent audit cannot take every record of a change.
+    #[error(
+        "the agent audit is full: it has no room for every record of this change and a signature after it, so nothing changed; it stays full until a reviewed audit checkpoint can be installed"
+    )]
+    AgentAuditNoRoom,
     /// Agent key creation reached an operational rolling-day limit.
     #[error("agent key creation reached its per-member or hive 24-hour limit")]
     AgentKeyCreationLimit,

@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use super::{
     AgentPolicy, Enclave, Kind, Lock, SealMetadata, VERSION, VaultError,
-    agent_audit::{self, KeyState},
+    agent_audit::{self, Change, KeyState},
     append_audit, load, open, save, seal_entry, signing, unix_now, validate_name,
 };
 use crate::ids::NodeId;
@@ -74,6 +74,16 @@ pub(super) fn migrate_with_authority(
     let state = creation_state(&directory, name, &policy_bytes, &public_key)?;
     if entry.policy.is_some() && state.is_none() || entry.policy.is_none() && state == Some(true) {
         return Err(VaultError::AgentAudit);
+    }
+
+    let change = match state {
+        None => Some(Change::Migration),
+        Some(false) => Some(Change::Activation),
+        Some(true) => None,
+    };
+    if let Some(change) = change {
+        let signs_in = if entry.policy.is_none() { policy.contexts() } else { &[] };
+        agent_audit::require_room(&directory, name, &public_key, change, signs_in)?;
     }
 
     // A legacy ciphertext is opened only after a durable, owner-only read

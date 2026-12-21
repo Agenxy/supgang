@@ -582,13 +582,11 @@ fn append(
     } else {
         MAX_SEGMENTS
     };
-    let (index, fresh) = match state.last {
-        None => (0, true),
-        Some(index) if index < segments && state.last_bytes + line.len() <= MAX_SEGMENT_BYTES => (index, false),
-        Some(index) if index + 1 < segments => (index + 1, true),
-        Some(_) => return Err(VaultError::AgentAuditFull),
-    };
-    let path = directory.join(segment_name(index));
+    let start = Position::of(&state);
+    let end = start.after(line.len(), segments).ok_or(VaultError::AgentAuditFull)?;
+    keep_for_activations(&state.keys, sequence, end)?;
+    let fresh = start.bytes == 0 || end.segment != start.segment;
+    let path = directory.join(segment_name(end.segment));
     if fresh {
         artifact::write_new(&path, &line, MAX_SEGMENT_BYTES).map_err(|_| VaultError::AgentAudit)?;
     } else {
@@ -616,12 +614,17 @@ fn append(
 /// vault lock through the later durable nonce reservation.
 mod key_state;
 mod operations;
+mod room;
 pub(super) use key_state::KeyState;
-use key_state::{KeyEvent, KeyRef, KeyStates};
+use key_state::{KeyEvent, KeyRef, KeyStates, Unfinished};
 pub(super) use operations::{
     create_activated, create_reserved, denied, ensure_activated, key_states, limit_activated, limit_reserved,
     policy_digest, preflight_creation_nonce, preflight_nonce, reserve_nonce, revoke_reserved, signed,
 };
+#[cfg(test)]
+pub(super) use room::tests as room_tests;
+pub(super) use room::{Change, require_room};
+use room::{Position, keep_for_activations};
 
 #[cfg(test)]
 mod tests;

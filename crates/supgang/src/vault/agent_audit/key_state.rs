@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::VaultError;
+use super::{Action, VaultError};
 
 /// Purpose, key fingerprint and policy digest, as the audit records them.
 pub(super) type KeyRef = (String, String, String);
@@ -27,6 +27,13 @@ pub(super) enum KeyEvent {
     LimitActivated(KeyRef),
 }
 
+/// A key whose change is reserved but not activated.
+pub(super) struct Unfinished<'a> {
+    pub(super) purpose: &'a str,
+    pub(super) fingerprint: &'a str,
+    pub(super) activation: Action,
+}
+
 /// Every policy the audit knows, by key.
 #[derive(Default)]
 pub(super) struct KeyStates(BTreeMap<KeyRef, KeyState>);
@@ -42,6 +49,33 @@ impl KeyStates {
             .iter()
             .filter(|(known, _)| same_key(known, key))
             .map(|(known, state)| (known.2.as_str(), *state))
+    }
+
+    /// Each key with a change that is reserved but not activated, and the
+    /// longest record that may still finish it. One activation finishes a key,
+    /// however many changes it has.
+    pub(super) fn unfinished(&self) -> Vec<Unfinished<'_>> {
+        let mut keys: Vec<Unfinished<'_>> = Vec::new();
+        for ((purpose, fingerprint, _), state) in &self.0 {
+            let activation = match state {
+                KeyState::CreationPending => Action::CreateActivated,
+                KeyState::LimitPending => Action::LimitActivated,
+                KeyState::Active | KeyState::Retired => continue,
+            };
+            match keys.last_mut() {
+                Some(last) if last.purpose == purpose && last.fingerprint == fingerprint => {
+                    if matches!(activation, Action::CreateActivated) {
+                        last.activation = activation;
+                    }
+                }
+                _ => keys.push(Unfinished {
+                    purpose,
+                    fingerprint,
+                    activation,
+                }),
+            }
+        }
+        keys
     }
 
     /// Applies one event, or refuses one that cannot follow what came before.

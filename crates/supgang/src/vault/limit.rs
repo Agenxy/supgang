@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use super::{
     AgentPolicy, Document, Enclave, Entry, Kind, Lock, SealMetadata, VERSION, VaultError,
-    agent_audit::{self, KeyState},
+    agent_audit::{self, Change, KeyState},
     append_audit, load, open, save, seal_entry, signing, validate_name,
 };
 use crate::{ids::NodeId, storage::validate_directory};
@@ -74,8 +74,8 @@ impl MemberLimit {
 /// # Errors
 /// Refuses a wrong fingerprint, a key without an agent policy, a list that
 /// adds a member, leaves out this computer, is empty or names someone who is
-/// not a current member, a computer without the hive root, and an unusable
-/// vault or audit.
+/// not a current member, a computer without the hive root, an unusable vault
+/// or audit, and an audit without room for the change and a signature after it.
 pub fn preview_member_limit(
     state_directory: &Path,
     name: &str,
@@ -102,7 +102,7 @@ pub fn preview_member_limit(
 /// The key pair, contexts, name and note stay; there is no way back to a longer
 /// list. A change interrupted before the vault is written leaves the key as it
 /// was. One interrupted later leaves it unusable for everyone, until the same
-/// change is run again.
+/// change is run again. The audit keeps the room to finish it.
 ///
 /// # Errors
 /// Refuses if anything the owner confirmed has changed since, and fails as
@@ -221,6 +221,21 @@ fn plan(
         }
         _ => return Err(VaultError::AgentAudit),
     };
+    // A key that signs now must still sign afterwards. One that an unfinished
+    // change stopped only needs that change finished.
+    let signs_in = match state(current_bytes) {
+        Some(KeyState::Active) => limited.contexts(),
+        _ => &[],
+    };
+    match step {
+        Step::Nothing | Step::Restore => {}
+        Step::Reseal { reserved: false } => {
+            agent_audit::require_room(directory, &entry.name, &public_key, Change::Limit, signs_in)?;
+        }
+        Step::Reseal { reserved: true } | Step::Activate => {
+            agent_audit::require_room(directory, &entry.name, &public_key, Change::Activation, signs_in)?;
+        }
+    }
     Ok(MemberLimit {
         name: entry.name.clone(),
         identity: signing::SigningPublic {

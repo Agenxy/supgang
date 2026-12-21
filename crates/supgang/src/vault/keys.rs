@@ -245,7 +245,11 @@ fn generate_with_policy(
             &public_key,
             has_agent_key,
             agent.nonce,
-        )?;
+        )
+        .map_err(|error| match error {
+            VaultError::AgentAuditFull => VaultError::AgentAuditNoRoom,
+            other => other,
+        })?;
         (agent.authorize)()?;
     }
     save(&directory, &document)?;

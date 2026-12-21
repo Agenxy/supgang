@@ -21,6 +21,8 @@ use crate::{
     },
 };
 
+mod room;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const LOG: &str = "vault-agent-audit-0000.log";
