@@ -118,12 +118,14 @@ pub(super) fn echoes(stream: &mut UnixStream) -> bool {
 /// Whether the far end of an open tunnel ends within the prompt bound.
 pub(super) fn ends(stream: &mut UnixStream) -> bool {
     let mut byte = [0_u8; 1];
-    stream.set_read_timeout(Some(PROMPT)).is_ok()
-        && match stream.read(&mut byte) {
-            Ok(count) => count == 0,
-            Err(error) => !matches!(
-                error.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            ),
-        }
+    // macOS refuses to set an option on a socket whose far end already
+    // closed; the read then returns at once and needs no timeout.
+    let _far_end_open = stream.set_read_timeout(Some(PROMPT));
+    match stream.read(&mut byte) {
+        Ok(count) => count == 0,
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+    }
 }

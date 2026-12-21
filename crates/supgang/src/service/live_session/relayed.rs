@@ -61,6 +61,7 @@ fn schedule_relayed_peer(
                     root_key: &snapshot.root_key,
                     revocations: &snapshot.revocations,
                     page: &snapshot.page,
+                    blocks: &snapshot.blocks,
                 };
                 let dialed = dial_addresses(path.endpoint(), &authentication, &expected, &[address]).await;
                 if let Some((_, connection)) = &dialed {

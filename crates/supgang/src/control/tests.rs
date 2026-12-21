@@ -35,6 +35,15 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
             replace: true,
         },
         ControlRequest::GangNameRemove(crate::gang_name::GangName::parse("office-mac")?),
+        ControlRequest::Block {
+            target: NodeId::from_bytes([12_u8; 32]),
+            blocked: true,
+        },
+        ControlRequest::Block {
+            target: NodeId::from_bytes([12_u8; 32]),
+            blocked: false,
+        },
+        ControlRequest::BlockedMembers,
     ] {
         let encoded = encode_request(request.clone());
         assert_eq!(decode_request(&encoded)?, request);
@@ -50,6 +59,13 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
     let mut trailing = encode_request(ControlRequest::Status);
     trailing.push(0);
     assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
+    // Only 0 and 1 say whether a member is to be blocked.
+    let mut undecided = encode_request(ControlRequest::Block {
+        target: NodeId::from_bytes([12_u8; 32]),
+        blocked: true,
+    });
+    *undecided.last_mut().ok_or("empty request")? = 2;
+    assert!(matches!(decode_request(&undecided), Err(ControlError::InvalidRequest)));
     // A gang name on the control socket must already be canonical.
     let mut uppercase = encode_request(ControlRequest::GangNameRemove(crate::gang_name::GangName::parse(
         "nas",

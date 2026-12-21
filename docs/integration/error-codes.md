@@ -42,6 +42,7 @@ computer's own state.
 | `selector_ambiguous` | Several computers match the selector. Use a gang name, tag, fingerprint, or node ID. |
 | `selector_invalid` | The selector is not 2 through 63 ASCII characters or a full node ID. |
 | `peer_revoked` | The selected computer, or the computer a gang name is bound to, is revoked. |
+| `peer_blocked` | The owner blocked the selected computer on this one (`supgang block`). Given by `connect`, `agent sign`, `agent keygen` and `update`; `resolve` and `peers` still answer for a blocked member. |
 | `gang_name_removed` | The selector is a gang name the owner removed. Supgang refuses it rather than matching another computer's name or tag. |
 | `peer_record_unavailable` | The computer is known, but has no fresh, non-conflicted signed record. |
 
@@ -101,7 +102,7 @@ not be served from a cache either.
 The owner-only control socket (`control.sock` in the state directory) carries its own `code`
 on error replies, documented in `ErrorCode` in `crates/supgang/src/control.rs`. Its tunnel
 refusal codes are unchanged, and the stream reply a consumer reads after a `connect` request
-keeps them: `not_connected`, `session_failed`, `authorization_lapsed`, `peer_at_capacity`,
+keeps them: `not_connected`, `peer_blocked`, `session_failed`, `authorization_lapsed`, `peer_at_capacity`,
 `peer_full`, `runtime_full`, `refused`, `upstream_unavailable`, `invalid_name` and `revoked`.
 The CLI envelope names `not_connected` as `peer_not_connected` and `revoked` as
 `peer_revoked`.

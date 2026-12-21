@@ -21,8 +21,8 @@ use crate::{cli_peer, ids::NodeId, storage, tunnel_policy::ExposureSnapshot};
 mod messages;
 mod runtime;
 pub use messages::{
-    LEGACY_SETUP_FAILED, PEER_AT_CAPACITY, PEER_AUTHORIZATION_LAPSED, PEER_NOT_CONNECTED, PEER_NOT_YET_CONNECTED,
-    PEER_SESSION_FAILED, PEER_UPSTREAM_UNAVAILABLE,
+    BLOCK_SELF, LEGACY_SETUP_FAILED, PEER_AT_CAPACITY, PEER_AUTHORIZATION_LAPSED, PEER_BLOCKED, PEER_NOT_CONNECTED,
+    PEER_NOT_YET_CONNECTED, PEER_SESSION_FAILED, PEER_UPSTREAM_UNAVAILABLE,
 };
 pub use runtime::{ConnectionEvent, ControlStatus, RelayRequesterCount, RelayRuntime};
 
@@ -64,6 +64,8 @@ const REQUEST_IMPORT: u8 = 23;
 const REQUEST_NAME_SET: u8 = 24;
 const REQUEST_ADVERTISE: u8 = 25;
 const REQUEST_UNADVERTISE: u8 = 26;
+const REQUEST_BLOCK: u8 = 27;
+const REQUEST_BLOCKED_MEMBERS: u8 = 28;
 /// Largest request frame: a root operation carries at most a signed contact.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -127,6 +129,10 @@ pub enum ControlRequest {
     Resolve(NodeId),
     /// Root-revoke exactly one stable peer identity.
     Revoke(NodeId),
+    /// Refuse one member on this computer only, or admit it again (ADR 0018).
+    Block { target: NodeId, blocked: bool },
+    /// Read the members blocked on this computer.
+    BlockedMembers,
     /// Root-grant or remove one member's relay role (ADR 0016).
     Relay(crate::relay_grant::GrantRequest),
     /// Read this computer's live relay counters (ADR 0016).
@@ -274,6 +280,17 @@ pub enum ControlReply {
         /// Whether this request advanced the root snapshot.
         changed: bool,
     },
+    /// Whether a member is blocked on this computer after an owner change.
+    BlockChanged {
+        node_id: String,
+        blocked: bool,
+        /// Whether this request changed anything.
+        changed: bool,
+    },
+    /// The members blocked on this computer.
+    BlockedMembers {
+        members: Vec<crate::member_block::BlockedMember>,
+    },
     /// This computer's live relay counters.
     RelayRuntime {
         /// Counters and state at the time of the read.
@@ -380,6 +397,8 @@ pub enum ErrorCode {
     AuthorizationLapsed,
     /// The peer is revoked; final.
     Revoked,
+    /// The owner blocked the peer on this computer; final until unblocked.
+    PeerBlocked,
     /// The peer refused the named service; final until its exposure changes.
     Refused,
     /// The peer exposes the service but its loopback server did not accept

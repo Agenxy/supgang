@@ -97,6 +97,9 @@ impl RelayPath {
             Err(RelayStatus::DisabledLocally)
         } else if target == requester || target == local {
             Err(RelayStatus::InvalidTarget)
+        } else if self.shared.blocks.contains(&target) || self.shared.blocks.contains(&requester) {
+            // Says nothing about the block to a member it does not concern.
+            Err(RelayStatus::TargetNotConnected)
         } else if !self.is_member(&target, now) {
             Err(RelayStatus::NotMember)
         } else {

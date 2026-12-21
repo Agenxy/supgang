@@ -176,6 +176,7 @@ pub fn peers_read_only(state_directory: &Path) -> Result<PeersOutput, String> {
     .map_err(|error| error.to_string())?;
     let mut result = peers_from_directory(&directory, &root_key, unix_time()?, this_computer);
     apply_tags(state_directory, &mut result)?;
+    apply_blocks(&crate::member_block::load(state_directory)?, &mut result);
     apply_gang_names(&book_from_state(&local_state), &mut result);
     Ok(result)
 }
@@ -257,6 +258,7 @@ fn peer_rows_from_directory(directory: &PeerDirectory, root_key: &VerifyingKey, 
                 node_id: node_id.to_string(),
                 connected: None,
                 connection: None,
+                blocked: false,
                 status: status.to_owned(),
                 generation: record.generation,
                 sequence: record.sequence,
@@ -293,6 +295,7 @@ pub fn running_local_row(contact: &PeerContact, directory: &PeerDirectory, now: 
         node_id: record.node_id.to_string(),
         connected: Some(true),
         connection: None,
+        blocked: false,
         status: "running".to_owned(),
         generation: record.generation,
         sequence: record.sequence,
@@ -440,6 +443,13 @@ pub fn apply_gang_names(book: &GangNameBook, result: &mut PeersOutput) {
     }
 }
 
+/// Marks the members this computer's owner blocked here.
+pub fn apply_blocks(blocked: &crate::member_block::BlockedMembers, result: &mut PeersOutput) {
+    for row in &mut result.peers {
+        row.blocked = NodeId::from_str(&row.node_id).is_ok_and(|node| blocked.contains(&node));
+    }
+}
+
 /// Applies owner-assigned gang names to peer rows.
 pub fn apply_gang_names_to_rows(book: &GangNameBook, rows: &mut [PeerRow]) {
     for row in rows {
@@ -504,6 +514,7 @@ fn stopped_local_row_with_name(
         node_id: node_id.to_string(),
         connected: None,
         connection: None,
+        blocked: false,
         status: "stopped".to_owned(),
         generation: local_state.generation(),
         sequence: local_state.sequence(),

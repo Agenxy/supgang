@@ -37,6 +37,8 @@ pub enum ErrorClass {
     SelectorInvalid,
     /// The selected computer is revoked.
     PeerRevoked,
+    /// The owner blocked the selected computer on this one.
+    PeerBlocked,
     /// The selector is a gang name the owner removed.
     GangNameRemoved,
     /// The computer is known but has no fresh, non-conflicted signed record.
@@ -86,6 +88,7 @@ impl ErrorClass {
             ErrorCode::NotConnected => Self::PeerNotConnected,
             ErrorCode::AuthorizationLapsed => Self::AuthorizationLapsed,
             ErrorCode::Revoked => Self::PeerRevoked,
+            ErrorCode::PeerBlocked => Self::PeerBlocked,
             ErrorCode::Refused => Self::Refused,
             ErrorCode::UpstreamUnavailable => Self::UpstreamUnavailable,
             ErrorCode::InvalidName => Self::InvalidName,

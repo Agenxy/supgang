@@ -60,6 +60,7 @@ struct SessionSnapshot {
     revocations: SignedRevocationList,
     local_contact: PeerContact,
     page: SyncPage,
+    blocks: super::blocks::Blocks,
     /// The connection registered for each peer when the session began, so an
     /// authenticated replacement over a new path can test whether it is gone.
     registered: BTreeMap<NodeId, Connection>,
@@ -137,6 +138,20 @@ pub(super) struct RememberedPeerSchedule {
 }
 
 impl LiveSessionState<'_> {
+    fn blocks(&self) -> super::blocks::Blocks {
+        self.update
+            .map_or_else(super::blocks::Blocks::default, |update| update.blocks.clone())
+    }
+
+    /// Whether the peer may have no session here, and why it is told so.
+    fn refused(&self, peer: &NodeId) -> Option<&'static [u8]> {
+        if self.local_state.revocations().contains(peer) {
+            return Some(b"peer revoked");
+        }
+        // A blocked member hears what any failed authentication says.
+        self.blocks().contains(peer).then_some(b"authentication failed")
+    }
+
     fn snapshot(&self, device: &Arc<DeviceIdentity>) -> SessionSnapshot {
         SessionSnapshot {
             device: Arc::clone(device),
@@ -144,6 +159,7 @@ impl LiveSessionState<'_> {
             revocations: self.local_state.revocations().clone(),
             local_contact: self.local_contact.clone(),
             page: self.page_sender.borrow().clone(),
+            blocks: self.blocks(),
             registered: self
                 .active
                 .iter()
@@ -161,8 +177,8 @@ impl LiveSessionState<'_> {
         superseded: Option<super::liveness::Superseded>,
         registered_old: Option<(usize, bool)>,
     ) -> Result<(), ServiceError> {
-        if self.local_state.revocations().contains(&exchange.peer) {
-            connection.close(3_u8.into(), b"peer revoked");
+        if let Some(reason) = self.refused(&exchange.peer) {
+            connection.close(3_u8.into(), reason);
             return Ok(());
         }
         let now = unix_time()?;
@@ -256,9 +272,12 @@ impl LiveSessionState<'_> {
         let root = self.local_state.identity().root_verifying_key;
         let local = self.local_node;
         let retry_interval = self.config.retry_interval;
+        let blocks = self.blocks();
         self.replacement_tasks.spawn(async move {
-            let deferred =
-                super::replacement_proof::prove(&connection, local, peer, &page, &root, retry_interval).await;
+            let deferred = tokio::select! {
+                proved = super::replacement_proof::prove(&connection, local, peer, &page, &root, retry_interval) => proved,
+                () = blocks.until_blocked(&peer) => None,
+            };
             ReplacementResult {
                 connection,
                 exchange,
@@ -278,8 +297,8 @@ impl LiveSessionState<'_> {
         superseded: Option<usize>,
         deferred: VecDeque<super::replacement_proof::DeferredStream>,
     ) -> Result<(), ServiceError> {
-        if self.local_state.revocations().contains(&exchange.peer) {
-            connection.close(3_u8.into(), b"peer revoked");
+        if let Some(reason) = self.refused(&exchange.peer) {
+            connection.close(3_u8.into(), reason);
             return Ok(());
         }
         let now = unix_time()?;
@@ -426,10 +445,11 @@ fn schedule_direct_peer(
     let now = tokio::time::Instant::now();
     let unix_now = unix_time().ok()?;
     let networks = network::interface_networks().unwrap_or_default();
+    let blocks = live.blocks();
     let mut peers = BTreeMap::<NodeId, Vec<_>>::new();
     for hint in live.directory.dial_hints(unix_now) {
         let peer = hint.contact().endpoint.record.node_id;
-        if live.replacements.contains_key(&peer) {
+        if live.replacements.contains_key(&peer) || blocks.contains(&peer) {
             continue;
         }
         let wants_on_link = super::retry_schedule::wants_on_link_path(live.active, peer, &networks);
@@ -524,6 +544,7 @@ fn schedule_direct_peer(
                 root_key: &snapshot.root_key,
                 revocations: &snapshot.revocations,
                 page: &snapshot.page,
+                blocks: &snapshot.blocks,
             },
             &candidates,
             capped_address,
@@ -598,6 +619,7 @@ pub(super) fn schedule_incoming_peer(
                             root_key: &snapshot.root_key,
                             revocations: &snapshot.revocations,
                             page: &snapshot.page,
+                            blocks: &snapshot.blocks,
                         },
                     ),
                 )
@@ -634,6 +656,7 @@ pub(super) fn schedule_rendezvous_offers(
         if tasks.len() >= super::MAX_PENDING_SESSIONS
             || offer.target == live.local_node
             || live.active.contains_key(&offer.target)
+            || live.blocks().contains(&offer.target)
             || !live.active.contains_key(&offer.introducer)
             || !scheduled.insert((offer.target, offer.rendezvous_id))
         {
@@ -653,6 +676,7 @@ pub(super) fn schedule_rendezvous_offers(
                     root_key: &snapshot.root_key,
                     revocations: &snapshot.revocations,
                     page: &snapshot.page,
+                    blocks: &snapshot.blocks,
                 },
                 &expected,
                 offer.address,

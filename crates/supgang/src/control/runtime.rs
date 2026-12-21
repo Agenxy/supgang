@@ -52,6 +52,9 @@ pub struct ControlStatus {
     /// The most recent connections made and ended, oldest first; bounded.
     #[serde(default)]
     pub recent_connections: Vec<ConnectionEvent>,
+    /// Members the owner blocked on this computer, by node identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_members: Vec<String>,
     /// Advisory release awareness from live authenticated peers; never triggers an update.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_notice: Option<crate::release::UpdateNotice>,

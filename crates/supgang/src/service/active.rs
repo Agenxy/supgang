@@ -411,6 +411,7 @@ pub(super) fn retire_unroutable(
     });
 }
 
+mod blocked;
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeMap, net::SocketAddr, time::Duration};

@@ -35,6 +35,8 @@ struct StatusOutput {
     connection_recovery: Option<String>,
     mode: Option<String>,
     recent_connections: Option<Vec<crate::control::ConnectionEvent>>,
+    /// Members the owner blocked on this computer, by node identity.
+    blocked_members: Vec<String>,
 }
 
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
@@ -44,7 +46,7 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
                 &value.name,
                 &value.hive_id,
                 &value.node_id,
-                Some(&value),
+                RuntimeView::Running(&value),
                 json,
                 output,
                 error,
@@ -57,6 +59,10 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
     }
     match state::open_read_only(state_directory) {
         Ok(state) => {
+            let blocked = match crate::member_block::load(state_directory) {
+                Ok(blocked) => blocked.node_ids(),
+                Err(message) => return render_error(json, &message, output, error),
+            };
             let node_id = state.identity().device.node_id();
             let name = match crate::profile::load(state_directory) {
                 Ok(name) => name,
@@ -66,7 +72,7 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
                 name.as_str(),
                 &state.identity().hive_id.to_string(),
                 &node_id.to_string(),
-                None,
+                RuntimeView::Stopped { blocked },
                 json,
                 output,
                 error,
@@ -76,15 +82,25 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
     }
 }
 
+/// What is known of the service: its own report, or what its saved state says.
+enum RuntimeView<'a> {
+    Running(&'a ControlStatus),
+    Stopped { blocked: Vec<String> },
+}
+
 fn render_status(
     name: &str,
     hive_id: &str,
     node_id: &str,
-    runtime: Option<&ControlStatus>,
+    view: RuntimeView<'_>,
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
+    let (runtime, blocked_members) = match view {
+        RuntimeView::Running(value) => (Some(value), value.blocked_members.clone()),
+        RuntimeView::Stopped { blocked } => (None, blocked),
+    };
     let result = StatusOutput {
         schema: "supgang.status/v4",
         status: "ok",
@@ -106,6 +122,7 @@ fn render_status(
         connection_recovery: runtime.map(|value| value.connection_recovery.clone()),
         mode: runtime.map(|value| value.mode.clone()),
         recent_connections: runtime.map(|value| value.recent_connections.clone()),
+        blocked_members,
     };
     if json {
         render_json(&result, output, error)
@@ -173,6 +190,16 @@ fn render_status_human(result: &StatusOutput, output: &mut dyn Write) -> ExitCod
             )
             .is_err()
         })
+    {
+        return ExitCode::from(EXIT_FAILURE);
+    }
+    if !result.blocked_members.is_empty()
+        && writeln!(
+            output,
+            "Blocked on this computer: {} (supgang blocked)",
+            result.blocked_members.len()
+        )
+        .is_err()
     {
         return ExitCode::from(EXIT_FAILURE);
     }

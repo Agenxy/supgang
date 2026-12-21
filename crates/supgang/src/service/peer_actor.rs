@@ -80,6 +80,8 @@ pub(super) struct PeerUpdateContext {
     /// This member's current root-signed gang-name map, announced and served
     /// on every session.
     pub(super) gang_names: Option<Arc<tokio::sync::watch::Sender<super::gang_names::GangNameShare>>>,
+    /// Members the owner refuses on this computer (ADR 0018).
+    pub(super) blocks: super::blocks::Blocks,
 }
 
 impl PeerUpdateContext {
@@ -96,6 +98,7 @@ impl PeerUpdateContext {
             relay_grants: None,
             relay: None,
             gang_names: None,
+            blocks: super::blocks::Blocks::default(),
         }
     }
 }
@@ -263,6 +266,11 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
                 let Ok((kind, mut send, mut receive)) = accepted else {
                     return b"peer stream acceptance ended";
                 };
+                // Blocking a member ends its session; this holds for every
+                // stream kind even if one was accepted just before.
+                if update.as_ref().is_some_and(|context| context.blocks.contains(&peer)) {
+                    return b"session authorization lapsed";
+                }
                 match kind {
                     StreamKind::Sync if !initiator => {
                         let page = pages.borrow().clone();

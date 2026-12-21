@@ -29,6 +29,8 @@ pub(super) struct McpStatusOutput {
     member_count: usize,
     event_count: usize,
     update_notice: Option<crate::release::UpdateNotice>,
+    /// Members the owner blocked on this computer, by node identity.
+    blocked_members: Vec<String>,
 }
 
 pub(super) fn fleet_data(state_directory: &Path) -> Result<cli_peer::PeersOutput, String> {
@@ -72,6 +74,7 @@ pub(super) fn status_data(state_directory: &Path) -> Result<McpStatusOutput, Str
         member_count: local.member_count(),
         event_count: local.event_count(),
         update_notice: None,
+        blocked_members: crate::member_block::load(state_directory)?.node_ids(),
     })
 }
 
@@ -98,6 +101,7 @@ fn running_status(value: ControlStatus) -> McpStatusOutput {
         member_count: value.member_count,
         event_count: value.event_count,
         update_notice: value.update_notice,
+        blocked_members: value.blocked_members,
     }
 }
 

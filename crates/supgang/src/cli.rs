@@ -264,6 +264,13 @@ where
             Err(message) => render_error(cli.json, &message, output, error),
         },
         Some(Command::Revoke { node_id }) => cli_control::revoke(&state_directory, node_id, cli.json, output, error),
+        Some(Command::Block { peer }) => {
+            crate::cli_block::change(&state_directory, &peer, true, cli.json, output, error)
+        }
+        Some(Command::Unblock { peer }) => {
+            crate::cli_block::change(&state_directory, &peer, false, cli.json, output, error)
+        }
+        Some(Command::Blocked) => crate::cli_block::list(&state_directory, cli.json, output, error),
         Some(Command::Peers { all }) => cli_control::peers(&state_directory, cli.json, all, output, error),
         Some(Command::Resolve { peer }) => cli_control::resolve(&state_directory, &peer, cli.json, output, error),
         Some(Command::GangName { command }) => match command {

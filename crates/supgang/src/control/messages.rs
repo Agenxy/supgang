@@ -8,6 +8,10 @@ pub const PEER_NOT_YET_CONNECTED: &str =
     "the peer is not yet connected; Supgang dials it at its next retry round. Retry shortly, or check `supgang peers`";
 pub const PEER_AUTHORIZATION_LAPSED: &str = "the peer's session authorization has lapsed; Supgang renews it on its next contact. Retry shortly, or check `supgang peers`";
 pub const PEER_SESSION_FAILED: &str = "the session to the peer failed during tunnel setup; Supgang reconnects on its own. Retry shortly, or check `supgang peers`";
+/// Every computer must be able to reach itself.
+pub const BLOCK_SELF: &str = "a computer cannot block itself";
+/// The owner of this computer blocked the member here (ADR 0018).
+pub const PEER_BLOCKED: &str = "the peer is blocked on this computer; `supgang unblock` admits it again";
 /// Immediate refusal when the remote peer has no free per-peer or total tunnel slot.
 pub const PEER_AT_CAPACITY: &str =
     "the peer has reached its tunnel limit; close idle sessions or raise its limit with `supgang tunnel-limits`";

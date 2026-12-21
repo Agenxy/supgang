@@ -15,6 +15,7 @@ struct LoopState {
     updates: UpdateDeliveryQueue,
     tunnels: super::super::tunnel::TunnelRuntime,
     relay_grants: super::super::relay_grants::RelayGrantRuntime,
+    blocks: super::super::blocks::Blocks,
     config: super::super::ServiceConfig,
     transport_identity: crate::transport::TransportIdentity,
     tunnel_tasks: tokio::task::JoinSet<()>,
@@ -50,6 +51,7 @@ impl LoopState {
             updates: UpdateDeliveryQueue::open(path, 50)?,
             tunnels: super::super::tunnel::TunnelRuntime::new(path)?,
             relay_grants,
+            blocks: super::super::blocks::Blocks::default(),
             config: super::super::ServiceConfig::new(
                 PeerName::new("Test")?,
                 "127.0.0.1:44330".parse()?,
@@ -99,6 +101,7 @@ impl LoopState {
                 local_contact: &mut self.contact,
                 router_mapping: RouterMappingStatus::Disabled,
                 anchor_mode: false,
+                blocks: &self.blocks,
                 tunnels: &self.tunnels,
                 relay_grants: &self.relay_grants,
                 relay_path: None,

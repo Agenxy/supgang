@@ -128,6 +128,7 @@ async fn outbound_session(
     )
     .await
     .map_err(|_| ())?;
+    authentication.admit(&authenticated)?;
     let synchronized = sync::exchange_outbound(connection, authentication.page)
         .await
         .map_err(|_| ())?;
@@ -164,6 +165,7 @@ pub(super) async fn inbound_session(
     )
     .await
     .map_err(|_| ())?;
+    authentication.admit(&authenticated)?;
     let synchronized = sync::exchange_inbound(connection, authentication.page)
         .await
         .map_err(|_| ())?;
@@ -202,6 +204,16 @@ pub(super) struct SessionAuthentication<'a> {
     pub(super) root_key: &'a ed25519_dalek::VerifyingKey,
     pub(super) revocations: &'a crate::revocation::SignedRevocationList,
     pub(super) page: &'a SyncPage,
+    pub(super) blocks: &'a super::blocks::Blocks,
+}
+
+impl SessionAuthentication<'_> {
+    /// Refuses a member the owner blocked here as soon as its identity is
+    /// proved, before any state is exchanged with it.
+    fn admit(&self, authenticated: &session::AuthenticatedPeer) -> Result<(), ()> {
+        let peer = authenticated.contact.endpoint.record.node_id;
+        if self.blocks.contains(&peer) { Err(()) } else { Ok(()) }
+    }
 }
 
 #[cfg(test)]

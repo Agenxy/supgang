@@ -255,6 +255,20 @@ impl DrainingConnections {
         });
     }
 
+    /// Ends every connection still held for a member the owner just blocked.
+    pub(super) fn end_blocked(&mut self, peer: NodeId) {
+        self.superseded.retain(|held| {
+            let blocked = held.peer == peer;
+            if blocked {
+                held.connection.end_blocked();
+            }
+            !blocked
+        });
+        if let Some(drain) = self.slots.remove(&peer) {
+            drain.connection.end_blocked();
+        }
+    }
+
     pub(super) fn bound_wait(&self, wait: Duration) -> Duration {
         if self.slots.is_empty() && self.superseded.is_empty() {
             wait

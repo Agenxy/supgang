@@ -22,6 +22,7 @@ use crate::{
     error_class::{CommandError, ErrorClass},
     gang_name::GangNameBook,
     ids::NodeId,
+    member_block::BlockedMembers,
     peer_directory::PeerDirectory,
     release::ReleaseIdentity,
     router_mapping::RouterMappingStatus,
@@ -55,6 +56,7 @@ pub(in crate::service) struct ControlSnapshot {
     connections: BTreeMap<NodeId, ConnectionView>,
     recent_connections: Vec<ConnectionEvent>,
     exposures: ExposureView,
+    blocked: BlockedMembers,
     relay_path: Option<RelayPath>,
     gang_names: Arc<GangNameBook>,
     revocation_serial: u64,
@@ -72,6 +74,7 @@ pub(in crate::service) struct SnapshotSource<'a> {
     pub(in crate::service) anchor_mode: bool,
     pub(in crate::service) router_mapping: RouterMappingStatus,
     pub(in crate::service) exposures: ExposureView,
+    pub(in crate::service) blocked: BlockedMembers,
     pub(in crate::service) recent_connections: Vec<ConnectionEvent>,
     pub(in crate::service) relay_path: Option<&'a RelayPath>,
 }
@@ -119,6 +122,7 @@ impl ControlPublisher {
                 .collect(),
             recent_connections: source.recent_connections,
             exposures: source.exposures,
+            blocked: source.blocked,
             relay_path: source.relay_path.cloned(),
             gang_names,
             revocation_serial: source.local_state.revocations().list.serial,
@@ -158,6 +162,9 @@ impl ControlSnapshot {
             ControlRequest::Exposures => self.exposures.reply(),
             ControlRequest::GangNames => ControlReply::GangNames {
                 value: cli_peer::gang_names_output(&self.gang_names),
+            },
+            ControlRequest::BlockedMembers => ControlReply::BlockedMembers {
+                members: self.blocked.entries(),
             },
             ControlRequest::Status => self.status(),
             ControlRequest::Peers => self.peers(),
@@ -211,6 +218,7 @@ impl ControlSnapshot {
                 member_count: self.member_count,
                 event_count: self.event_count,
                 recent_connections: self.recent_connections.clone(),
+                blocked_members: self.blocked.node_ids(),
                 update_notice: current_update_notice(&self.release_identity, &self.connections, &self.directory, now),
             },
         }
@@ -264,6 +272,7 @@ impl ControlSnapshot {
             });
         }
         value.update_notice = current_update_notice(&self.release_identity, &self.connections, directory, now);
+        cli_peer::apply_blocks(&self.blocked, &mut value);
         cli_peer::apply_gang_names(&self.gang_names, &mut value);
         ControlReply::Peers { value }
     }
