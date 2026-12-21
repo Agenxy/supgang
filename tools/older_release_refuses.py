@@ -150,7 +150,9 @@ def main() -> int:
         version = subprocess.run([binary, "--version"], check=True, capture_output=True, timeout=COMMAND_SECONDS)
         print(f"{binary}: {version.stdout.decode().strip()}", flush=True)
     try:
-        with tempfile.TemporaryDirectory(prefix="older-") as directory:
+        # Supgang refuses state below a directory that others can write to, as
+        # the system's temporary directory is.
+        with tempfile.TemporaryDirectory(prefix=".older-release-", dir=Path.home()) as directory:
             prove(Path(directory).resolve(), old, new)
     except (Failure, subprocess.TimeoutExpired) as failure:
         print(f"FAILED: {failure}", file=sys.stderr)
