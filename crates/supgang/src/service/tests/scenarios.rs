@@ -65,10 +65,7 @@ fn a_live_but_degraded_ipv6_path_moves_to_clean_ipv4() -> Result<(), Error> {
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
     world.network.move_host(laptop.host, Some(away))?;
-    eventually(ROAMING, || {
-        Ok(connection(laptop, solis.node)?.filter(SocketAddr::is_ipv6))
-    })?
-    .ok_or("the laptop did not establish the initial IPv6 session")?;
+    departed_home::wait_cellular_ipv6(&world)?;
     let mut master = open_tunnel(laptop, solis.node, "ssh").map_err(|e| format!("{e}; {}", world.fleet.histories()))?;
     master
         .write_all(b"before")
@@ -142,18 +139,7 @@ fn asymmetric_rtt_rejection_preserves_the_old_tunnel_without_redial_loop() -> Re
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
     world.network.move_host(laptop.host, Some(away))?;
-    eventually(ROAMING, || {
-        let local = connection(laptop, solis.node)?;
-        let remote = connection(solis, laptop.node)?;
-        // The old home-LAN IPv6 session can still be reported on both ends
-        // just after the move. Solis must observe the laptop's new cellular
-        // source address before this scenario opens its first tunnel.
-        let cellular_source = remote.is_some_and(|address| {
-            matches!(address.ip(), IpAddr::V6(source) if source.segments().get(..4) == CELLULAR_PREFIX.segments().get(..4))
-        });
-        Ok(local.filter(|address| address.is_ipv6() && cellular_source))
-    })?
-    .ok_or("both peers did not establish the initial cellular IPv6 session")?;
+    departed_home::wait_cellular_ipv6(&world)?;
     let mut master = open_tunnel(laptop, solis.node, "ssh")
         .map_err(|error| format!("initial tunnel setup before RTT impairment: {error}"))?;
     master.write_all(b"before")?;
@@ -308,6 +294,10 @@ fn travel(world: &World, spec: SiteSpec) -> Result<(), Error> {
         if connection(laptop, solis.node)?.is_none_or(|path| path != before) {
             return Ok(Some(()));
         }
+        // A home session over global IPv6 may instead be carried to cellular.
+        if departed_home::solis_sees_cellular(world)? {
+            return Ok(Some(()));
+        }
         // When the home connection used Solis's global IPv6 address and the
         // destination site reaches that same address through a pinhole, a fast
         // retire-and-reconnect between polls reports the same remote address.
@@ -335,6 +325,7 @@ fn travel(world: &World, spec: SiteSpec) -> Result<(), Error> {
     Ok(())
 }
 
+mod departed_home;
 mod identity_preamble;
 mod same_subnet;
 mod tunnel_setup;
@@ -575,7 +566,8 @@ fn from_a_phone_hotspot_an_ipv6_pinhole_admits_the_laptop() -> Result<(), Error>
         6,
     )?;
     travel(&world, cellular_site())?;
-    let path = wait_connected(&world.fleet, LAPTOP, SOLIS, ROAMING)?.ok_or("no connection through the pinhole")?;
+    let path = wait_connected(&world.fleet, LAPTOP, SOLIS, ROAMING)?
+        .ok_or_else(|| format!("no connection through the pinhole; {}", world.fleet.histories()))?;
     assert!(path.is_ipv6(), "expected the native IPv6 path, got {path}");
     assert_tunnel(&world)
 }

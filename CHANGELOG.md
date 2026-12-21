@@ -16,6 +16,11 @@ All notable project changes are recorded here.
   just started, the one with the higher node ID waits one connect timeout first, so the preferred
   connection arrives alone instead of crossing a second one that would be replaced while tunnels start
   on it. A lost session is redialled at once from either end, since the peer may not have seen the loss.
+- Keep a working session, and its tunnels, when a laptop leaves the network it was made on. Two computers
+  at home can meet over their global IPv6 addresses, and QUIC carries that session to the laptop's next
+  network if the laptop dialled it, but the next interface poll ended it because the home network was
+  gone. Such a session to a global address is now probed once (at most 5 s, about 1 s from a LAN) and
+  ended only if it does not answer. A session to a private address still ends at once.
 - Answer a tunnel opened just after a peer restarts within its setup deadline. A computer that still
   held its session to the peer's previous run admitted the new session only after the peer's first
   periodic contact sync, a retry interval (15 s by default) after the peer started, and held the new

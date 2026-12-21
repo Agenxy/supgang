@@ -1,8 +1,9 @@
 //! Tunnel setup outcomes over the simulated network.
 
 use super::{
-    Error, HomeGateway, Ipv6Policy, LAPTOP, PAIRING, ROAMING, SOLIS, cellular_site, connection, eventually,
-    open_tunnel, paired_at_home, publish_forward, wait_connected,
+    Error, HomeGateway, Ipv6Policy, LAPTOP, PAIRING, ROAMING, SOLIS, cellular_site, connection,
+    departed_home::{move_to_cellular, wait_cellular_ipv6},
+    eventually, open_tunnel, paired_at_home, publish_forward, wait_connected,
 };
 use std::{
     io::{Read as _, Write as _},
@@ -23,14 +24,10 @@ fn a_missed_setup_probe_preserves_an_existing_tunnel() -> Result<(), Error> {
     )?;
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
-    let away = world.network.add_site(cellular_site())?;
-    world.network.move_host(laptop.host, Some(away))?;
-    eventually(ROAMING, || {
-        let local = connection(laptop, solis.node)?;
-        let remote = connection(solis, laptop.node)?;
-        Ok(local.filter(|address| address.is_ipv6() && remote.is_some_and(|address| address.is_ipv6())))
-    })?
-    .ok_or("both peers did not establish the off-network IPv6 session")?;
+    // The laptop must have noticed its new network before the path is cut
+    // below: a home session that answers nothing just then is ended as dead.
+    let away = move_to_cellular(&world)?;
+    wait_cellular_ipv6(&world)?;
     let echo = super::super::sim_harness::expose_echo_with_timeout(solis, "ssh", Duration::from_mins(1))?;
     let mut held =
         open_tunnel(laptop, solis.node, "ssh").map_err(|error| format!("{error}; {}", world.fleet.histories()))?;
@@ -311,12 +308,7 @@ fn black_holed_ipv6_recovers_to_new_ipv4_for_tunnel() -> Result<(), Error> {
     let away = world.network.add_site(cellular_site())?;
     world.network.set_family_loss_permille(away, IpFamily::V4, 1_000)?;
     world.network.move_host(laptop.host, Some(away))?;
-    eventually(ROAMING, || {
-        let local = connection(laptop, solis.node)?;
-        let remote = connection(solis, laptop.node)?;
-        Ok(local.filter(|address| address.is_ipv6() && remote.is_some_and(|address| address.is_ipv6())))
-    })?
-    .ok_or("peers did not establish the initial IPv6 session")?;
+    wait_cellular_ipv6(&world)?;
     let echo = super::super::sim_harness::expose_echo_with_timeout(solis, "ssh", Duration::from_mins(1))?;
 
     // Solis gains a published IPv4 address while the old IPv6 path black-holes.

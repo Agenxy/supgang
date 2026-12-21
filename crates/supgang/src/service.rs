@@ -406,6 +406,7 @@ async fn service_loop(
                 &mut known_networks,
             )
             .await;
+            silence.probe_departed(&active, &known_networks);
             next_dial = retry_schedule::on_link_retry_deadline(&active, directory, unix_time()?, now, next_dial);
         }
         silence.retire_departed_and_schedule(&mut active, &mut noncanonical_outbound, &mut next_dial, now);
@@ -567,12 +568,12 @@ async fn service_loop(
 
         #[cfg(test)]
         test_controls::record_recovery(&active, &replacements, &path_quality, outbound.round_in_flight(), now);
-        let wait = draining.bound_wait(next_service_wait(
+        let wait = silence.bound_wait(draining.bound_wait(next_service_wait(
             outbound.round_in_flight(),
             next_dial,
             next_refresh,
             config.automatic_interface_refresh.then_some(next_interface_refresh),
-        ));
+        )));
         // Nothing above awaits after a session is admitted or replaced, so the
         // snapshot published first thing in this call is the next state any
         // reader sees; connections superseded this turn close only after it.
