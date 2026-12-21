@@ -620,6 +620,17 @@ pub enum ServiceCommand {
     },
     /// Replace the installed program without changing the service's settings.
     Refresh,
+    /// Make this program the only release a stopped service can run.
+    ///
+    /// Installs it as the supervisor and the active release, and removes every
+    /// other copy, so that neither a failed update nor `update revert` returns
+    /// to an earlier release. Keeps the service's settings, works while the
+    /// service is disabled, and starts nothing.
+    Replace {
+        /// Accept without being asked that no earlier release can come back.
+        #[arg(long)]
+        accept_no_way_back: bool,
+    },
     /// Show whether the background service is installed and running.
     Status,
     /// Start an installed background service.

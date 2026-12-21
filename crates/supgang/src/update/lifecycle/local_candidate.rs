@@ -32,8 +32,8 @@ use crate::{
 
 const OUTCOME_FILE: &str = "refresh-outcome.json";
 /// The release a revert falls back to, kept outside the pruned slots.
-const FALLBACK_DIRECTORY: &str = "fallback";
-const FALLBACK_RECORD: &str = "fallback.json";
+pub(super) const FALLBACK_DIRECTORY: &str = "fallback";
+pub(super) const FALLBACK_RECORD: &str = "fallback.json";
 
 /// What became of the last owner refresh that used probation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
