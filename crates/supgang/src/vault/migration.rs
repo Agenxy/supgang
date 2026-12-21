@@ -6,8 +6,9 @@ use ed25519_dalek::SigningKey;
 use zeroize::Zeroizing;
 
 use super::{
-    AgentPolicy, Enclave, Kind, Lock, SealMetadata, VERSION, VaultError, agent_audit, append_audit, load, open, save,
-    seal_entry, signing, unix_now, validate_name,
+    AgentPolicy, Enclave, Kind, Lock, SealMetadata, VERSION, VaultError,
+    agent_audit::{self, KeyState},
+    append_audit, load, open, save, seal_entry, signing, unix_now, validate_name,
 };
 use crate::ids::NodeId;
 
@@ -70,7 +71,7 @@ pub(super) fn migrate_with_authority(
     if entry.policy.as_deref().is_some_and(|existing| existing != policy_bytes) {
         return Err(VaultError::AgentPolicyAlreadySet);
     }
-    let state = agent_audit::creation_state(&directory, name, &policy_bytes, &public_key)?;
+    let state = creation_state(&directory, name, &policy_bytes, &public_key)?;
     if entry.policy.is_some() && state.is_none() || entry.policy.is_none() && state == Some(true) {
         return Err(VaultError::AgentAudit);
     }
@@ -137,6 +138,31 @@ pub(super) fn migrate_with_authority(
     authorize()?;
     agent_audit::create_activated(&directory, requester, name, &policy_bytes, &public_key)?;
     Ok(identity)
+}
+
+/// Whether this exact policy was activated, if it was ever reserved. A vault
+/// file from before the key had a policy must not give it a different one, or
+/// a member limit could be undone.
+fn creation_state(
+    directory: &Path,
+    name: &str,
+    policy: &[u8],
+    public_key: &[u8; 32],
+) -> Result<Option<bool>, VaultError> {
+    let states = agent_audit::key_states(directory, name, public_key)?;
+    let digest = agent_audit::policy_digest(policy);
+    if states
+        .iter()
+        .any(|(known, state)| *known != digest && *state != KeyState::CreationPending)
+    {
+        return Err(VaultError::AgentPolicyAlreadySet);
+    }
+    match states.get(&digest) {
+        None => Ok(None),
+        Some(KeyState::CreationPending) => Ok(Some(false)),
+        Some(KeyState::Active) => Ok(Some(true)),
+        Some(KeyState::LimitPending | KeyState::Retired) => Err(VaultError::AgentPolicyAlreadySet),
+    }
 }
 
 #[cfg(test)]

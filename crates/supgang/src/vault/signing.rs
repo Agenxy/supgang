@@ -319,7 +319,11 @@ fn open_member_key(
     }
     match super::agent_audit::ensure_activated(directory, &request.purpose, &policy.encode()?, &public_key) {
         Ok(()) => {}
-        Err(VaultError::AgentPolicyDenied) => {
+        Err(
+            refusal @ (VaultError::AgentPolicyDenied
+            | VaultError::AgentPolicyReplaced
+            | VaultError::MemberLimitUnfinished),
+        ) => {
             record_denial(
                 state_directory,
                 requester,
@@ -328,7 +332,7 @@ fn open_member_key(
                 directory,
                 Some(&public_key),
             )?;
-            return Err(VaultError::AgentPolicyDenied);
+            return Err(refusal);
         }
         Err(error) => return Err(error),
     }

@@ -81,7 +81,7 @@ these classes to choose its exit status: 75 for `peer_not_connected`, `session_f
 | `peers` | The four local-fault codes. |
 | bare `supgang PEER` search | The four local-fault codes, `peer_unknown` and `selector_invalid`. |
 | `block`, `unblock` | The four local-fault codes and the peer and selector codes, except `peer_blocked`. `block` may also give `block_not_saved`. `selector_invalid` also answers a computer asked to block itself. |
-| `sign --remote`, `vault keygen --remote` | The four local-fault codes, the peer and selector codes, and `remote_signing_off`. Other refusals have no code. |
+| `sign --remote`, `vault keygen --remote` | The four local-fault codes, the peer and selector codes, and `remote_signing_off`. Other refusals have no code, including one by the key's own policy. |
 | `connect` | No JSON; its exit status follows the class as described above. |
 
 ## Keep or evict

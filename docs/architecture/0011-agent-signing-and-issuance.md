@@ -80,8 +80,9 @@ device identities, not computer names, tags or addresses. Policy is fixed at
 key creation and authenticated with the entry as vault associated data. An
 entry with no policy is not eligible for the new agent service. Unknown policy
 versions, duplicate or unsorted members or contexts, oversized fields and
-unsupported key kinds fail closed. A changed policy requires a fresh key and
-consumer pin update; it cannot be edited in place.
+unsupported key kinds fail closed. The one change a policy allows is a shorter
+member list (see "Shortening a member list"). Any other change requires a fresh
+key and consumer pin update.
 
 Consumers pin the purpose, key fingerprint and exact context together. They
 refuse a signature under another key or context even if both are valid in the
@@ -114,6 +115,42 @@ write and activates it only after the write; a crash can leave a non-signing
 pending entry that an exact retry resumes. The command does not install a
 consumer pin or authorize a release-tier key. A different policy requires a
 new key and an explicit consumer pin rotation.
+
+### Shortening a member list
+
+The owner can take members off a key's list without replacing the key:
+
+```text
+supgang vault limit-members NAME --expect-fingerprint FINGERPRINT --member PEER...
+```
+
+- **Only shorter.** From all members to a list, or from a list to fewer of the same members. The key
+  pair, contexts, name and note stay. A list that adds a member, is empty, or names someone who is
+  not a current member is refused. So is one that leaves out this computer while the key signs for
+  it, because that would stop local signing. Naming only this computer keeps every other member out.
+- **For good.** No command makes the list longer. The command shows the name, fingerprint and both
+  lists, and the owner types a confirmation. Without a terminal it needs
+  `--accept-permanent-limit`. If the key changed after the lists were shown, nothing is written.
+- **Where it runs.** On the computer that holds the hive root, because only that one knows who is a
+  current member. The root key signs nothing. The enclave opens the vault without asking for owner
+  presence, as for a signature. The service may be running or stopped.
+- **How it is written.** The seed is sealed again with the new policy as associated data. The new
+  entry must open to the same public key before anything is written. Then the audit records
+  `limit-reserved`, the vault file is replaced, and the audit records `limit-activated`. It writes no
+  other durable file.
+- **Interruptions.** Before the vault file is replaced, the old list stays in force. After that and
+  before activation, the key signs for nobody. Running the same command again finishes the change.
+- **Older vault files.** Activation retires every earlier policy of the key in the audit. A vault
+  file from before the change is refused for local and remote signing. The same command with the
+  exact current list repairs it. `migrate-agent-policy` never gives such a key another policy.
+
+The audit chain has no key, so a program running as the owner that restores the vault, the audit and
+its head together is not detected. A file from before the key had any policy still signs locally, as
+it did then, but never for a member. A release that does not know the two new audit events refuses
+the whole audit, so agent keys stop signing after a downgrade.
+
+A caller whose request the key's policy refuses gets a refusal without a code, whose text says that
+it did not come from the remote-signing switch. The owner's switch answers `remote_signing_off`.
 
 ## Authenticated remote request
 

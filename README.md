@@ -751,6 +751,18 @@ The caller sees the error code `remote_signing_off`. Each refusal is one `denied
 audit, `vault-agent-audit-0000.log` and following numbers in the state directory, up to 64 an hour
 for each member. Refused key creation has the context `keygen.signing` or `keygen.ssh`.
 
+To take members off one key instead, shorten its member list on the computer that holds the hive
+root. The key and its fingerprint stay the same:
+
+```text
+supgang vault limit-members build-stage --expect-fingerprint FINGERPRINT --member NODE_ID
+```
+
+**This cannot be undone.** No command adds a member again, and older copies of the vault file are
+refused. Repeat `--member` for each member that keeps access, and include this computer; its node ID
+is in `supgang status`. Naming only this computer keeps every other member out. The command shows the
+old and new lists and asks you to confirm. In a script, add `--accept-permanent-limit`.
+
 For an SSH login key held by another member computer, ask that computer to create it over
 the authenticated session. The target must be a non-root member with a fresh, durably cached
 contact for the requesting member. The private key stays in the target's vault; this command
@@ -779,7 +791,8 @@ supgang vault migrate-agent-policy solis-placement-stage --expect-fingerprint RE
 ```
 
 The command is idempotent for the exact same policy and fingerprint. A
-different policy requires a new key and a reviewed consumer pin rotation.
+different policy requires a new key and a reviewed consumer pin rotation, except for a shorter member
+list (`supgang vault limit-members`).
 It reserves the migration in the durable agent audit, reseals the original
 seed under the policy, and activates it only after the vault write succeeds.
 An interrupted entry cannot sign until an exact retry completes activation.

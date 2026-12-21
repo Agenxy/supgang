@@ -21,7 +21,9 @@ use crate::{
     vault::{self, AgentPolicy, MAX_SECRET_BYTES, SecureEnclave, Summary},
 };
 
+mod confirm;
 mod keygen;
+mod limit_members;
 mod lms;
 mod migration;
 mod remote_keygen;
@@ -172,6 +174,22 @@ pub fn run(
             json,
             output,
         ),
+        VaultCommand::LimitMembers {
+            name,
+            expect_fingerprint,
+            members,
+            accept_permanent_limit,
+        } => {
+            let request = limit_members::Request {
+                name: &name,
+                expected_fingerprint: &expect_fingerprint,
+                members: &members,
+                accepted: accept_permanent_limit,
+                owner_present: confirm::owner_present(),
+            };
+            return limit_members::run(state_directory, &request, json, output, error)
+                .unwrap_or_else(|failure| render_command_error(json, &failure, output, error));
+        }
         VaultCommand::PublicKey { name } => public_key(state_directory, &name, json, output),
         VaultCommand::SshPublicKey { name } => ssh_public_key(state_directory, &name, json, output, error),
         VaultCommand::LmsKeygen { name, note } => lms::keygen(state_directory, &name, &note, json, output, error),

@@ -44,6 +44,27 @@ pub enum VaultCommand {
         #[arg(long = "member", value_name = "NODE_ID")]
         members: Vec<crate::ids::NodeId>,
     },
+    /// Permanently shorten the list of members an existing agent key signs for.
+    ///
+    /// The key, its fingerprint and its contexts stay the same. This cannot be
+    /// undone: no command adds a member again, and a vault file from before the
+    /// change is refused. Run it on the computer that holds the hive root; the
+    /// service may be running or stopped. The new list must include this
+    /// computer if it can use the key now, and naming only this computer keeps
+    /// every other member out. It shows both lists and asks you to confirm.
+    LimitMembers {
+        /// Existing signing key with an agent policy.
+        name: String,
+        /// Exact lowercase SHA-256 fingerprint of the key.
+        #[arg(long, value_name = "FINGERPRINT")]
+        expect_fingerprint: String,
+        /// A member that keeps access: name, tag or full node ID; repeat for more.
+        #[arg(long = "member", value_name = "PEER", required = true)]
+        members: Vec<String>,
+        /// Accept the permanent change without being asked, for use without a terminal.
+        #[arg(long)]
+        accept_permanent_limit: bool,
+    },
     /// Show a signing key's public key and fingerprint.
     PublicKey { name: String },
     /// Show an SSH key's OpenSSH public line and fingerprint.
