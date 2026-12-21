@@ -184,6 +184,16 @@ pub fn load_for_start(state_directory: &Path) -> Result<Settings, String> {
     limits::settle(state_directory).map_err(|error| explain(state_directory, &error))
 }
 
+/// Writes each of [`limit_file_warnings`] to standard error for a starting
+/// service. Only a notice: a hand-edited settings file is still used as it is.
+pub fn warn_of_changed_limit_files(state_directory: &Path) {
+    use std::io::Write as _;
+    let mut stderr = std::io::stderr();
+    for warning in limit_file_warnings(state_directory) {
+        let _written = writeln!(stderr, "supgang: warning: {warning}");
+    }
+}
+
 /// Loads the settings, or says which file is unusable and how to recover. The
 /// defaults are looser than what an owner may have saved, so nothing falls
 /// back to them.

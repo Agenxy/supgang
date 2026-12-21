@@ -29,9 +29,6 @@ pub enum Event {
     Repeated,
     /// Events that could not be recorded were lost; `count` says how many.
     Lost,
-    /// At start, a file of the owner's limits was not what Supgang last wrote
-    /// to it; `limit_file` says which.
-    LimitFileChanged,
 }
 
 /// Whether an event is about one service tunnel or a whole peer session.
@@ -126,9 +123,6 @@ pub struct Entry {
     /// When the first event of a `repeated` line happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_at: Option<u64>,
-    /// The file of a `limit-file-changed` line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit_file: Option<crate::settings::LimitFile>,
 }
 
 impl Entry {
@@ -146,7 +140,6 @@ impl Entry {
             duration_seconds: None,
             count,
             first_at: None,
-            limit_file: None,
         }
     }
 }

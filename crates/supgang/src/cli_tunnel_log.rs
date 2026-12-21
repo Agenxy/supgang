@@ -159,12 +159,6 @@ fn line(row: &Row) -> String {
     let (Some(peer), Some(direction), Some(outcome)) = (entry.peer, entry.direction, entry.outcome) else {
         return match entry.event {
             Event::Lost => format!("{at}  {count} events were lost before this could be written"),
-            Event::LimitFileChanged => format!(
-                "{at}  WARNING: {} was not what Supgang last wrote to it",
-                entry
-                    .limit_file
-                    .map_or("a file of your limits", crate::settings::LimitFile::name)
-            ),
             _ => format!("{at}  Supgang started"),
         };
     };

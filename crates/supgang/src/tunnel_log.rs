@@ -319,18 +319,8 @@ fn settle(shared: &Shared, written: io::Result<()>, batch: Vec<record::Entry>, l
 fn write_loop(shared: &Shared, directory: &Path) {
     let mut store = None;
     let mut retry_at = None;
-    let at = unix_now();
-    let mut opening = vec![record::Entry::note(at, Event::Started, None)];
-    // A start is where an older copy put back would first be used.
-    opening.extend(
-        crate::settings::changed_limit_files(directory)
-            .into_iter()
-            .map(|file| record::Entry {
-                limit_file: Some(file),
-                ..record::Entry::note(at, Event::LimitFileChanged, None)
-            }),
-    );
-    shared.lock().intake.restore(opening, 0);
+    let started = record::Entry::note(unix_now(), Event::Started, None);
+    shared.lock().intake.restore(vec![started], 0);
     loop {
         let (batch, lost, stopping) = next_batch(shared, retry_at);
         let written = write_batch(&mut store, directory, &batch);

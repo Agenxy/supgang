@@ -102,7 +102,10 @@ spacing and comments do not matter. If a file differs, as when an older copy cam
 
 - `status` lists it in `limit_warnings`, `blocked` in `saved_list_warning`, and `doctor` in its
   `limit-files` check;
-- each start of the service adds a `limit-file-changed` line, naming the file, to the tunnel record.
+- each start of the service writes the warning to its standard error.
+
+The tunnel record does not note it. A release that predates the warning counts a line it does not know
+as damaged, and after a move back to one, the record must not look altered.
 
 It only warns. The file is still used as it is, because the owner may edit the settings by hand. Any
 `supgang config set`, or a change to the block list, records the file as it then is and ends the
@@ -224,8 +227,7 @@ queued and up to 15 minutes of counts.
 `supgang tunnel-log [--peer PEER] [--since WHEN] [--limit COUNT]` reads the files directly, with
 the service running or stopped. `WHEN` is an age (`90m`, `24h`, `7d`) or an RFC 3339 time. The
 output is oldest first, and says how many older records the limit left out and how many damaged
-lines there are. Nothing is sent anywhere, and no peer or MCP client can read the record. It also
-shows each `limit-file-changed` line written at a start (see "An older copy put back").
+lines there are. Nothing is sent anywhere, and no peer or MCP client can read the record.
 
 ## Exposure changes end only their own tunnels
 

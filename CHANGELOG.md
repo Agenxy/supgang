@@ -7,9 +7,9 @@ All notable project changes are recorded here.
 - Warn when an older copy of `settings.toml` or `blocked-members.json` is put back. While a limit is
   set, `owner-limits-written.json` records the SHA-256 of each as Supgang last wrote it. A file that
   differs is shown by `status` (new `limit_warnings` field), `blocked` (`saved_list_warning`) and
-  `doctor` (`limit-files`), and noted at each start in the tunnel record (`limit-file-changed`). It
-  only warns, as settings may be edited by hand; the next change records the file. A whole state
-  directory put back is not noticed. See ADR 0018.
+  `doctor` (`limit-files`), and at each start on standard error. It only warns, as settings may be
+  edited by hand; the next change records the file. A whole state directory put back is not noticed.
+  See ADR 0018.
 - Add `supgang service replace`, which makes the running program the only release a stopped service can
   run. It installs the supervisor and the active release and removes the previous, staged, pending and
   fallback ones, so that neither a failed update nor `supgang update revert` returns to an earlier
