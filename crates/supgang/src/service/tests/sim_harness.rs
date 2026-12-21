@@ -39,7 +39,9 @@ pub(super) const PORT: u16 = 44_330;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Running {
-    stop: tokio::sync::oneshot::Sender<()>,
+    /// Sends whether the stop is graceful, as `supgang service stop` is, or
+    /// abrupt, as a crash or power loss is.
+    stop: tokio::sync::oneshot::Sender<bool>,
     thread: thread::JoinHandle<Result<(), String>>,
 }
 
@@ -314,6 +316,22 @@ impl Fleet {
         }))
     }
 
+    /// Every computer's recent connection events, to explain a failure.
+    pub(super) fn histories(&self) -> String {
+        let mut out = String::new();
+        for (index, computer) in self.computers.iter().enumerate() {
+            if let Ok(Some(ControlReply::Status { value })) = request(&computer.path, ControlRequest::Status) {
+                let events = value
+                    .recent_connections
+                    .iter()
+                    .map(|event| format!("{} {} {} {}", event.at, event.event, event.path, event.reason))
+                    .collect::<Vec<_>>();
+                let _written = std::fmt::Write::write_fmt(&mut out, format_args!("computer {index}: {events:?}; "));
+            }
+        }
+        out
+    }
+
     pub(super) fn recovery_snapshot(
         &self,
         index: usize,
@@ -390,7 +408,17 @@ impl Fleet {
     pub(super) fn stop(&mut self, index: usize) -> Result<(), Error> {
         let computer = self.computers.get_mut(index).ok_or("no such computer")?;
         let running = computer.running.take().ok_or("not running")?;
-        let _ignored = running.stop.send(());
+        let _ignored = running.stop.send(false);
+        running.thread.join().map_err(|_| "simulated computer panicked")??;
+        Ok(())
+    }
+
+    /// Stops one computer's service as `supgang service stop` or a refresh
+    /// does: it closes its connections, so its peers see them end at once.
+    pub(super) fn shut_down(&mut self, index: usize) -> Result<(), Error> {
+        let computer = self.computers.get_mut(index).ok_or("no such computer")?;
+        let running = computer.running.take().ok_or("not running")?;
+        let _ignored = running.stop.send(true);
         running.thread.join().map_err(|_| "simulated computer panicked")??;
         Ok(())
     }
@@ -400,7 +428,7 @@ impl Drop for Fleet {
     fn drop(&mut self) {
         for computer in &mut self.computers {
             if let Some(running) = computer.running.take() {
-                let _ignored = running.stop.send(());
+                let _ignored = running.stop.send(false);
                 let _ignored = running.thread.join();
             }
         }
@@ -418,7 +446,7 @@ fn run_computer(
         crate::release::ReleaseIdentity,
         Duration,
     ),
-    stopped: tokio::sync::oneshot::Receiver<()>,
+    stopped: tokio::sync::oneshot::Receiver<bool>,
     ready: &mpsc::Sender<()>,
 ) -> Result<(), Error> {
     let _view = simulated::install(Arc::new(HostView::new(Arc::clone(network), host)));
@@ -447,11 +475,19 @@ fn run_computer(
             Arc::new(quinn::TokioRuntime),
         )?;
         ready.send(())?;
+        let closing = endpoint.clone();
         tokio::select! {
             result = service_loop(endpoint, identity, control_listener, path, &mut local, &mut directory, config) => {
                 result.map_err(Error::from)
             }
-            _ = stopped => Ok(()),
+            graceful = stopped => {
+                // As `events::stop_if_requested` does on a stop signal.
+                if graceful.unwrap_or(false) {
+                    closing.close(0_u8.into(), b"service shutdown");
+                    let _idle = tokio::time::timeout(Duration::from_secs(2), closing.wait_idle()).await;
+                }
+                Ok(())
+            }
         }
     })
 }

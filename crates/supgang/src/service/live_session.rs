@@ -16,23 +16,34 @@ use super::{
     AuthenticatedExchange, CONNECT_TIMEOUT_SECONDS, ConnectionOrigin, PeerActorRegistry, PeerEvent, PeerUpdateContext,
     SESSION_TIMEOUT_SECONDS, ServiceConfig, ServiceError, SessionAuthentication,
     active::{ActiveConnection, SessionAuthorization},
-    dial_observed_peer, dial_peer, gossip_page, import_received, import_received_reachability, inbound_session,
+    dial_observed_peer, gossip_page, import_received, import_received_reachability, inbound_session,
     merge_received_revocations, register_connection,
     rendezvous::RendezvousOfferEvent,
-    should_attempt_peer, unix_time,
+    unix_time,
 };
 
 #[cfg(test)]
 use super::make_local_contact;
 
 mod completion;
+mod dials;
+mod direct;
+mod owed;
 mod recovery;
 mod relayed;
-pub(super) use completion::{cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions};
+mod session_tasks;
+pub(super) use completion::{
+    cancel_departed_replacements, cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions,
+};
+pub(super) use dials::OutboundDials;
+pub(super) use owed::schedule_owed_peers;
 #[cfg(test)]
 use recovery::eligible_hints;
-use recovery::{on_link_bypass_candidates, recovery_candidates};
+#[cfg(test)]
+use recovery::recovery_candidates;
 pub(super) use relayed::schedule_remembered_peer;
+use session_tasks::Footing;
+pub(super) use session_tasks::SessionTasks;
 
 pub(super) struct LiveSessionState<'a> {
     pub(super) update: Option<&'a PeerUpdateContext>,
@@ -70,6 +81,8 @@ struct SessionSnapshot {
 pub(super) struct SessionTaskResult {
     origin: ConnectionOrigin,
     claimed_outbound_slot: bool,
+    /// The peer a tracked direct dial was for, whether or not it connected.
+    dialed: Option<NodeId>,
     authenticated: Option<(AuthenticatedExchange, Connection)>,
     /// The prior admission and whether it was still registered at task start.
     registered_old: Option<(usize, bool)>,
@@ -83,6 +96,9 @@ pub(super) struct PendingReplacement {
     pub(super) connection: Connection,
     old_id: usize,
     origin: ConnectionOrigin,
+    /// The networks this computer was on when the candidate was dialled or
+    /// accepted.
+    footing: Footing,
 }
 
 pub(super) struct ReplacementResult {
@@ -126,6 +142,7 @@ async fn completed(
     SessionTaskResult {
         origin,
         claimed_outbound_slot,
+        dialed: None,
         authenticated,
         registered_old,
         superseded,
@@ -134,7 +151,6 @@ async fn completed(
 
 pub(super) struct RememberedPeerSchedule {
     pub(super) target: NodeId,
-    pub(super) direct_started: bool,
 }
 
 impl LiveSessionState<'_> {
@@ -173,7 +189,7 @@ impl LiveSessionState<'_> {
         &mut self,
         connection: Connection,
         exchange: AuthenticatedExchange,
-        origin: ConnectionOrigin,
+        (origin, footing): (ConnectionOrigin, Footing),
         superseded: Option<super::liveness::Superseded>,
         registered_old: Option<(usize, bool)>,
     ) -> Result<(), ServiceError> {
@@ -264,6 +280,7 @@ impl LiveSessionState<'_> {
                 connection: connection.clone(),
                 old_id: old.id,
                 origin,
+                footing,
             },
         );
         #[cfg(test)]
@@ -434,154 +451,24 @@ impl LiveSessionState<'_> {
     }
 }
 
-fn schedule_direct_peer(
-    endpoint: &Endpoint,
-    dial_cursor: &mut usize,
-    fresh: &mut super::fresh_peers::FreshPeers,
-    device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
-    live: &mut LiveSessionState<'_>,
-) -> Option<RememberedPeerSchedule> {
-    let now = tokio::time::Instant::now();
-    let unix_now = unix_time().ok()?;
-    let networks = network::interface_networks().unwrap_or_default();
-    let blocks = live.blocks();
-    let mut peers = BTreeMap::<NodeId, Vec<_>>::new();
-    for hint in live.directory.dial_hints(unix_now) {
-        let peer = hint.contact().endpoint.record.node_id;
-        if live.replacements.contains_key(&peer) || blocks.contains(&peer) {
-            continue;
-        }
-        let wants_on_link = super::retry_schedule::wants_on_link_path(live.active, peer, &networks);
-        let bypass = wants_on_link
-            && !live.quality.allows_replacement(peer, now)
-            && live.directory.usable(&peer, unix_now).is_some_and(|contact| {
-                let record = &contact.endpoint.record;
-                live.quality
-                    .allows_on_link_bypass(peer, (record.generation, record.sequence))
-            })
-            && !live
-                .directory
-                .authenticated_on_link_routes(peer, &networks, unix_now)
-                .is_empty();
-        if should_attempt_peer(live.active, peer)
-            || (live.quality.allows_replacement(peer, now)
-                && (wants_on_link || live.quality.wants_replacement(peer, now)))
-            || bypass
-        {
-            peers.entry(peer).or_default().push(hint);
-        }
-    }
-    let round = *dial_cursor;
-    let peer_count = peers.len();
-    // A peer that became known or authorized while running is dialled at
-    // this boundary, ahead of the round robin, and does not advance it.
-    let owed = fresh.take(&peers);
-    let order = peers.keys().copied().collect::<Vec<_>>();
-    #[cfg(test)]
-    let order = super::test_controls::round_robin_order(order);
-    let selected = owed.or_else(|| order.get(round % peer_count.max(1)).copied())?;
-    let (target, hints) = peers.get_key_value(&selected)?;
-    let peer_cycle = if owed.is_some() { 0 } else { round / peer_count.max(1) };
-    let bypass_record = live.directory.usable(target, unix_now).and_then(|contact| {
-        let record = &contact.endpoint.record;
-        let version = (record.generation, record.sequence);
-        (!live.quality.allows_replacement(*target, now)
-            && super::retry_schedule::wants_on_link_path(live.active, *target, &networks)
-            && live.quality.allows_on_link_bypass(*target, version))
-        .then_some(version)
-    });
-    let mut candidates = if bypass_record.is_some() {
-        on_link_bypass_candidates(live.directory, *target, &networks, unix_now)
-    } else {
-        recovery_candidates(hints, &networks, peer_cycle)
-    };
-    let quality_replacement = live.quality.wants_replacement(*target, now);
-    if let Some(active) = live.active.get(target).filter(|active| !active.is_relayed()) {
-        // A connected peer is dialled only over a directly attached path,
-        // unless its live path is measurably degraded. Never redial its same
-        // address as a candidate for a quality replacement.
-        let current = crate::candidate::canonical_socket_address(active.remote_address());
-        candidates.retain(|(_, address)| {
-            let ip = address.ip().to_canonical();
-            crate::candidate::canonical_socket_address(*address) != current
-                && (quality_replacement || networks.iter().any(|network| network.contains(ip)))
-        });
-    }
-    if owed.is_none() {
-        *dial_cursor = dial_cursor.wrapping_add(1);
-    }
-    if quality_replacement {
-        live.quality.mark_attempt(*target, now);
-    }
-    if candidates.is_empty() {
-        #[cfg(test)]
-        super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::EmptyCandidates);
-        return Some(RememberedPeerSchedule {
-            target: *target,
-            direct_started: false,
-        });
-    }
-    if let Some(record) = bypass_record {
-        live.quality.mark_on_link_bypass(*target, record, now);
-    }
-    #[cfg(test)]
-    if candidates
-        .iter()
-        .any(|(_, address)| networks.iter().any(|network| network.contains(address.ip())))
-    {
-        super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::OnLinkDial);
-    }
-    let endpoint = endpoint.clone();
-    let snapshot = live.snapshot(device);
-    let capped_address = live.quality.capped_address(*target);
-    tasks.spawn(async move {
-        let authenticated = dial_peer(
-            &endpoint,
-            &SessionAuthentication {
-                local_contact: &snapshot.local_contact,
-                device: &snapshot.device,
-                root_key: &snapshot.root_key,
-                revocations: &snapshot.revocations,
-                page: &snapshot.page,
-                blocks: &snapshot.blocks,
-            },
-            &candidates,
-            capped_address,
-        )
-        .await;
-        completed(
-            ConnectionOrigin::Outbound,
-            true,
-            authenticated,
-            &snapshot.registered,
-            &snapshot.recent_admissions,
-        )
-        .await
-    });
-    Some(RememberedPeerSchedule {
-        target: *target,
-        direct_started: true,
-    })
-}
-
 #[cfg(test)]
 mod recovery_tests;
 
-pub(super) async fn reset_network_recovery(
+pub(super) fn reset_network_recovery(
     active: &mut BTreeMap<NodeId, ActiveConnection>,
     noncanonical: &mut BTreeSet<NodeId>,
-    pending: [&mut tokio::task::JoinSet<SessionTaskResult>; 3],
-    outbound_in_flight: &mut bool,
+    pending: [&mut SessionTasks; 3],
+    dials: &mut OutboundDials,
     known_networks: &mut Vec<network::InterfaceNetwork>,
 ) {
-    // In-flight attempts captured the old local contact and route selection.
-    // Drain cancellation results before the ordinary join loop can see them.
+    let networks = network::interface_networks();
+    // Attempts begun before the change captured the old local contact and
+    // route selection. The rest already run on the networks as they are now.
+    dials.clear();
     for tasks in pending {
-        tasks.shutdown().await;
+        tasks.end_obsolete(networks.as_deref().unwrap_or_default(), dials);
     }
-    *outbound_in_flight = false;
-    if let Ok(networks) = network::interface_networks() {
+    if let Ok(networks) = networks {
         super::active::retire_unroutable(active, &networks);
         noncanonical.retain(|peer| active.contains_key(peer));
         *known_networks = networks;
@@ -592,11 +479,14 @@ pub(super) fn schedule_incoming_peer(
     incoming: Incoming,
     capped_server_config: Option<Arc<quinn::ServerConfig>>,
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
     let snapshot = live.snapshot(device);
-    tasks.spawn(async move {
+    // This reads the interfaces once per accepted handshake, which inbound
+    // admission bounds per source and the pending pools bound in total.
+    let footing = Footing::now([incoming.remote_address().ip()]);
+    tasks.spawn(footing, None, async move {
         let connecting = match capped_server_config {
             Some(config) => incoming.accept_with(config),
             None => incoming.accept(),
@@ -648,7 +538,7 @@ pub(super) fn schedule_rendezvous_offers(
     endpoint: &Endpoint,
     offers: Vec<RendezvousOfferEvent>,
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
     let mut scheduled = std::collections::BTreeSet::new();
@@ -667,7 +557,7 @@ pub(super) fn schedule_rendezvous_offers(
         };
         let endpoint = endpoint.clone();
         let snapshot = live.snapshot(device);
-        tasks.spawn(async move {
+        tasks.spawn(Footing::now([offer.address.ip()]), None, async move {
             let authenticated = dial_observed_peer(
                 &endpoint,
                 &SessionAuthentication {

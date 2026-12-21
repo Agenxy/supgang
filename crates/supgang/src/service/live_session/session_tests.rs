@@ -51,15 +51,28 @@ fn simultaneous_replacement_proofs_choose_the_same_preferred_connection() {
 #[test]
 fn network_change_drains_obsolete_handshakes_in_every_lane() -> Result<(), Box<dyn std::error::Error>> {
     transport::build_runtime()?.block_on(async {
-        let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(std::future::pending::<super::SessionTaskResult>());
-        let mut inbound = tokio::task::JoinSet::new();
-        inbound.spawn(std::future::pending::<super::SessionTaskResult>());
-        let mut priority = tokio::task::JoinSet::new();
-        priority.spawn(std::future::pending::<super::SessionTaskResult>());
+        let mut tasks = super::SessionTasks::default();
+        tasks.spawn(
+            super::Footing::default(),
+            None,
+            std::future::pending::<super::SessionTaskResult>(),
+        );
+        let mut inbound = super::SessionTasks::default();
+        inbound.spawn(
+            super::Footing::default(),
+            None,
+            std::future::pending::<super::SessionTaskResult>(),
+        );
+        let mut priority = super::SessionTasks::default();
+        priority.spawn(
+            super::Footing::default(),
+            None,
+            std::future::pending::<super::SessionTaskResult>(),
+        );
         let mut active = BTreeMap::new();
         let mut noncanonical = BTreeSet::new();
-        let mut in_flight = true;
+        let mut in_flight = super::OutboundDials::default();
+        in_flight.start(crate::ids::NodeId::from_bytes([5; 32]), true);
         let mut known_networks = Vec::new();
         super::reset_network_recovery(
             &mut active,
@@ -67,15 +80,55 @@ fn network_change_drains_obsolete_handshakes_in_every_lane() -> Result<(), Box<d
             [&mut tasks, &mut inbound, &mut priority],
             &mut in_flight,
             &mut known_networks,
-        )
-        .await;
-        assert!(!in_flight);
-        assert!(tasks.is_empty());
+        );
+        assert!(!in_flight.round_in_flight());
+        assert!(!in_flight.dialing(&crate::ids::NodeId::from_bytes([5; 32])));
+        assert_eq!(tasks.len(), 0);
         assert!(tasks.try_join_next().is_none());
         assert!(inbound.try_join_next().is_none());
         assert!(priority.try_join_next().is_none());
     });
     Ok(())
+}
+
+#[test]
+fn network_change_keeps_only_replacements_begun_on_a_network_still_attached() -> Result<(), Box<dyn std::error::Error>>
+{
+    transport::build_runtime()?.block_on(async {
+        let identity = TransportIdentity::generate()?;
+        let server = Endpoint::server(identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let client = Endpoint::server(identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let network =
+            |address: [u8; 4]| crate::network::InterfaceNetwork::new(address.into(), [255, 255, 255, 0].into());
+        let home = network([192, 168, 1, 2]);
+        let hotel = network([10, 0, 0, 2]);
+        let mut replacements = BTreeMap::new();
+        let mut held = Vec::new();
+        for (node, on) in [(1, home), (2, hotel)] {
+            let (connection, incoming) = connection_pair(&server, &client, identity.key_id()).await?;
+            held.push((connection.clone(), incoming));
+            replacements.insert(
+                NodeId::from_bytes([node; 32]),
+                super::PendingReplacement {
+                    connection,
+                    old_id: 0,
+                    origin: ConnectionOrigin::Outbound,
+                    footing: super::Footing::on(vec![on], []),
+                },
+            );
+        }
+        super::cancel_departed_replacements(&mut replacements, &[home]);
+        assert_eq!(
+            replacements.keys().copied().collect::<Vec<_>>(),
+            [NodeId::from_bytes([1; 32])]
+        );
+        let open = held
+            .iter()
+            .map(|(connection, _)| connection.close_reason().is_none())
+            .collect::<Vec<_>>();
+        assert_eq!(open, [true, false]);
+        Ok(())
+    })
 }
 
 async fn connection_pair(
@@ -415,7 +468,7 @@ fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() ->
         .finish_authenticated(
             stale,
             exchange(),
-            preferred_origin,
+            (preferred_origin, super::Footing::default()),
             None,
             Some((existing_id.wrapping_add(1), true)),
         )?;
@@ -444,7 +497,13 @@ fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() ->
             actor_tasks: &mut actor_tasks,
             gossip_cursor: &mut gossip_cursor,
         }
-        .finish_authenticated(duplicate, exchange(), ConnectionOrigin::Outbound, None, None)?;
+        .finish_authenticated(
+            duplicate,
+            exchange(),
+            (ConnectionOrigin::Outbound, super::Footing::default()),
+            None,
+            None,
+        )?;
         assert_eq!(
             active.get(&peer.node_id()).map(|active| active.stable_id()),
             Some(existing_id)
@@ -472,7 +531,13 @@ fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() ->
             actor_tasks: &mut actor_tasks,
             gossip_cursor: &mut gossip_cursor,
         }
-        .finish_authenticated(capacity, exchange(), ConnectionOrigin::Outbound, None, None)?;
+        .finish_authenticated(
+            capacity,
+            exchange(),
+            (ConnectionOrigin::Outbound, super::Footing::default()),
+            None,
+            None,
+        )?;
         assert!(active.is_empty());
         before.assert_unchanged(&local_state, &directory, &config, &local_contact, &peer_journal)?;
 

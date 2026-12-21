@@ -4,6 +4,33 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Reach a restarted peer again within seconds. Recovery dialled one remembered peer per shared retry
+  boundary in turn, so a peer whose session had just ended, and a computer that had just restarted,
+  waited behind every switched-off member: minutes with the 15 s default interval. A peer whose session
+  ends is now redialled at once, then 4, 12 and 28 s later, over its signed candidates in turn, before
+  the round robin takes over again. At start, every remembered peer is dialled once at once, the most
+  recently connected first, using at most half of the pending-session pool. These dials run beside
+  the round robin and share its bounded pool, and no peer is dialled twice at once: a duplicate would
+  spend the peer's per-address handshake allowance and get a later dial, such as the home path for a
+  returning laptop, refused for up to 30 s. For the dials owed at start, when both computers may have
+  just started, the one with the higher node ID waits one connect timeout first, so the preferred
+  connection arrives alone instead of crossing a second one that would be replaced while tunnels start
+  on it. A lost session is redialled at once from either end, since the peer may not have seen the loss.
+- Keep a working session, and its tunnels, when a laptop leaves the network it was made on. Two computers
+  at home can meet over their global IPv6 addresses, and QUIC carries that session to the laptop's next
+  network if the laptop dialled it, but the next interface poll ended it because the home network was
+  gone. Such a session to a global address is now probed once (at most 5 s, about 1 s from a LAN) and
+  ended only if it does not answer. A session to a private address still ends at once.
+- Return to the home network's direct path promptly. A laptop back home could start a session on the new
+  network just before its interface poll, which then ended it as if it belonged to the network just left.
+  The other computer had often begun or finished switching to it, so it backed off for a minute, or its
+  redials were refused for up to 30 s. The poll now ends only the attempts begun on a network that is gone.
+- Answer a tunnel opened just after a peer restarts within its setup deadline. A computer that still
+  held its session to the peer's previous run admitted the new session only after the peer's first
+  periodic contact sync, a retry interval (15 s by default) after the peer started, and held the new
+  session's tunnel streams until then, so they failed with "the session to the peer failed during
+  tunnel setup" after 5 s. The computer that initiates syncs now syncs as soon as a session starts,
+  and streams it accepts no longer postpone its next periodic sync.
 - Add `supgang service replace`, which makes the running program the only release a stopped service can
   run. It installs the supervisor and the active release and removes the previous, staged, pending and
   fallback ones, so that neither a failed update nor `supgang update revert` returns to an earlier

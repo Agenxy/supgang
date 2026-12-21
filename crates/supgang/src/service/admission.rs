@@ -85,8 +85,8 @@ pub(super) fn schedule_admitted_incoming(
     capped_server_config: Option<std::sync::Arc<quinn::ServerConfig>>,
     admission: &mut InboundAdmission,
     device: &std::sync::Arc<crate::identity::DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<super::SessionTaskResult>,
-    priority_tasks: &mut tokio::task::JoinSet<super::SessionTaskResult>,
+    tasks: &mut super::live_session::SessionTasks,
+    priority_tasks: &mut super::live_session::SessionTasks,
     live: &super::LiveSessionState<'_>,
 ) {
     // A relayed flow was admitted by the target's relay budget and arrives

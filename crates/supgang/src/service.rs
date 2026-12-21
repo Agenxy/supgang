@@ -75,15 +75,17 @@ use interface_refresh::{
     refresh_service_candidates,
 };
 use live_session::{
-    LiveSessionState, PendingReplacement, ReplacementResult, SessionTaskResult, finish_ready_replacements,
-    finish_ready_sessions, schedule_remembered_peer, schedule_rendezvous_offers,
+    LiveSessionState, OutboundDials, PendingReplacement, ReplacementResult, finish_ready_replacements,
+    finish_ready_sessions, schedule_owed_peers, schedule_remembered_peer, schedule_rendezvous_offers,
 };
 use local_control::{
     ControlActivity, ControlView, PeerEventState, import_received, import_received_reachability,
     merge_received_revocations, poll_control_or_incoming, process_peer_events, publish_gossip_if, revocation_listener,
 };
 use peer_actor::{PeerActorRegistry, PeerUpdateContext, reap_ready_tasks, register_connection};
-use retry_schedule::{aligned_retry_delay, next_service_wait, retry_epoch, should_attempt_peer};
+#[cfg(test)]
+use retry_schedule::should_attempt_peer;
+use retry_schedule::{aligned_retry_delay, next_service_wait, retry_epoch};
 use update_delivery::UpdateDeliveryQueue;
 
 /// Full-handshake deadline for one address candidate.
@@ -297,12 +299,12 @@ async fn service_loop(
     let mut rendezvous_intents = rendezvous::RendezvousIntents::new();
     let mut sync_mutation_budget = local_control::SyncMutationBudget::new();
     let network_identity = Arc::new(local_state.identity().device.duplicate_for_network_actor());
-    let mut inbound_tasks = tokio::task::JoinSet::new();
-    let mut priority_inbound_tasks = tokio::task::JoinSet::new();
-    let mut outbound_tasks = tokio::task::JoinSet::new();
+    let mut inbound_tasks = live_session::SessionTasks::default();
+    let mut priority_inbound_tasks = live_session::SessionTasks::default();
+    let mut outbound_tasks = live_session::SessionTasks::default();
     let mut actor_tasks = tokio::task::JoinSet::new();
     let mut inbound_admission = InboundAdmission::new();
-    let mut outbound_in_flight = false;
+    let mut outbound = OutboundDials::default();
     let mut shutdown = shutdown_receiver()?;
     let mut instance_bytes = [0_u8; 16];
     getrandom::fill(&mut instance_bytes).map_err(|_| ServiceError::InvalidConfiguration)?;
@@ -397,20 +399,16 @@ async fn service_loop(
             #[cfg(test)]
             test_controls::note_interface_change();
             path_quality.network_changed(now);
-            live_session::cancel_pending_replacements(
-                &mut replacements,
-                &mut replacement_tasks,
-                b"network route changed",
-            )
-            .await;
+            let networks = crate::network::interface_networks().unwrap_or_default();
+            live_session::cancel_departed_replacements(&mut replacements, &networks);
             live_session::reset_network_recovery(
                 &mut active,
                 &mut noncanonical_outbound,
                 [&mut outbound_tasks, &mut inbound_tasks, &mut priority_inbound_tasks],
-                &mut outbound_in_flight,
+                &mut outbound,
                 &mut known_networks,
-            )
-            .await;
+            );
+            silence.probe_departed(&active, &known_networks);
             next_dial = retry_schedule::on_link_retry_deadline(&active, directory, unix_time()?, now, next_dial);
         }
         silence.retire_departed_and_schedule(&mut active, &mut noncanonical_outbound, &mut next_dial, now);
@@ -450,7 +448,6 @@ async fn service_loop(
         relay_path.refresh(&active, local_state, directory);
         reap_ready_tasks(&mut tunnel_tasks)?;
         reap_ready_tasks(&mut sign_tasks)?;
-        let mut unused_outbound_slot = false;
         {
             let mut live = LiveSessionState {
                 update: Some(&update_context),
@@ -471,18 +468,14 @@ async fn service_loop(
                 actor_tasks: &mut actor_tasks,
                 gossip_cursor: &mut gossip_cursor,
             };
+            // Inbound sessions hold no outbound dial, so `outbound` is untouched.
             finish_ready_sessions(
                 &mut priority_inbound_tasks,
                 &mut inbound_admission,
-                &mut unused_outbound_slot,
+                &mut outbound,
                 &mut live,
             )?;
-            finish_ready_sessions(
-                &mut inbound_tasks,
-                &mut inbound_admission,
-                &mut unused_outbound_slot,
-                &mut live,
-            )?;
+            finish_ready_sessions(&mut inbound_tasks, &mut inbound_admission, &mut outbound, &mut live)?;
         }
         update_delivery.drive(
             state_directory,
@@ -511,12 +504,7 @@ async fn service_loop(
                 actor_tasks: &mut actor_tasks,
                 gossip_cursor: &mut gossip_cursor,
             };
-            finish_ready_sessions(
-                &mut outbound_tasks,
-                &mut inbound_admission,
-                &mut outbound_in_flight,
-                &mut live,
-            )?;
+            finish_ready_sessions(&mut outbound_tasks, &mut inbound_admission, &mut outbound, &mut live)?;
             finish_ready_replacements(&mut live)?;
             rendezvous_offers.truncate(MAX_PENDING_OUTBOUND_SESSIONS.saturating_sub(outbound_tasks.len()));
             schedule_rendezvous_offers(
@@ -536,57 +524,58 @@ async fn service_loop(
             &mut gossip_cursor,
         )?;
         fresh_peers.observe(directory, &active);
+        let retry_interval = config.retry_interval;
+        let mut live = LiveSessionState {
+            update: Some(&update_context),
+            local_node,
+            local_state,
+            directory,
+            config: &mut config,
+            local_contact: &mut local_contact,
+            active: &mut active,
+            draining: &mut draining,
+            replacements: &mut replacements,
+            replacement_tasks: &mut replacement_tasks,
+            quality: &mut path_quality,
+            noncanonical_outbound: &mut noncanonical_outbound,
+            known_networks: &known_networks,
+            page_sender: &page_sender,
+            event_sender: &event_sender,
+            actor_tasks: &mut actor_tasks,
+            gossip_cursor: &mut gossip_cursor,
+        };
+        let dialer = (&network_identity, &mut outbound);
+        schedule_owed_peers(&endpoint, &mut fresh_peers, dialer, &mut outbound_tasks, &live);
         let now = tokio::time::Instant::now();
         // Anchors must participate in outbound recovery too. Besides recovering
         // through an open peer firewall, synchronized outbound rounds are the
         // only sovereign chance of crossing compatible NATs without a relay.
-        if now >= next_dial && !outbound_in_flight {
-            let retry_round = retry_epoch(system_time_since_epoch()?, config.retry_interval);
+        if now >= next_dial && !outbound.round_in_flight() {
+            let retry_round = retry_epoch(system_time_since_epoch()?, retry_interval);
             if outbound_tasks.len() < MAX_PENDING_OUTBOUND_SESSIONS
                 && let Some(scheduled) = schedule_remembered_peer(
                     &endpoint,
-                    &mut dial_cursor,
-                    &mut fresh_peers,
+                    (&mut dial_cursor, &mut outbound),
                     &network_identity,
                     &mut outbound_tasks,
-                    &mut LiveSessionState {
-                        update: Some(&update_context),
-                        local_node,
-                        local_state,
-                        directory,
-                        config: &mut config,
-                        local_contact: &mut local_contact,
-                        active: &mut active,
-                        draining: &mut draining,
-                        replacements: &mut replacements,
-                        replacement_tasks: &mut replacement_tasks,
-                        quality: &mut path_quality,
-                        noncanonical_outbound: &mut noncanonical_outbound,
-                        known_networks: &known_networks,
-                        page_sender: &page_sender,
-                        event_sender: &event_sender,
-                        actor_tasks: &mut actor_tasks,
-                        gossip_cursor: &mut gossip_cursor,
-                    },
+                    &mut live,
                 )
+                && let Some(intent) = rendezvous::request_introduction(&active, scheduled.target, retry_round)
             {
-                outbound_in_flight = scheduled.direct_started;
-                if let Some(intent) = rendezvous::request_introduction(&active, scheduled.target, retry_round) {
-                    rendezvous_intents.remember(intent, tokio::time::Instant::now());
-                }
+                rendezvous_intents.remember(intent, tokio::time::Instant::now());
             }
             next_dial = tokio::time::Instant::now()
                 + aligned_retry_delay(hive_id, system_time_since_epoch()?, config.retry_interval);
         }
 
         #[cfg(test)]
-        test_controls::record_recovery(&active, &replacements, &path_quality, outbound_in_flight, now);
-        let wait = draining.bound_wait(next_service_wait(
-            outbound_in_flight,
+        test_controls::record_recovery(&active, &replacements, &path_quality, outbound.round_in_flight(), now);
+        let wait = silence.bound_wait(draining.bound_wait(next_service_wait(
+            outbound.round_in_flight(),
             next_dial,
             next_refresh,
             config.automatic_interface_refresh.then_some(next_interface_refresh),
-        ));
+        )));
         // Nothing above awaits after a session is admitted or replaced, so the
         // snapshot published first thing in this call is the next state any
         // reader sees; connections superseded this turn close only after it.

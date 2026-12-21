@@ -53,8 +53,9 @@ pub(super) async fn prove(
         received.revocations.verify(root).map_err(|_| ())?;
         Ok::<VecDeque<DeferredStream>, ()>(deferred)
     };
-    // The canonical initiator may wait one retry interval before its first
-    // post-authentication sync. Keep this bounded even for a custom interval.
+    // The canonical initiator syncs as soon as its actor starts, but may be
+    // a retry interval later on an older release. Keep this bounded even for
+    // a custom interval.
     let limit = retry_interval
         .saturating_mul(2)
         .saturating_add(Duration::from_secs(SESSION_TIMEOUT_SECONDS))

@@ -245,6 +245,12 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
     let mut sign_tasks = tokio::task::JoinSet::new();
     let mut relay_tasks = tokio::task::JoinSet::new();
     let mut sync_failures = 0_u32;
+    // The initiator syncs as soon as the session starts. A peer that still
+    // holds an older session waits for exactly this exchange as its proof
+    // that this one was admitted (`replacement_proof::prove`), and defers
+    // this session's tunnel streams until it completes. The next deadline
+    // is kept across loop turns, so accepted streams cannot postpone it.
+    let mut next_sync = tokio::time::Instant::now();
     loop {
         reap_finished(&mut tunnels, &mut sign_tasks, &mut relay_tasks);
         if *draining.borrow() {
@@ -259,9 +265,11 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
                 if result.is_err() { return b"drain signal ended"; }
                 continue;
             }
-            () = tokio::time::sleep(interval), if initiator => {
+            () = tokio::time::sleep_until(next_sync), if initiator => {
                 let page = pages.borrow().clone();
-                exchange_outbound(&connection, &page).await
+                let exchanged = exchange_outbound(&connection, &page).await;
+                next_sync = tokio::time::Instant::now() + interval;
+                exchanged
             }
             accepted = async {
                 // No suspension follows the pop: a losing select branch
