@@ -82,6 +82,53 @@ fn tags_partial_names_and_small_typos_return_significant_ranked_matches() -> Res
     Ok(())
 }
 
+fn revoked(name: &str, byte: u8) -> PeerRow {
+    PeerRow {
+        status: "revoked".to_owned(),
+        ..row(name, byte)
+    }
+}
+
+#[test]
+fn a_revoked_computer_does_not_make_a_loose_match_ambiguous() -> Result<(), Box<dyn std::error::Error>> {
+    let current = row("alpha", 1);
+    let old = revoked("alpha-old", 2);
+    let current_id = NodeId::from_str(&current.node_id)?;
+    let old_id = NodeId::from_str(&old.node_id)?;
+    let rows = [current, old.clone()];
+    // A prefix or a typo picks the one current computer.
+    assert_eq!(resolve_selector_from_rows(&rows, "alp")?, current_id);
+    assert_eq!(resolve_selector_from_rows(&rows, "alpa")?, current_id);
+    // Exact selectors of the revoked one still find it, for the caller to refuse,
+    // and a full node ID picks it out for commands such as `block`.
+    assert_eq!(resolve_selector_from_rows(&rows, "alpha-old")?, old_id);
+    assert_eq!(resolve_selector_from_rows(&rows, &old.fingerprint)?, old_id);
+    assert_eq!(resolve_selector_from_rows(&rows, &old.node_id)?, old_id);
+    // With no current match, a loose match to a revoked computer still counts.
+    assert_eq!(
+        resolve_selector_from_rows(std::slice::from_ref(&old), "alpha-ol")?,
+        old_id
+    );
+    Ok(())
+}
+
+#[test]
+fn ambiguity_among_current_computers_and_exact_names_still_fails_closed() -> Result<(), Box<dyn std::error::Error>> {
+    let rows = [row("alpha-one", 1), row("alpha-two", 2), revoked("alpha-old", 3)];
+    assert_eq!(selector_matches_from_rows(&rows, "alpha")?.len(), 2);
+    assert!(resolve_selector_from_rows(&rows, "alpha").is_err());
+    let rows = [row("alpha", 1), revoked("Alpha", 2)];
+    assert!(resolve_selector_from_rows(&rows, "alpha").is_err());
+    let mut tagged = revoked("laptop", 2);
+    tagged.tags.push("home".to_owned());
+    let rows = [row("homeserver", 1), tagged.clone()];
+    assert_eq!(
+        resolve_selector_from_rows(&rows, "home")?,
+        NodeId::from_str(&tagged.node_id)?
+    );
+    Ok(())
+}
+
 #[test]
 fn exact_owner_tag_outranks_another_peers_signed_name() -> Result<(), Box<dyn std::error::Error>> {
     let mut tagged = row("Workstation", 1);
