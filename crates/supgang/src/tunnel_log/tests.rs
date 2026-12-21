@@ -108,10 +108,7 @@ async fn a_changed_limit_file_adds_no_line_an_older_reader_would_count_as_damage
     let view = read(&path)?;
     assert_eq!(view.damaged, 0);
     let events = view.records.iter().map(|record| record.entry.event).collect::<Vec<_>>();
-    assert_eq!(
-        events,
-        [Event::Started, Event::Refused, Event::Started, Event::Refused]
-    );
+    assert_eq!(events, [Event::Started, Event::Refused, Event::Started, Event::Refused]);
     assert_eq!(crate::settings::limit_file_warnings(&path).len(), 1);
     Ok(())
 }
