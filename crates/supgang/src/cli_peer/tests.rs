@@ -484,3 +484,70 @@ fn a_removed_gang_name_never_falls_back_to_a_unique_fuzzy_match() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn a_revoked_member_with_no_saved_contact_is_listed_as_revoked() -> Result<(), Box<dyn std::error::Error>> {
+    use super::{PeersOutput, apply_gang_names, revoked_without_contact_lines};
+    let root = crate::identity::RootIdentity::generate()?;
+    let mut known = row("old-laptop", 1);
+    known.status = "revoked".to_owned();
+    let unseen = NodeId::from_bytes([2; 32]);
+    let book = gang_book(&root, &[], &[], vec![NodeId::from_bytes([1; 32]), unseen])?;
+    let mut result = PeersOutput {
+        schema: String::new(),
+        status: "ok".to_owned(),
+        this_computer: Some(row("this", 9)),
+        peers: vec![known, row("current", 3)],
+        update_notice: None,
+        revocation_serial: None,
+        revoked_without_contact: Vec::new(),
+    };
+    apply_gang_names(&book, &mut result);
+    // The member with a contact keeps its own row; only the other is added.
+    let listed = result
+        .revoked_without_contact
+        .iter()
+        .map(|row| (row.node_id.clone(), row.fingerprint.clone(), row.status.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        [(
+            unseen.to_string(),
+            unseen.to_string().chars().take(8).collect(),
+            "revoked"
+        )]
+    );
+    assert_eq!(result.peers.len(), 2);
+    assert_eq!(result.revocation_serial, Some(1));
+    let json = serde_json::to_value(&result)?;
+    assert_eq!(json.pointer("/revocation_serial"), Some(&serde_json::json!(1)));
+    assert_eq!(
+        json.pointer("/revoked_without_contact/0/node_id"),
+        Some(&serde_json::json!(unseen.to_string()))
+    );
+    assert_eq!(
+        json.pointer("/revoked_without_contact/0/status"),
+        Some(&serde_json::json!("revoked"))
+    );
+    // Output from an older release, without the new fields, still reads.
+    let mut older = json;
+    let fields = older.as_object_mut().ok_or("not an object")?;
+    fields.remove("revocation_serial");
+    fields.remove("revoked_without_contact");
+    let older: PeersOutput = serde_json::from_value(older)?;
+    assert_eq!(older.revoked_without_contact.len(), 0);
+    let lines = revoked_without_contact_lines(&result);
+    assert_eq!(
+        lines,
+        [
+            "Revoked, with no saved contact here (revocation list serial 1):".to_owned(),
+            format!("  {unseen}  revoked")
+        ]
+    );
+    // With nothing revoked, the JSON gains only the serial and the text nothing.
+    apply_gang_names(&gang_book(&root, &[], &[], Vec::new())?, &mut result);
+    assert_eq!(result.revocation_serial, Some(0));
+    assert_eq!(revoked_without_contact_lines(&result), Vec::<String>::new());
+    assert!(serde_json::to_value(&result)?.get("revoked_without_contact").is_none());
+    Ok(())
+}

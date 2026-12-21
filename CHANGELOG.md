@@ -4,6 +4,10 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- `peers`, `fleet` and the MCP `fleet` tool list revoked members that have no saved contact on this
+  computer, which a computer that joined after the revocation never receives. They follow the rows
+  by node ID, marked revoked, with the revocation list's serial for comparing computers. JSON adds
+  `revoked_without_contact` and `revocation_serial`; no existing field changes.
 - A revoked computer no longer makes a partial name or a small typo ambiguous. If a current computer
   matches loosely, revoked ones are left out. A revoked computer's exact name, tag, fingerprint or node ID
   still selects it, so commands refuse it as before, and two current matches stay ambiguous.

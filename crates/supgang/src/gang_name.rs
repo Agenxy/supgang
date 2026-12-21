@@ -341,6 +341,7 @@ pub enum GangNameLookup {
 pub struct GangNameBook {
     map: Option<GangNameMap>,
     revoked: Vec<NodeId>,
+    revocation_serial: u64,
 }
 
 impl GangNameBook {
@@ -350,7 +351,20 @@ impl GangNameBook {
         Self {
             map: map.cloned(),
             revoked: revocations.revoked_nodes.clone(),
+            revocation_serial: revocations.serial,
         }
+    }
+
+    /// Every root-revoked node, sorted; at most the revocation list's limit.
+    #[must_use]
+    pub fn revoked(&self) -> &[NodeId] {
+        &self.revoked
+    }
+
+    /// The serial of the verified revocation list, zero if none was issued.
+    #[must_use]
+    pub const fn revocation_serial(&self) -> u64 {
+        self.revocation_serial
     }
 
     /// Reads one selector exactly and case-insensitively; never fuzzily.

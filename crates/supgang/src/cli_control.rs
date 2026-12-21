@@ -339,6 +339,11 @@ fn render_peers(
     if result.peers.is_empty() && writeln!(output, "No other computers are known.").is_err() {
         return ExitCode::from(EXIT_FAILURE);
     }
+    for line in cli_peer::revoked_without_contact_lines(result) {
+        if writeln!(output, "{line}").is_err() {
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    }
     if let Some(notice) = &result.update_notice {
         let label = if notice.kind == "update-available" {
             "Update notice"
