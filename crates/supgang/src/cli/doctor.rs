@@ -259,6 +259,7 @@ pub(super) fn run(
     if let Some(peer) = peer {
         checks.push(peer_endpoint_check(state_directory, peer));
     }
+    checks.push(limit_files_check(state_directory));
     checks.push(DoctorCheck {
         id: "key-provider",
         status: "warning",
@@ -292,6 +293,21 @@ pub(super) fn run(
         ExitCode::from(EXIT_FAILURE)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// Warns about a limit file that is not what Supgang last wrote to it, as when
+/// an older copy was put back. Never an error: the owner may edit settings.
+fn limit_files_check(state_directory: &std::path::Path) -> DoctorCheck {
+    let warnings = crate::settings::limit_file_warnings(state_directory);
+    DoctorCheck {
+        id: "limit-files",
+        status: if warnings.is_empty() { "ok" } else { "warning" },
+        detail: if warnings.is_empty() {
+            "the files of your limits are what Supgang last wrote to them, or no limit is set".to_owned()
+        } else {
+            warnings.join("; ")
+        },
     }
 }
 

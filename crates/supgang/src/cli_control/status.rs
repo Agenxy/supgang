@@ -42,6 +42,9 @@ struct StatusOutput {
     remote_signing: &'static str,
     /// Files of the owner's limits that are missing or unusable, and what to do.
     limit_problems: Vec<String>,
+    /// Files of the owner's limits that are not what Supgang last wrote to
+    /// them, as when an older copy was put back. Supgang still uses them.
+    limit_warnings: Vec<String>,
     /// Whether the running service keeps its tunnel record.
     tunnel_log: Option<crate::tunnel_log::Health>,
 }
@@ -49,13 +52,13 @@ struct StatusOutput {
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
     let setting = crate::settings::load_or_explain(state_directory).map(crate::settings::Settings::remote_signing);
     let blocks = crate::member_block::load(state_directory);
+    let warnings = crate::settings::limit_file_warnings(state_directory);
     match control::request(state_directory, ControlRequest::Status) {
         Ok(Some(ControlReply::Status { value })) => {
             return render_status(
-                &value.name,
-                &value.hive_id,
-                &value.node_id,
+                (&value.name, &value.hive_id, &value.node_id),
                 RuntimeView::Running(&value, setting, blocks.err()),
+                warnings,
                 json,
                 output,
                 error,
@@ -78,10 +81,13 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
                 Err(profile_error) => return render_error(json, &profile_error.to_string(), output, error),
             };
             render_status(
-                name.as_str(),
-                &state.identity().hive_id.to_string(),
-                &node_id.to_string(),
+                (
+                    name.as_str(),
+                    &state.identity().hive_id.to_string(),
+                    &node_id.to_string(),
+                ),
                 RuntimeView::Stopped { blocked, setting },
+                warnings,
                 json,
                 output,
                 error,
@@ -102,11 +108,12 @@ enum RuntimeView<'a> {
     },
 }
 
+/// `who` is the computer's name, hive and node; `limit_warnings` what
+/// [`crate::settings::limit_file_warnings`] says.
 fn render_status(
-    name: &str,
-    hive_id: &str,
-    node_id: &str,
+    (name, hive_id, node_id): (&str, &str, &str),
     view: RuntimeView<'_>,
+    limit_warnings: Vec<String>,
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
@@ -145,6 +152,7 @@ fn render_status(
             (None, _) => "unreadable",
         },
         limit_problems: setting.err().into_iter().chain(list_problem).collect(),
+        limit_warnings,
         tunnel_log: runtime.and_then(|value| value.tunnel_log.clone()),
     };
     if json {
@@ -246,6 +254,9 @@ fn render_access(result: &StatusOutput, output: &mut dyn Write) -> std::io::Resu
     }
     for problem in &result.limit_problems {
         writeln!(output, "Problem: {problem}")?;
+    }
+    for warning in &result.limit_warnings {
+        writeln!(output, "Warning: {warning}")?;
     }
     let Some(log) = &result.tunnel_log else {
         return Ok(());

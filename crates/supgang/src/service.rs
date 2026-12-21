@@ -217,6 +217,7 @@ pub fn run_with_ready(
     config.clone().with_mapped_addresses(&policy.mapped)?;
     crate::member_block::load(state_directory.as_ref()).map_err(ServiceError::OwnerLimits)?;
     crate::settings::load_for_start(state_directory.as_ref()).map_err(ServiceError::OwnerLimits)?;
+    crate::settings::warn_of_changed_limit_files(state_directory.as_ref());
     if local_state
         .revocations()
         .contains(&local_state.identity().device.node_id())

@@ -85,3 +85,30 @@ fn a_default_log_records_nothing_and_reports_nothing() {
     log.session_refused(PEER, Direction::Inbound, Outcome::Blocked);
     assert_eq!(log.health(), None);
 }
+
+/// A limit file that is not what Supgang last wrote is reported by `status`,
+/// `blocked` and `doctor`, never in this record: a release that predates the
+/// warning counts any line it does not know as damaged, and the record must
+/// read the same after a move back to such a release.
+#[tokio::test]
+async fn a_changed_limit_file_adds_no_line_an_older_reader_would_count_as_damaged() -> Result<(), Error> {
+    let temporary = crate::storage::test_tempdir()?;
+    let path = temporary.path().join("state");
+    drop(crate::state::initialize(&path)?);
+    crate::settings::set_remote_signing(&path, false)?;
+    let settings = path.join(crate::settings::SETTINGS_FILE_NAME);
+    let text = std::fs::read_to_string(&settings)?;
+    std::fs::write(&settings, text.replace("address_history = 16", "address_history = 24"))?;
+    assert_eq!(crate::settings::limit_file_warnings(&path).len(), 1);
+    for _ in 0..2 {
+        let log = TunnelLog::start(&path);
+        log.session_refused(PEER, Direction::Inbound, Outcome::Blocked);
+        log.close().await;
+    }
+    let view = read(&path)?;
+    assert_eq!(view.damaged, 0);
+    let events = view.records.iter().map(|record| record.entry.event).collect::<Vec<_>>();
+    assert_eq!(events, [Event::Started, Event::Refused, Event::Started, Event::Refused]);
+    assert_eq!(crate::settings::limit_file_warnings(&path).len(), 1);
+    Ok(())
+}
