@@ -4,6 +4,10 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- `peers`, `fleet` and the MCP `fleet` tool list revoked members that have no saved contact on this
+  computer, which a computer that joined after the revocation never receives. They follow the rows
+  by node ID, marked revoked, with the revocation list's serial for comparing computers. JSON adds
+  `revoked_without_contact` and `revocation_serial`; no existing field changes.
 - Warn when an older copy of `settings.toml` or `blocked-members.json` is put back. While a limit is
   set, `owner-limits-written.json` records the SHA-256 of each as Supgang last wrote it. A file that
   differs is shown by `status` (new `limit_warnings` field), `blocked` (`saved_list_warning`) and

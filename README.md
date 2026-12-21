@@ -572,6 +572,11 @@ the preferred address is local, one useful public alternative. Secondary interfa
 `peers --all`, `resolve`, and JSON expose the complete current candidate set; the detailed human
 view also shows security provenance.
 
+A revoked member whose contact this computer never saved has no row of its own. `peers` still lists
+it by node ID after the rows, as revoked, with the serial of the verified revocation list. JSON and the
+MCP `fleet` tool carry the same in `revoked_without_contact` and `revocation_serial`, so two computers
+can be compared: the same serial means the same revocation list.
+
 `supgang PEER` searches signed computer names, local tags, shown fingerprints, and stable node IDs.
 An exact match wins. A partial name or small typo returns every significant match, ordered by match
 quality, so a fuzzy lookup never silently hides another candidate. Use `tag PEER TAG` to add a local
