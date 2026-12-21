@@ -872,6 +872,7 @@ If the block list disappears while Supgang runs, do not stop it: the running ser
 whole list, and `supgang block PEER --forget-lost-limits` saves all of it again.
 
 Older releases do not know every limit, so they refuse to start while the `[limits]` section is there.
+Only builds from before Supgang had settings (13 September 2026) ignore it.
 Once you lift the last limit, Supgang removes the section and an older release can start again.
 
 This protects against accidents, incomplete restores and clean-ups. It does not protect against

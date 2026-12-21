@@ -60,10 +60,11 @@ While any limit is set, two notes say so, and say whether the block list must ex
 - a `[limits]` section in `settings.toml`, with `blocked_members = true` or `false`;
 - `owner-limits.json`, owner-only and strict, the only note left if `settings.toml` is lost.
 
-The section has a second use. Releases from 0.2.0-alpha.10 on refuse settings with a section they do not
+The section has a second use. Every release that reads `settings.toml` refuses a section it does not
 know. Those that do not know the block list therefore do not start while a limit
 is set, whichever way they are started: by hand, by a downgrade, or by the return to the previous
-release after a failed update. The last of these leaves the service stopped, which is the intended
+release after a failed update. The first such release is 0.2.0-alpha.10 as of 13 September 2026. A
+release or build from before then has no settings, ignores the file and is not stopped. The last of these leaves the service stopped, which is the intended
 failure. CI runs the last such release on settings that the current code wrote, and requires the refusal.
 
 With a note and no file:
