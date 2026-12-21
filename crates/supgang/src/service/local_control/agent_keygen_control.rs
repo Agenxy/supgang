@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     agent_keygen_protocol::{KeygenReply, KeygenRequest, MAX_REQUEST_BYTES},
-    control::{self, ControlReply},
+    control::{self, ControlReply, ErrorCode},
     ids::NodeId,
     state::LocalState,
 };
@@ -43,6 +43,9 @@ pub(super) async fn handle(
                         nonce: hex::encode(nonce),
                         public_key: hex::encode(public_key),
                     },
+                    Ok(KeygenReply::TurnedOff { .. }) => {
+                        ControlReply::coded(ErrorCode::RemoteSigningOff, control::REMOTE_SIGNING_OFF)
+                    }
                     Ok(KeygenReply::Refused { .. }) => ControlReply::Error {
                         code: None,
                         message: "the key creation peer refused the request".to_owned(),

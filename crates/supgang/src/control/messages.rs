@@ -12,6 +12,8 @@ pub const PEER_SESSION_FAILED: &str = "the session to the peer failed during tun
 pub const BLOCK_SELF: &str = "a computer cannot block itself";
 /// The owner of this computer blocked the member here (ADR 0018).
 pub const PEER_BLOCKED: &str = "the peer is blocked on this computer; `supgang unblock` admits it again";
+/// The peer's owner refuses signing and key creation for every other member.
+pub const REMOTE_SIGNING_OFF: &str = "the peer's owner turned off signing and key creation for other computers; only `supgang config set --remote-signing on` on that computer admits them again";
 /// Immediate refusal when the remote peer has no free per-peer or total tunnel slot.
 pub const PEER_AT_CAPACITY: &str =
     "the peer has reached its tunnel limit; close idle sessions or raise its limit with `supgang tunnel-limits`";

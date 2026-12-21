@@ -31,6 +31,7 @@ const TEMPORARY_ATTEMPTS: usize = 8;
 pub struct Settings {
     address_history: usize,
     relay_serving: bool,
+    remote_signing: bool,
 }
 
 impl Settings {
@@ -48,6 +49,14 @@ impl Settings {
     pub const fn relay_serving(self) -> bool {
         self.relay_serving
     }
+
+    /// Whether other members may ask this computer to sign or to create a
+    /// signing or SSH key (ADR 0011). Off refuses them all and leaves local use
+    /// alone; no remote input can change it.
+    #[must_use]
+    pub const fn remote_signing(self) -> bool {
+        self.remote_signing
+    }
 }
 
 impl Default for Settings {
@@ -55,6 +64,7 @@ impl Default for Settings {
         Self {
             address_history: DEFAULT_ADDRESS_HISTORY,
             relay_serving: true,
+            remote_signing: true,
         }
     }
 }
@@ -68,6 +78,15 @@ struct SettingsDocument {
     /// never turned relay serving off stays readable by older releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay: Option<RelaySettings>,
+    /// Written only when off, like `relay`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signing: Option<SigningSettings>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SigningSettings {
+    remote: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -90,6 +109,7 @@ impl From<Settings> for SettingsDocument {
                 address_history: settings.address_history,
             },
             relay: (!settings.relay_serving).then_some(RelaySettings { serving: false }),
+            signing: (!settings.remote_signing).then_some(SigningSettings { remote: false }),
         }
     }
 }
@@ -125,6 +145,32 @@ pub fn load(state_directory: &Path) -> Result<Settings, SettingsError> {
     load_path(&directory.join(SETTINGS_FILE_NAME))
 }
 
+/// Loads the settings, or says which file is unusable and how to recover. The
+/// defaults are looser than what an owner may have saved, so nothing falls
+/// back to them.
+///
+/// # Errors
+///
+/// Fails as [`load`] does.
+pub fn load_or_explain(state_directory: &Path) -> Result<Settings, String> {
+    load(state_directory).map_err(|error| explain(state_directory, &error))
+}
+
+/// What the owner can do about `error`.
+#[must_use]
+pub fn explain(state_directory: &Path, error: &SettingsError) -> String {
+    if matches!(error, SettingsError::InvalidAddressHistory | SettingsError::Busy) {
+        return error.to_string();
+    }
+    format!(
+        "{error}: {}. Supgang does not start without it, because it may hold limits you set. Correct the file and \
+         its permissions (yours alone, mode 0600). Or move it away to return to the defaults, which let other members \
+         ask this computer to sign and to relay; if you had turned either off, turn it off again with \
+         `supgang config set` before you start Supgang.",
+        state_directory.join(SETTINGS_FILE_NAME).display()
+    )
+}
+
 /// Atomically changes the retained reconnection-address budget.
 ///
 /// # Errors
@@ -132,7 +178,7 @@ pub fn load(state_directory: &Path) -> Result<Settings, SettingsError> {
 /// Rejects out-of-range values, unsafe storage, concurrent mutation, malformed
 /// existing settings, and persistence failures.
 pub fn set_address_history(state_directory: &Path, address_history: usize) -> Result<Settings, SettingsError> {
-    update(state_directory, Some(address_history), None)
+    update(state_directory, Some(address_history), None, None)
 }
 
 /// Atomically changes the local relay-serving opt-out (ADR 0016).
@@ -142,7 +188,17 @@ pub fn set_address_history(state_directory: &Path, address_history: usize) -> Re
 /// Rejects unsafe storage, concurrent mutation, malformed existing settings,
 /// and persistence failures.
 pub fn set_relay_serving(state_directory: &Path, serving: bool) -> Result<Settings, SettingsError> {
-    update(state_directory, None, Some(serving))
+    update(state_directory, None, Some(serving), None)
+}
+
+/// Atomically changes whether other members may ask for signatures and keys.
+///
+/// # Errors
+///
+/// Rejects unsafe storage, concurrent mutation, malformed existing settings,
+/// and persistence failures.
+pub fn set_remote_signing(state_directory: &Path, admitted: bool) -> Result<Settings, SettingsError> {
+    update(state_directory, None, None, Some(admitted))
 }
 
 /// Atomically changes any of the bounded settings, keeping the others.
@@ -155,9 +211,10 @@ pub fn update(
     state_directory: &Path,
     address_history: Option<usize>,
     relay_serving: Option<bool>,
+    remote_signing: Option<bool>,
 ) -> Result<Settings, SettingsError> {
     if let Some(history) = address_history {
-        validated_settings(history, true)?;
+        validated_settings(history, true, true)?;
     }
     let (directory, _lock) = SettingsLock::acquire(state_directory)?;
     let path = directory.join(SETTINGS_FILE_NAME);
@@ -169,18 +226,24 @@ pub fn update(
     let settings = validated_settings(
         address_history.unwrap_or(existing.address_history),
         relay_serving.unwrap_or(existing.relay_serving),
+        remote_signing.unwrap_or(existing.remote_signing),
     )?;
     replace_path(&directory, &path, settings)?;
     Ok(settings)
 }
 
-fn validated_settings(address_history: usize, relay_serving: bool) -> Result<Settings, SettingsError> {
+fn validated_settings(
+    address_history: usize,
+    relay_serving: bool,
+    remote_signing: bool,
+) -> Result<Settings, SettingsError> {
     if !(MIN_ADDRESS_HISTORY..=MAX_ADDRESS_HISTORY).contains(&address_history) {
         return Err(SettingsError::InvalidAddressHistory);
     }
     Ok(Settings {
         address_history,
         relay_serving,
+        remote_signing,
     })
 }
 
@@ -210,6 +273,7 @@ fn load_path(path: &Path) -> Result<Settings, SettingsError> {
     validated_settings(
         document.network.address_history,
         document.relay.is_none_or(|relay| relay.serving),
+        document.signing.is_none_or(|signing| signing.remote),
     )
     .map_err(|_| SettingsError::InvalidFile)
 }
@@ -345,6 +409,24 @@ mod tests {
         assert!(!load(&state_path)?.relay_serving());
         assert!(super::set_relay_serving(&state_path, true)?.relay_serving());
         assert!(!fs::read_to_string(state_path.join(SETTINGS_FILE_NAME))?.contains("relay"));
+        Ok(())
+    }
+
+    #[test]
+    fn remote_signing_is_on_by_default_and_off_is_kept_beside_other_settings() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temporary = crate::storage::test_tempdir()?;
+        let state_path = temporary.path().join("state");
+        drop(state::initialize(&state_path)?);
+        assert!(load(&state_path)?.remote_signing());
+        super::set_relay_serving(&state_path, false)?;
+        assert!(!super::set_remote_signing(&state_path, false)?.remote_signing());
+        let kept = set_address_history(&state_path, 24)?;
+        assert!(!kept.remote_signing() && !kept.relay_serving());
+        assert_eq!(load(&state_path)?, kept);
+        super::set_remote_signing(&state_path, true)?;
+        // The default is not written, so older releases still read the file.
+        assert!(!fs::read_to_string(state_path.join(SETTINGS_FILE_NAME))?.contains("signing"));
         Ok(())
     }
 

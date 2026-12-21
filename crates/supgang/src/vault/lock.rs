@@ -9,6 +9,10 @@ use std::{
 use super::{LOCK_FILE_NAME, VaultError};
 use crate::storage::{no_follow_flag, validate_directory, validate_owner_file_metadata};
 
+/// Half a second in all: many times what one append takes.
+const BRIEF_ATTEMPTS: usize = 50;
+const BRIEF_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
 pub(super) struct Lock {
     file: fs::File,
 }
@@ -19,6 +23,18 @@ impl Lock {
         let directory = validate_directory(state_directory)?;
         let lock = Self::open(&directory, LOCK_FILE_NAME, false)?;
         Ok((directory, lock))
+    }
+
+    /// Retries a short while for a lock held only for one bounded append, so a
+    /// member's refused request cannot make the owner's own signing fail.
+    pub(super) fn open_briefly(directory: &Path, file_name: &str) -> Result<Self, VaultError> {
+        for _attempt in 0..BRIEF_ATTEMPTS {
+            match Self::open(directory, file_name, false) {
+                Err(VaultError::Busy) => std::thread::sleep(BRIEF_PAUSE),
+                other => return other,
+            }
+        }
+        Err(VaultError::Busy)
     }
 
     /// `wait` blocks for the audit lock, which is held only for one append.

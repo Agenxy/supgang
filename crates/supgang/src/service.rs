@@ -160,9 +160,9 @@ pub enum ServiceError {
     /// The durable peer cache failed to open.
     #[error("service peer directory failed validation")]
     PeerDirectory(#[from] PeerDirectoryError),
-    /// The list of members blocked on this computer is unusable.
+    /// A file holding the owner's limits, on members or on requests, is unusable.
     #[error("{0}")]
-    BlockedMembers(String),
+    OwnerLimits(String),
     /// The private local-control socket failed validation or setup.
     #[error("service local control failed validation")]
     Control(#[from] control::ControlError),
@@ -217,7 +217,8 @@ pub fn run_with_ready(
     let policy =
         crate::tunnel_policy::load(state_directory.as_ref()).map_err(|_| ServiceError::InvalidConfiguration)?;
     config.clone().with_mapped_addresses(&policy.mapped)?;
-    crate::member_block::load(state_directory.as_ref()).map_err(ServiceError::BlockedMembers)?;
+    crate::member_block::load(state_directory.as_ref()).map_err(ServiceError::OwnerLimits)?;
+    crate::settings::load_or_explain(state_directory.as_ref()).map_err(ServiceError::OwnerLimits)?;
     if local_state
         .revocations()
         .contains(&local_state.identity().device.node_id())

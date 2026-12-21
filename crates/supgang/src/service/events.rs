@@ -20,7 +20,7 @@ pub(super) enum PeerEvent {
         connection_id: usize,
         request: crate::agent_keygen_protocol::KeygenRequest,
         prepared: Option<crate::vault::PreparedVault>,
-        reply: tokio::sync::oneshot::Sender<Option<[u8; 32]>>,
+        reply: tokio::sync::oneshot::Sender<Result<[u8; 32], crate::vault::VaultError>>,
         permit: tokio::sync::OwnedSemaphorePermit,
     },
     RendezvousRequest {

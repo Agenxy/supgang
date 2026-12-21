@@ -157,7 +157,7 @@ pub fn sign(
                 expires_at: super::unix_now().checked_add(300).ok_or(VaultError::MemberAuthority)?,
             };
             let directory = crate::storage::validate_directory(state_directory)?;
-            super::agent_audit::denied(&directory, requester, &request, Some(&public_key))?;
+            super::agent_audit::denied(&directory, requester, &request, Some(&public_key), true)?;
             return Err(VaultError::AgentPolicyDenied);
         }
         let directory = crate::storage::validate_directory(state_directory)?;
@@ -218,6 +218,12 @@ pub fn sign_member(
     request
         .validate(super::unix_now())
         .map_err(|_| VaultError::InvalidSigningRequest)?;
+    super::remote_switch::admit(
+        state_directory,
+        requester,
+        super::remote_switch::RemoteRequest::Sign(request),
+        &session_current,
+    )?;
     let (_directory, _vault_lock) = Lock::acquire(state_directory)?;
     if !session_current() {
         return Err(VaultError::MemberAuthority);
@@ -344,7 +350,7 @@ fn record_denial(
     if !session_current() {
         return Err(VaultError::MemberAuthority);
     }
-    super::agent_audit::denied(directory, requester, request, public_key)
+    super::agent_audit::denied(directory, requester, request, public_key, true)
 }
 
 pub(super) fn current_member_for(state_directory: &Path, requester: crate::ids::NodeId) -> Result<(), VaultError> {

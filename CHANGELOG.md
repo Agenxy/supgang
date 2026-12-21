@@ -31,6 +31,16 @@ All notable project changes are recorded here.
   session's tunnel streams until then, so they failed with "the session to the peer failed during
   tunnel setup" after 5 s. The computer that initiates syncs now syncs as soon as a session starts,
   and streams it accepts no longer postpone its next periodic sync.
+- Add `supgang config set --remote-signing off`: this computer refuses every signature, new signing
+  key and new SSH key that another member asks it for, and keeps using its own keys. It applies to
+  the next request, works on any member, and is on by default. The caller gets the new error code
+  `remote_signing_off`, and the refusal is recorded in the agent audit. `config` and `status` show
+  the setting. See ADR 0011.
+- `supgang run` with an unreadable `settings.toml` now says which file is wrong and how to recover,
+  and every way of starting the service refuses it.
+- `supgang sign --remote` and `supgang vault keygen --remote` now give their `--json` errors a stable
+  `code` where one applies.
+- Refused member requests can no longer fill the agent audit and so stop this computer's own signing.
 - Add `supgang block PEER`, `supgang unblock PEER` and `supgang blocked`: refuse one member on this
   computer only. It needs no hive root, is never signed or shared, and can be undone, unlike
   `supgang revoke`. It takes effect at once in a running service and at the next start in a stopped

@@ -41,6 +41,8 @@ pub enum ErrorClass {
     PeerBlocked,
     /// The member is blocked now, but not after the service restarts.
     BlockNotSaved,
+    /// The peer's owner refuses signing and key creation for other members.
+    RemoteSigningOff,
     /// The selector is a gang name the owner removed.
     GangNameRemoved,
     /// The computer is known but has no fresh, non-conflicted signed record.
@@ -92,6 +94,7 @@ impl ErrorClass {
             ErrorCode::Revoked => Self::PeerRevoked,
             ErrorCode::PeerBlocked => Self::PeerBlocked,
             ErrorCode::BlockNotSaved => Self::BlockNotSaved,
+            ErrorCode::RemoteSigningOff => Self::RemoteSigningOff,
             ErrorCode::Refused => Self::Refused,
             ErrorCode::UpstreamUnavailable => Self::UpstreamUnavailable,
             ErrorCode::InvalidName => Self::InvalidName,

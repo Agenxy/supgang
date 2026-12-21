@@ -16,7 +16,7 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use crate::{
-    cli::{render_error, render_json},
+    cli::{render_command_error, render_error, render_json},
     cli_args::VaultCommand,
     vault::{self, AgentPolicy, MAX_SECRET_BYTES, SecureEnclave, Summary},
 };
@@ -136,25 +136,28 @@ pub fn run(
             remote,
             name,
             note,
-        } => keygen::with_terminal(
-            state_directory,
-            &name,
-            &note,
-            KeygenOptions {
-                kind: match (signing.is_some(), ssh.is_some()) {
-                    (true, false) => Some(KeygenKind::Signing),
-                    (false, true) => Some(KeygenKind::Ssh),
-                    _ => None,
+        } => {
+            return keygen::with_terminal(
+                state_directory,
+                &name,
+                &note,
+                KeygenOptions {
+                    kind: match (signing.is_some(), ssh.is_some()) {
+                        (true, false) => Some(KeygenKind::Signing),
+                        (false, true) => Some(KeygenKind::Ssh),
+                        _ => None,
+                    },
+                    json,
+                    owner_terminal: io::stdin().is_terminal(),
+                    contexts,
+                    members,
+                    remote,
                 },
-                json,
-                owner_terminal: io::stdin().is_terminal(),
-                contexts,
-                members,
-                remote,
-            },
-            output,
-            error,
-        ),
+                output,
+                error,
+            )
+            .unwrap_or_else(|failure| render_command_error(json, &failure, output, error));
+        }
         VaultCommand::MigrateAgentPolicy {
             name,
             expect_fingerprint,

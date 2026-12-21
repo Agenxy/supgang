@@ -9,7 +9,7 @@ use crate::{
     agent_sign_protocol::MacBinding,
     ids::{HiveId, NodeId},
     peer_stream::{self, StreamKind},
-    vault::{self, SecureEnclave},
+    vault::{self, ServiceEnclave, VaultError},
 };
 
 use super::{PeerEvent, active::SessionAuthorization, peer_actor::PeerUpdateContext};
@@ -118,40 +118,44 @@ async fn process(
     let preparation_authorization = authorization.clone();
     let preparation_connection = connection.clone();
     let (prepared, permit) = tokio::task::spawn_blocking(move || {
-        let prepared = vault::prepare_member_vault(&directory, &SecureEnclave, requester, &preparation_request, || {
-            now().is_ok_and(|time| preparation_authorization.is_current(time))
-                && preparation_connection.close_reason().is_none()
-        })
-        .ok();
+        let prepared =
+            vault::prepare_member_vault(&directory, &ServiceEnclave, requester, &preparation_request, || {
+                now().is_ok_and(|time| preparation_authorization.is_current(time))
+                    && preparation_connection.close_reason().is_none()
+            });
         (prepared, permit)
     })
     .await
     .map_err(|_| ())?;
-    let Some(prepared) = prepared else {
-        return Err(());
-    };
     if !authorization.is_current(now()?) || connection.close_reason().is_some() {
         return Err(());
     }
-    let (reply_sender, reply_receiver) = tokio::sync::oneshot::channel();
-    events
-        .send(PeerEvent::AgentKeygen {
-            peer: requester,
-            connection_id: connection.stable_id(),
-            request,
-            prepared,
-            reply: reply_sender,
-            permit,
-        })
-        .await
-        .map_err(|_| ())?;
-    let creation = reply_receiver.await.map_err(|_| ())?;
+    let creation = match prepared {
+        Ok(prepared) => {
+            let (reply, created) = tokio::sync::oneshot::channel();
+            events
+                .send(PeerEvent::AgentKeygen {
+                    peer: requester,
+                    connection_id: connection.stable_id(),
+                    request,
+                    prepared,
+                    reply,
+                    permit,
+                })
+                .await
+                .map_err(|_| ())?;
+            created.await.map_err(|_| ())?
+        }
+        Err(VaultError::RemoteSigningOff) => Err(VaultError::RemoteSigningOff),
+        Err(_) => return Err(()),
+    };
     // A committed activation is a historical result even if the session or
     // request deadline changes while its final audit fsync is completing.
-    let reply = creation.map_or(KeygenReply::Refused { nonce }, |public_key| KeygenReply::Created {
-        nonce,
-        public_key,
-    });
+    let reply = match creation {
+        Ok(public_key) => KeygenReply::Created { nonce, public_key },
+        Err(VaultError::RemoteSigningOff) => KeygenReply::TurnedOff { nonce },
+        Err(_) => KeygenReply::Refused { nonce },
+    };
     let bytes = reply.encode().map_err(|_| ())?;
     if bytes.len() > MAX_RESPONSE_BYTES {
         return Err(());
