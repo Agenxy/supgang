@@ -25,8 +25,10 @@ end to end. This grants every authorized hive member access to the exposed appli
 application must retain its own authorization.
 
 Fixed stream headers, five-second setup deadlines, nonqueued per-peer and global admission, bounded
-copy buffers, transport receive windows and configurable idle deadlines bound resource use. Removing
-an exposure closes existing authenticated sessions before the owner receives acknowledgement.
+copy buffers, transport receive windows and configurable idle deadlines bound resource use. Removing,
+retargeting or changing the preamble of an exposure ends the tunnels admitted under it: once the owner
+receives acknowledgement, none of them carries another byte. The peer sessions and tunnels to other
+services are not touched.
 Revocation and expiry cancel both loopback and QUIC I/O. Verified contact refresh can extend only a
 still-current session bound to the same device, transport key and generation; it cannot revive
 expired or revoked authority. Persistent policy is owner-only, size bounded and atomically replaced.

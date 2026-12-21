@@ -130,7 +130,8 @@ fn turning_the_preamble_off_leaves_only_caller_bytes() -> Result<(), Error> {
     let received = serve_once(accept(listener));
     expose(solis, Exposure::loopback(name, port))?;
     let without = round_trip(&world, "preview", received)?;
-    // Turning the preamble off ended the sessions that held the old setting.
+    // Turning the preamble off ends only tunnels under the old setting; the
+    // peer session that carried them stays.
     let Some(ControlReply::Status { value }) = request(&solis.path, ControlRequest::Status)? else {
         return Err("status reply missing".into());
     };
@@ -138,8 +139,8 @@ fn turning_the_preamble_off_leaves_only_caller_bytes() -> Result<(), Error> {
         value
             .recent_connections
             .iter()
-            .any(|event| event.reason == "local tunnel policy changed"),
-        "changing the preamble did not end existing sessions"
+            .all(|event| event.reason != "local tunnel policy changed"),
+        "changing the preamble ended the peer session"
     );
     assert_eq!(
         without, b"caller bytes",

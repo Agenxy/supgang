@@ -86,9 +86,9 @@ reads as loopback targets with the preamble off. The file bound rises from 4 KiB
 sixteen exposures with the longest paths fit. An older runtime refuses a file that uses the
 new fields, because it rejects unknown fields; it never silently drops a preamble.
 
-Changing an exposure's target or preamble setting ends existing sessions before
-acknowledgement, as removal and retargeting already did, so no tunnel runs on a setting the
-owner replaced.
+Changing an exposure's target or preamble setting ends the tunnels admitted under the old
+setting, as removal does, so no tunnel runs on a setting the owner replaced. The peer sessions
+that carried them, and tunnels to other services, are not touched.
 
 The local control protocol adds one request (14) for an exposure with a Unix target or a
 preamble. Plain loopback exposures keep the original request, so a new CLI still manages an

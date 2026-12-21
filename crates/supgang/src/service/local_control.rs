@@ -402,11 +402,7 @@ async fn handle_control(
         )
         .into_unchanged(),
         ControlRequest::Expose { .. } | ControlRequest::ExposeTarget { .. } => {
-            let (reply, removes_grant) = tunnel_control::expose(view.tunnels, view.state_directory, &request, active);
-            if removes_grant {
-                view.draining.invalidate_all(b"local tunnel policy changed");
-            }
-            Some(reply).into_unchanged()
+            Some(tunnel_control::expose(view.tunnels, view.state_directory, &request)).into_unchanged()
         }
         ControlRequest::Restart => {
             Some(restart_reply(view.instance_id, view.restart_requested, is_supervised())).into_unchanged()

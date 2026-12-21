@@ -4,6 +4,11 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Changing or removing an exposure now ends only the tunnels open to that service. Before,
+  `supgang unexpose`, a new target or a new preamble setting closed every authenticated peer
+  session on the computer, and with them tunnels to unrelated services. Each tunnel now holds the
+  grant it was admitted under and ends when that grant does, including when the owner removes and
+  restores the exposure at once, and no byte moves on it after the change is acknowledged.
 - `supgang mcp` now notices when its binary has been replaced since it started, and answers every
   tool call with an error asking the client to reconnect instead of serving the old code's view. An
   MCP client keeps one server process for its whole session, so after an upgrade it could keep a

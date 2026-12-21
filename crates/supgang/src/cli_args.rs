@@ -164,7 +164,7 @@ pub enum Command {
         #[arg(long, value_name = "VERSION", value_parser = ["v1"])]
         identity_preamble: Option<String>,
     },
-    /// Remove a service exposure and end existing sessions under that policy.
+    /// Remove a service exposure and end the tunnels open to it, nothing else.
     Unexpose { name: String },
     /// List named loopback exposures and tunnel limits without changing policy.
     Exposures,

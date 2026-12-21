@@ -1,6 +1,6 @@
 //! Session-authorized, bounded transport to explicit local services.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use quinn::{RecvStream, SendStream};
 use tokio::{
@@ -28,9 +28,39 @@ const REPLY_AT_CAPACITY: u8 = 2;
 const REPLY_UPSTREAM_UNAVAILABLE: u8 = 3;
 const MAX_CAPACITY_REFUSALS: usize = 4;
 
+/// Which exposure grants are in force. A name is present only while it is
+/// exposed, so this is bounded by the exposure limit, and its number changes
+/// whenever the owner removes, retargets or re-grants it. A tunnel holds the
+/// number it was admitted under, so even a removal undone at once ends it.
+#[derive(Debug, Default)]
+pub(super) struct Grants {
+    latest: u64,
+    current: BTreeMap<ServiceName, u64>,
+}
+
+impl Grants {
+    fn of(policy: &TunnelPolicy) -> Self {
+        let mut grants = Self::default();
+        for exposure in &policy.exposures {
+            grants.renew(exposure.name.clone());
+        }
+        grants
+    }
+
+    fn renew(&mut self, name: ServiceName) {
+        self.latest = self.latest.wrapping_add(1);
+        self.current.insert(name, self.latest);
+    }
+
+    fn number(&self, name: &ServiceName) -> Option<u64> {
+        self.current.get(name).copied()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct TunnelRuntime {
     pub(super) policy: watch::Sender<TunnelPolicy>,
+    grants: watch::Sender<Grants>,
     pub(super) admission: Arc<Semaphore>,
     pub(super) admission_total: usize,
 }
@@ -65,9 +95,11 @@ impl TunnelRuntime {
         let policy = tunnel_policy::load(directory)?;
         let admission_total = policy.total;
         let admission = Arc::new(Semaphore::new(policy.total));
+        let (grants, _) = watch::channel(Grants::of(&policy));
         let (policy, _) = watch::channel(policy);
         Ok(Self {
             policy,
+            grants,
             admission,
             admission_total,
         })
@@ -103,11 +135,34 @@ impl TunnelRuntime {
         Ok(())
     }
 
+    /// The number of the grant now in force for `name`.
+    #[cfg(test)]
+    pub(super) fn grant_number(&self, name: &ServiceName) -> Option<u64> {
+        self.grants.borrow().number(name)
+    }
+
+    /// Saves and applies one exposure change. Removing, retargeting or
+    /// changing the preamble of an exposure ends the tunnels admitted under
+    /// it, and nothing else: the peer sessions that carry them, and every
+    /// tunnel to another service, stay up.
     pub(super) fn expose(&self, directory: &Path, change: ExposureChange) -> Result<(), String> {
         let mut policy = self.policy.borrow().clone();
+        let ends_grant = change.ends_grant(&policy);
+        let name = change.name().clone();
         change.apply(&mut policy)?;
         tunnel_policy::save(directory, &policy)?;
+        let exposed = policy.exposure(&name).is_some();
         self.policy.send_replace(policy);
+        self.grants.send_if_modified(|grants| {
+            if !exposed {
+                return grants.current.remove(&name).is_some();
+            }
+            if ends_grant || grants.number(&name).is_none() {
+                grants.renew(name);
+                return true;
+            }
+            false
+        });
         Ok(())
     }
 }
@@ -226,7 +281,7 @@ async fn incoming(
 ) {
     let _admission = (global, peer);
     let IncomingSession { authorization, caller } = session;
-    let mut policy = runtime.policy.subscribe();
+    let mut grants = runtime.grants.subscribe();
     let setup = async {
         if !authorization.is_current(unix_time().map_err(|_| ())?) {
             return Err(());
@@ -234,8 +289,9 @@ async fn incoming(
         let mut bytes = [0; 16];
         receive.read_exact(&mut bytes).await.map_err(|_| ())?;
         let name = tunnel_policy::decoded_name(bytes).map_err(|_| ())?;
-        let exposure = policy.borrow().exposure(&name).cloned();
-        let Some(exposure) = exposure else {
+        let exposure = runtime.policy.borrow().exposure(&name).cloned();
+        let grant = runtime.grants.borrow().number(&name);
+        let (Some(exposure), Some(grant)) = (exposure, grant) else {
             let _refusal = send.write_all(&[REPLY_REFUSED]).await;
             return Err(());
         };
@@ -249,29 +305,38 @@ async fn incoming(
         if !authorization.is_current(unix_time().map_err(|_| ())?) {
             return Err(());
         }
+        // The owner may have changed the exposure while its server was being
+        // connected; a tunnel never starts on a grant that has ended.
+        if runtime.grants.borrow().number(&exposure.name) != Some(grant) {
+            let _refusal = send.write_all(&[REPLY_REFUSED]).await;
+            return Err(());
+        }
         send.write_all(&[REPLY_ACCEPTED]).await.map_err(|_| ())?;
-        Ok((local, exposure))
+        Ok((local, exposure.name, grant))
     };
     let setup = tokio::select! {
         result = tokio::time::timeout(SETUP_TIMEOUT, setup) => result,
         () = authorization.wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => return,
     };
-    let Ok(Ok((local, exposure))) = setup else {
+    let Ok(Ok((local, name, grant))) = setup else {
         return;
     };
-    let idle = Duration::from_secs(policy.borrow().idle_seconds);
+    let idle = Duration::from_secs(runtime.policy.borrow().idle_seconds);
     let transfer = local.relay(send, receive, idle);
     let cancellation = async {
-        while policy.borrow().exposure(&exposure.name) == Some(&exposure) {
-            if policy.changed().await.is_err() {
+        while grants.borrow().number(&name) == Some(grant) {
+            if grants.changed().await.is_err() {
                 break;
             }
         }
     };
+    // Checked in this order, so no byte moves once the session or the grant
+    // has ended.
     tokio::select! {
-        _result = transfer => {}
+        biased;
         () = authorization.wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => {}
         () = cancellation => {}
+        _result = transfer => {}
     }
 }
 
@@ -369,8 +434,18 @@ where
     W: AsyncWrite + Unpin,
 {
     let (activity, mut observed) = watch::channel(tokio::time::Instant::now());
+    // The far side ends a tunnel by stopping our stream and finishing its own.
+    // An idle local program would never notice the first, and would hold a
+    // tunnel slot until it closed. What the far side already sent still arrives.
+    let stopped = send.stopped();
+    let sending = async {
+        tokio::select! {
+            result = copy(read, send, &activity) => result,
+            _stopped = stopped => Ok(()),
+        }
+    };
     let transfer = async {
-        tokio::try_join!(copy(read, send, &activity), copy(receive, write, &activity))?;
+        tokio::try_join!(sending, copy(receive, write, &activity))?;
         Ok(())
     };
     let idle_deadline = async {

@@ -147,28 +147,16 @@ pub(super) fn expose(
     tunnels: &TunnelRuntime,
     state_directory: &std::path::Path,
     request: &control::ControlRequest,
-    active: &BTreeMap<NodeId, ActiveConnection>,
-) -> (ControlReply, bool) {
+) -> ControlReply {
     let result = exposure_change(request).and_then(|change| {
         // The service is the process that will connect, so it checks the
         // socket target as itself before saving.
         change.check_configurable()?;
-        let removes_grant = change.ends_grant(&tunnels.policy.borrow());
-        tunnels.expose(state_directory, change).map(|()| removes_grant)
+        tunnels.expose(state_directory, change)
     });
     match result {
-        Ok(removes_grant) => {
-            // End existing session authority before acknowledging a policy
-            // removal, retarget or preamble change. A newly added grant does
-            // not invalidate an unrelated live tunnel or require a new peer handshake.
-            if removes_grant {
-                for connection in active.values() {
-                    connection.invalidate(b"local tunnel policy changed");
-                }
-            }
-            (ControlReply::ExposureChanged, removes_grant)
-        }
-        Err(message) => (ControlReply::error(message), false),
+        Ok(()) => ControlReply::ExposureChanged,
+        Err(message) => ControlReply::error(message),
     }
 }
 

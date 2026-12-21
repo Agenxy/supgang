@@ -270,6 +270,14 @@ pub enum ExposureChange {
 }
 
 impl ExposureChange {
+    /// The service this change is about.
+    pub const fn name(&self) -> &ServiceName {
+        match self {
+            Self::Set(exposure) => &exposure.name,
+            Self::Remove(name) => name,
+        }
+    }
+
     /// Whether applying the change ends authority that existing tunnels hold:
     /// a removal, a retarget, or a changed preamble setting.
     pub fn ends_grant(&self, policy: &TunnelPolicy) -> bool {

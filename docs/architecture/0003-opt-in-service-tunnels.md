@@ -67,7 +67,8 @@ Keep control/gossip receive budgets reserved within QUIC's fixed stream/window c
 Idle behavior must permit interactive SSH but cannot leave admission occupied after session expiry.
 QUIC reserves eighteen bidirectional stream slots and a fixed 2 MiB connection receive window:
 at most sixteen application streams plus control/update capacity, with 64 KiB per-stream windows.
-Changing exposure closes existing authenticated sessions before acknowledgement; reconnecting sessions use the new policy.
+Changing an exposure ends the tunnels admitted under it, by the exposure's own cancellation authority. It does not
+close the authenticated sessions that carried them, so tunnels to other services and other members' work continue.
 
 ## Threat boundaries and rejection tests
 

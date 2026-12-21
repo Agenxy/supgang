@@ -255,15 +255,6 @@ impl DrainingConnections {
         });
     }
 
-    /// Ends every tunnel drain. Superseded connections are already ending:
-    /// they close after the next publication, with their own reason.
-    pub(super) fn invalidate_all(&mut self, reason: &'static [u8]) {
-        for drain in self.slots.values() {
-            drain.connection.invalidate(reason);
-        }
-        self.slots.clear();
-    }
-
     pub(super) fn bound_wait(&self, wait: Duration) -> Duration {
         if self.slots.is_empty() && self.superseded.is_empty() {
             wait

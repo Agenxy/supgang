@@ -9,6 +9,7 @@ use super::{
 use crate::{candidate::CandidateKind, ids::NodeId};
 
 mod agent_sign;
+mod exposure_change;
 mod forward;
 mod gang_names;
 mod live_root;
@@ -19,6 +20,7 @@ mod relay_path;
 mod release_awareness;
 mod scenarios;
 mod sim_harness;
+mod trio;
 
 const _: () = {
     assert!(MAX_PENDING_INBOUND_SESSIONS > 0);
