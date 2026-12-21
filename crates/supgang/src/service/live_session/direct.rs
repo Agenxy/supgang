@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
 use quinn::Endpoint;
 
 use super::{
-    LiveSessionState, OutboundDials, RememberedPeerSchedule, SessionTaskResult, completed,
+    Footing, LiveSessionState, OutboundDials, RememberedPeerSchedule, SessionTaskResult, SessionTasks, completed,
     recovery::{on_link_bypass_candidates, recovery_candidates},
 };
 use crate::{
@@ -23,7 +23,7 @@ pub(super) fn schedule_direct_peer(
     endpoint: &Endpoint,
     (dial_cursor, dials): (&mut usize, &mut OutboundDials),
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &mut LiveSessionState<'_>,
 ) -> Option<RememberedPeerSchedule> {
     let now = tokio::time::Instant::now();
@@ -119,7 +119,7 @@ pub(super) fn schedule_direct_peer(
 pub(super) fn spawn_dial(
     endpoint: &Endpoint,
     (device, dials): (&Arc<DeviceIdentity>, &mut OutboundDials),
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
     (target, candidates): (NodeId, Vec<(PeerContact, SocketAddr)>),
     claims_outbound_slot: bool,
@@ -128,7 +128,8 @@ pub(super) fn spawn_dial(
     let snapshot = live.snapshot(device);
     let capped_address = live.quality.capped_address(target);
     dials.start(target, claims_outbound_slot);
-    tasks.spawn(async move {
+    let footing = Footing::now(candidates.iter().map(|(_, address)| address.ip()));
+    tasks.spawn(footing, Some((target, claims_outbound_slot)), async move {
         let authenticated = dial_peer(
             &endpoint,
             &SessionAuthentication {

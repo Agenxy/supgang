@@ -75,9 +75,8 @@ use interface_refresh::{
     refresh_service_candidates,
 };
 use live_session::{
-    LiveSessionState, OutboundDials, PendingReplacement, ReplacementResult, SessionTaskResult,
-    finish_ready_replacements, finish_ready_sessions, schedule_owed_peers, schedule_remembered_peer,
-    schedule_rendezvous_offers,
+    LiveSessionState, OutboundDials, PendingReplacement, ReplacementResult, finish_ready_replacements,
+    finish_ready_sessions, schedule_owed_peers, schedule_remembered_peer, schedule_rendezvous_offers,
 };
 use local_control::{
     ControlActivity, ControlView, PeerEventState, import_received, import_received_reachability,
@@ -299,9 +298,9 @@ async fn service_loop(
     let mut rendezvous_intents = rendezvous::RendezvousIntents::new();
     let mut sync_mutation_budget = local_control::SyncMutationBudget::new();
     let network_identity = Arc::new(local_state.identity().device.duplicate_for_network_actor());
-    let mut inbound_tasks = tokio::task::JoinSet::new();
-    let mut priority_inbound_tasks = tokio::task::JoinSet::new();
-    let mut outbound_tasks = tokio::task::JoinSet::new();
+    let mut inbound_tasks = live_session::SessionTasks::default();
+    let mut priority_inbound_tasks = live_session::SessionTasks::default();
+    let mut outbound_tasks = live_session::SessionTasks::default();
     let mut actor_tasks = tokio::task::JoinSet::new();
     let mut inbound_admission = InboundAdmission::new();
     let mut outbound = OutboundDials::default();
@@ -399,20 +398,15 @@ async fn service_loop(
             #[cfg(test)]
             test_controls::note_interface_change();
             path_quality.network_changed(now);
-            live_session::cancel_pending_replacements(
-                &mut replacements,
-                &mut replacement_tasks,
-                b"network route changed",
-            )
-            .await;
+            let networks = crate::network::interface_networks().unwrap_or_default();
+            live_session::cancel_departed_replacements(&mut replacements, &networks);
             live_session::reset_network_recovery(
                 &mut active,
                 &mut noncanonical_outbound,
                 [&mut outbound_tasks, &mut inbound_tasks, &mut priority_inbound_tasks],
                 &mut outbound,
                 &mut known_networks,
-            )
-            .await;
+            );
             silence.probe_departed(&active, &known_networks);
             next_dial = retry_schedule::on_link_retry_deadline(&active, directory, unix_time()?, now, next_dial);
         }

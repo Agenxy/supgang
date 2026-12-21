@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use quinn::Endpoint;
 
-use super::{LiveSessionState, OutboundDials, SessionTaskResult, direct::spawn_dial, recovery::recovery_candidates};
+use super::{LiveSessionState, OutboundDials, SessionTasks, direct::spawn_dial, recovery::recovery_candidates};
 use crate::{
     identity::DeviceIdentity,
     ids::NodeId,
@@ -27,7 +27,7 @@ pub(in crate::service) fn schedule_owed_peers(
     endpoint: &Endpoint,
     fresh: &mut FreshPeers,
     (device, dials): (&Arc<DeviceIdentity>, &mut OutboundDials),
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
     let Ok(unix_now) = unix_time() else {

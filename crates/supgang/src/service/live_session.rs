@@ -31,7 +31,10 @@ mod direct;
 mod owed;
 mod recovery;
 mod relayed;
-pub(super) use completion::{cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions};
+mod session_tasks;
+pub(super) use completion::{
+    cancel_departed_replacements, cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions,
+};
 pub(super) use dials::OutboundDials;
 pub(super) use owed::schedule_owed_peers;
 #[cfg(test)]
@@ -39,6 +42,8 @@ use recovery::eligible_hints;
 #[cfg(test)]
 use recovery::recovery_candidates;
 pub(super) use relayed::schedule_remembered_peer;
+use session_tasks::Footing;
+pub(super) use session_tasks::SessionTasks;
 
 pub(super) struct LiveSessionState<'a> {
     pub(super) update: Option<&'a PeerUpdateContext>,
@@ -91,6 +96,9 @@ pub(super) struct PendingReplacement {
     pub(super) connection: Connection,
     old_id: usize,
     origin: ConnectionOrigin,
+    /// The networks this computer was on when the candidate was dialled or
+    /// accepted.
+    footing: Footing,
 }
 
 pub(super) struct ReplacementResult {
@@ -181,7 +189,7 @@ impl LiveSessionState<'_> {
         &mut self,
         connection: Connection,
         exchange: AuthenticatedExchange,
-        origin: ConnectionOrigin,
+        (origin, footing): (ConnectionOrigin, Footing),
         superseded: Option<super::liveness::Superseded>,
         registered_old: Option<(usize, bool)>,
     ) -> Result<(), ServiceError> {
@@ -272,6 +280,7 @@ impl LiveSessionState<'_> {
                 connection: connection.clone(),
                 old_id: old.id,
                 origin,
+                footing,
             },
         );
         #[cfg(test)]
@@ -445,20 +454,21 @@ impl LiveSessionState<'_> {
 #[cfg(test)]
 mod recovery_tests;
 
-pub(super) async fn reset_network_recovery(
+pub(super) fn reset_network_recovery(
     active: &mut BTreeMap<NodeId, ActiveConnection>,
     noncanonical: &mut BTreeSet<NodeId>,
-    pending: [&mut tokio::task::JoinSet<SessionTaskResult>; 3],
+    pending: [&mut SessionTasks; 3],
     dials: &mut OutboundDials,
     known_networks: &mut Vec<network::InterfaceNetwork>,
 ) {
-    // In-flight attempts captured the old local contact and route selection.
-    // Drain cancellation results before the ordinary join loop can see them.
-    for tasks in pending {
-        tasks.shutdown().await;
-    }
+    let networks = network::interface_networks();
+    // Attempts begun before the change captured the old local contact and
+    // route selection. The rest already run on the networks as they are now.
     dials.clear();
-    if let Ok(networks) = network::interface_networks() {
+    for tasks in pending {
+        tasks.end_obsolete(networks.as_deref().unwrap_or_default(), dials);
+    }
+    if let Ok(networks) = networks {
         super::active::retire_unroutable(active, &networks);
         noncanonical.retain(|peer| active.contains_key(peer));
         *known_networks = networks;
@@ -469,11 +479,12 @@ pub(super) fn schedule_incoming_peer(
     incoming: Incoming,
     capped_server_config: Option<Arc<quinn::ServerConfig>>,
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
     let snapshot = live.snapshot(device);
-    tasks.spawn(async move {
+    let footing = Footing::now([incoming.remote_address().ip()]);
+    tasks.spawn(footing, None, async move {
         let connecting = match capped_server_config {
             Some(config) => incoming.accept_with(config),
             None => incoming.accept(),
@@ -525,7 +536,7 @@ pub(super) fn schedule_rendezvous_offers(
     endpoint: &Endpoint,
     offers: Vec<RendezvousOfferEvent>,
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
     let mut scheduled = std::collections::BTreeSet::new();
@@ -544,7 +555,7 @@ pub(super) fn schedule_rendezvous_offers(
         };
         let endpoint = endpoint.clone();
         let snapshot = live.snapshot(device);
-        tasks.spawn(async move {
+        tasks.spawn(Footing::now([offer.address.ip()]), None, async move {
             let authenticated = dial_observed_peer(
                 &endpoint,
                 &SessionAuthentication {

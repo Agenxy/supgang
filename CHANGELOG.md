@@ -21,6 +21,10 @@ All notable project changes are recorded here.
   network if the laptop dialled it, but the next interface poll ended it because the home network was
   gone. Such a session to a global address is now probed once (at most 5 s, about 1 s from a LAN) and
   ended only if it does not answer. A session to a private address still ends at once.
+- Return to the home network's direct path promptly. A laptop back home could start a session on the new
+  network just before its interface poll, which then ended it as if it belonged to the network just left.
+  The other computer had often begun or finished switching to it, so it backed off for a minute, or its
+  redials were refused for up to 30 s. The poll now ends only the attempts begun on a network that is gone.
 - Answer a tunnel opened just after a peer restarts within its setup deadline. A computer that still
   held its session to the peer's previous run admitted the new session only after the peer's first
   periodic contact sync, a retry interval (15 s by default) after the peer started, and held the new

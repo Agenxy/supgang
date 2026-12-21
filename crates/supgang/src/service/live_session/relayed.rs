@@ -10,7 +10,7 @@ use std::{io::Write as _, sync::Arc};
 use quinn::Endpoint;
 
 use super::{
-    LiveSessionState, RememberedPeerSchedule, SessionAuthentication, SessionTaskResult, completed,
+    Footing, LiveSessionState, RememberedPeerSchedule, SessionAuthentication, SessionTasks, completed,
     direct::schedule_direct_peer,
 };
 use crate::{
@@ -23,7 +23,7 @@ pub(in crate::service) fn schedule_remembered_peer(
     endpoint: &Endpoint,
     round: (&mut usize, &mut super::OutboundDials),
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &mut LiveSessionState<'_>,
 ) -> Option<RememberedPeerSchedule> {
     let scheduled = schedule_direct_peer(endpoint, round, device, tasks, live)?;
@@ -36,7 +36,7 @@ pub(in crate::service) fn schedule_remembered_peer(
 fn schedule_relayed_peer(
     target: NodeId,
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
     let Some(path) = live.update.and_then(|update| update.relay.clone()) else {
@@ -52,7 +52,8 @@ fn schedule_relayed_peer(
         return;
     };
     let snapshot = live.snapshot(device);
-    tasks.spawn(async move {
+    let footing = Footing::now([relay_connection.remote_address().ip()]);
+    tasks.spawn(footing, None, async move {
         let authenticated = match path.open_flow(relay, &relay_connection, target).await {
             Ok(address) => {
                 let authentication = SessionAuthentication {
