@@ -4,6 +4,9 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- A revoked computer no longer makes a partial name or a small typo ambiguous. If a current computer
+  matches loosely, revoked ones are left out. A revoked computer's exact name, tag, fingerprint or node ID
+  still selects it, so commands refuse it as before, and two current matches stay ambiguous.
 - Warn when an older copy of `settings.toml` or `blocked-members.json` is put back. While a limit is
   set, `owner-limits-written.json` records the SHA-256 of each as Supgang last wrote it. A file that
   differs is shown by `status` (new `limit_warnings` field), `blocked` (`saved_list_warning`) and

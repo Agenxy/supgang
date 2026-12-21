@@ -80,7 +80,8 @@ pub fn resolve_selector_from_rows(rows: &[PeerRow], selector: &str) -> Result<No
 /// What a selector that matches no known computer is told.
 pub const NO_SIGNIFICANT_MATCH: &str = "no known peer significantly matches that name, tag, or fingerprint";
 
-/// Returns every exact match, or every significantly ranked fuzzy match.
+/// Returns every exact match, or every significantly ranked fuzzy match. A
+/// fuzzy match to a revoked computer counts only if no current one matches.
 pub fn selector_matches_from_rows(rows: &[PeerRow], selector: &str) -> Result<Vec<PeerSelectorMatch>, CommandError> {
     if let Ok(node_id) = NodeId::from_str(selector) {
         return rows
@@ -142,8 +143,14 @@ pub fn selector_matches_from_rows(rows: &[PeerRow], selector: &str) -> Result<Ve
     }
     let mut fuzzy = rows
         .iter()
-        .filter_map(|row| fuzzy_match(row, &normalized))
+        .filter_map(|row| Some((row.status == "revoked", fuzzy_match(row, &normalized)?)))
         .collect::<Vec<_>>();
+    // A revoked computer cannot be reached, so a loose match to it does not
+    // make a current one ambiguous. Alone, it still matches and is refused.
+    if fuzzy.iter().any(|(revoked, _)| !revoked) {
+        fuzzy.retain(|(revoked, _)| !revoked);
+    }
+    let mut fuzzy = fuzzy.into_iter().map(|(_, found)| found).collect::<Vec<_>>();
     sort_selector_matches(&mut fuzzy, rows);
     Ok(fuzzy)
 }
