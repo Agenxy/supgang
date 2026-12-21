@@ -55,6 +55,10 @@ pub struct ControlStatus {
     /// Members the owner blocked on this computer, by node identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_members: Vec<String>,
+    /// Whether this service obeys the owner's remote-signing setting; an older
+    /// one does not know it.
+    #[serde(default)]
+    pub obeys_remote_signing: bool,
     /// Whether the local tunnel record is being kept; absent from a service
     /// that keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

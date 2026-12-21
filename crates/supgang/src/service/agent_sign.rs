@@ -8,7 +8,7 @@ use crate::{
     agent_sign_protocol::{self, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MacBinding, SignReply, SignRequest},
     ids::{HiveId, NodeId},
     peer_stream::{self, StreamKind},
-    vault::{self, SecureEnclave},
+    vault::{self, ServiceEnclave, VaultError},
 };
 
 use super::{active::SessionAuthorization, peer_actor::PeerUpdateContext};
@@ -115,7 +115,7 @@ async fn process(
     let connection_for_sign = connection.clone();
     let signing = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        vault::sign_member(&state_directory, &SecureEnclave, requester, &request, || {
+        vault::sign_member(&state_directory, &ServiceEnclave, requester, &request, || {
             now().is_ok_and(|time| authorization_for_sign.is_current(time))
                 && connection_for_sign.close_reason().is_none()
         })
@@ -131,6 +131,7 @@ async fn process(
             public_key: signed.identity.public_key,
             signature: signed.signature,
         },
+        Err(VaultError::RemoteSigningOff) => SignReply::TurnedOff { nonce },
         Err(_) => SignReply::Refused { nonce },
     };
     let bytes = reply.encode().map_err(|_| ())?;

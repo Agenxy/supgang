@@ -203,6 +203,9 @@ Trust boundaries:
 21. The local tunnel record holds authenticated node IDs, validated service names, times and outcomes,
     never addresses or content. Its files, queue and per-peer line rate are bounded, repeats are
     counted, and no tunnel waits for it to be written.
+22. With the owner's remote-signing switch off, no request from another member signs with or creates a
+    key on this computer, whatever a key's policy says. The switch is local, is checked before the
+    vault is opened, and keeps the service from starting when it cannot be read.
 
 ## Threat analysis
 
@@ -579,7 +582,8 @@ returns through another member's relay, or floods this computer to hide what it 
 
 **Controls.** `supgang block` needs no root key, ends the member's sessions at once and refuses it on
 every path (invariant 20). The tunnel record shows its earlier use (invariant 21). ADR 0018 has the
-exact bounds.
+exact bounds. `supgang config set --remote-signing off` refuses every member's signing and key
+requests without ending sessions (invariant 22).
 
 **Residual risk.** A block covers one computer. The member keeps its membership, what it already read
 and what other members tell it, until the root revokes it. It can still make this computer verify a

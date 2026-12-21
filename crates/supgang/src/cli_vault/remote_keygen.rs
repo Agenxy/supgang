@@ -9,6 +9,7 @@ use crate::{
     agent_keygen_protocol::{KeygenRequest, MAX_REQUEST_BYTES},
     cli_control,
     control::{self, ControlReply, ControlRequest},
+    error_class::CommandError,
     ids::NodeId,
     vault::{self, AgentPolicy, SigningPublic},
 };
@@ -23,7 +24,7 @@ pub(super) fn create(
     mut members: Vec<NodeId>,
     json: bool,
     output: &mut dyn Write,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, CommandError> {
     vault::validate_name(name).map_err(|error| error.to_string())?;
     contexts.sort();
     members.sort_unstable();
@@ -44,7 +45,7 @@ pub(super) fn create(
         expires_at: now.checked_add(60).ok_or("clock is invalid")?,
     };
     let identity = send_request(state_directory, remote, &request)?;
-    show_public(name, &identity, json, output)
+    Ok(show_public(name, &identity, json, output)?)
 }
 
 #[expect(clippy::too_many_arguments, reason = "one flat command with its output streams")]
@@ -57,7 +58,7 @@ pub(super) fn create_ssh(
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, CommandError> {
     members.sort_unstable();
     let policy = AgentPolicy::new(vec!["ssh.keygen".to_owned()], (!members.is_empty()).then_some(members))
         .map_err(|error| error.to_string())?;
@@ -78,10 +79,10 @@ pub(super) fn create_ssh(
     };
     let identity = send_request(state_directory, remote, &request)?;
     let ssh = vault::ssh_public_from(name, identity.public_key);
-    show_ssh_public(name, &ssh, json, output, error)
+    Ok(show_ssh_public(name, &ssh, json, output, error)?)
 }
 
-fn send_request(state_directory: &Path, remote: &str, request: &KeygenRequest) -> Result<SigningPublic, String> {
+fn send_request(state_directory: &Path, remote: &str, request: &KeygenRequest) -> Result<SigningPublic, CommandError> {
     let target = cli_control::resolve_peer_node(state_directory, remote)?;
     let bytes = request.encode().map_err(|_| "key creation request is invalid")?;
     let mut padded = Box::new([0_u8; MAX_REQUEST_BYTES]);
@@ -96,17 +97,16 @@ fn send_request(state_directory: &Path, remote: &str, request: &KeygenRequest) -
             request: padded,
             length: u16::try_from(bytes.len()).map_err(|_| "key creation request is invalid")?,
         },
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     verify_reply(reply, request)
 }
 
-fn verify_reply(reply: Option<ControlReply>, request: &KeygenRequest) -> Result<SigningPublic, String> {
+fn verify_reply(reply: Option<ControlReply>, request: &KeygenRequest) -> Result<SigningPublic, CommandError> {
     let (nonce, public_key) = match reply {
         Some(ControlReply::AgentKeyCreated { nonce, public_key }) => (nonce, public_key),
-        Some(ControlReply::Error { message, .. }) => return Err(message),
-        Some(_) => return Err("local service returned an unexpected key creation reply".to_owned()),
-        None => return Err("the local Supgang service must be running for remote key creation".to_owned()),
+        Some(ControlReply::Error { code, message }) => return Err(CommandError::from_reply(code, message)),
+        Some(_) => return Err("local service returned an unexpected key creation reply".into()),
+        None => return Err("the local Supgang service must be running for remote key creation".into()),
     };
     let nonce: [u8; 32] = hex::decode(nonce)
         .map_err(|_| "invalid key creation reply")?
@@ -117,7 +117,7 @@ fn verify_reply(reply: Option<ControlReply>, request: &KeygenRequest) -> Result<
         .try_into()
         .map_err(|_| "invalid key creation reply")?;
     if nonce != request.nonce {
-        return Err("key creation reply failed nonce verification".to_owned());
+        return Err("key creation reply failed nonce verification".into());
     }
     Ok(SigningPublic {
         public_key,

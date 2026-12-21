@@ -141,6 +141,12 @@ pub enum SignReply {
         /// Request nonce that this reply answers.
         nonce: [u8; 32],
     },
+    /// The owner turned off these requests from every other member. An older
+    /// requester cannot read this reply and reports a failed request.
+    TurnedOff {
+        /// Exact nonce from the refused request.
+        nonce: [u8; 32],
+    },
 }
 
 impl SignReply {
@@ -170,6 +176,14 @@ impl SignReply {
                     .array(3)
                     .and_then(|e| e.u8(1))
                     .and_then(|e| e.u8(2))
+                    .and_then(|e| e.bytes(nonce))
+                    .map_err(|_| ProtocolError::Invalid)?;
+            }
+            Self::TurnedOff { nonce } => {
+                encoder
+                    .array(3)
+                    .and_then(|e| e.u8(1))
+                    .and_then(|e| e.u8(3))
                     .and_then(|e| e.bytes(nonce))
                     .map_err(|_| ProtocolError::Invalid)?;
             }
@@ -208,6 +222,9 @@ impl SignReply {
             (Some(3), 2) => Self::Refused {
                 nonce: fixed(&mut decoder)?,
             },
+            (Some(3), 3) => Self::TurnedOff {
+                nonce: fixed(&mut decoder)?,
+            },
             _ => return Err(ProtocolError::Invalid),
         };
         if reply.encode()?.as_slice() != bytes {
@@ -220,7 +237,7 @@ impl SignReply {
     #[must_use]
     pub const fn nonce(&self) -> &[u8; 32] {
         match self {
-            Self::Signed { nonce, .. } | Self::Refused { nonce } => nonce,
+            Self::Signed { nonce, .. } | Self::Refused { nonce } | Self::TurnedOff { nonce } => nonce,
         }
     }
 }

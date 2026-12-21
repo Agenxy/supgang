@@ -201,6 +201,40 @@ its explicit migration. A non-authority computer receives a specific refusal
 directing it to request signing from the root-authority computer. Local callers
 do not gain an all-purpose exception.
 
+### The owner's switch
+
+A purpose key without a member list admits every current member, and any member may ask for a new
+key. The owner of a computer can refuse all of that at once:
+
+```text
+supgang config set --remote-signing off
+```
+
+Off refuses every signature, new signing key and new SSH key that another member asks this computer
+for, whatever a key's policy says. It covers every member that can be asked, not only the root
+holder, because SSH keys are created on other members. The computer's own signing and key creation do
+not consult the switch. The default is on.
+
+- **Where it is checked.** In the vault operation itself, before the vault lock or the vault file is
+  used, and again when a prepared key is committed. The owner-only settings file is read each time, so
+  a change applies to the next request without a restart. No remote input can change it.
+- **Unreadable settings.** The service does not start, and says which file is wrong and how to
+  recover, because the defaults are looser than what the owner may have saved. If the file becomes
+  unreadable while the service runs, every request is refused.
+- **What the caller sees.** A typed reply bound to the request nonce, shown as `remote_signing_off`.
+  A caller from an earlier release cannot read it and reports a failed request.
+- **What is recorded.** One `denied` record in the agent audit for each refusal, under the hourly
+  denial limits below and with the request nonce spent. It works on a computer with no vault, where a
+  refusal may start the audit. Key creation has no signing context, so its refusals carry the context
+  `keygen.signing` or `keygen.ssh`, and the digest of the policy asked for. The record does not say
+  that the switch was the reason, because a new field would keep earlier releases from reading the
+  audit. A refusal over the limits is still a refusal; it is only not recorded.
+- **An older service.** `config` and `status` ask the running service whether it obeys the setting,
+  and say so when it does not.
+
+A full audit stops local signing, so refusals may not use the last 4 of its 16 segments. A member can
+use up the space for refusals, but not the space that signing needs.
+
 ## Issuance and provision
 
 The same authenticated member request boundary applies to issuance. A purpose

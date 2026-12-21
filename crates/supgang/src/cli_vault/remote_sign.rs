@@ -7,9 +7,10 @@ use sha2::Digest as _;
 use super::SignatureOutput;
 use crate::{
     agent_sign_protocol::{self, SignRequest},
-    cli::{render_error, render_json},
+    cli::{render_command_error, render_json},
     cli_control,
     control::{self, ControlReply, ControlRequest},
+    error_class::CommandError,
     vault,
 };
 
@@ -26,7 +27,7 @@ pub fn sign_remote(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
-    let result = (|| {
+    let result: Result<ExitCode, CommandError> = (|| {
         vault::validate_name(name).map_err(|problem| problem.to_string())?;
         vault::validate_context(context).map_err(|problem| problem.to_string())?;
         if sha256.len() != 64
@@ -37,7 +38,7 @@ pub fn sign_remote(
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         {
             return Err(
-                "digest and key pin must each be 64 hexadecimal characters; the key pin must be lowercase".to_owned(),
+                "digest and key pin must each be 64 hexadecimal characters; the key pin must be lowercase".into(),
             );
         }
         let digest: [u8; 32] = hex::decode(sha256)
@@ -71,8 +72,7 @@ pub fn sign_remote(
                 request: Box::new(padded),
                 length: u16::try_from(bytes.len()).map_err(|_| "signing request is invalid")?,
             },
-        )
-        .map_err(|problem| problem.to_string())?;
+        )?;
         let (signature, fingerprint) = verify_reply(reply, &request, key_pin)?;
         if json {
             let mut sink = Vec::new();
@@ -97,19 +97,23 @@ pub fn sign_remote(
         .map_err(|_| "could not write the signature".to_owned())?;
         Ok(ExitCode::SUCCESS)
     })();
-    result.unwrap_or_else(|message| render_error(json, &message, output, error))
+    result.unwrap_or_else(|failure| render_command_error(json, &failure, output, error))
 }
 
-fn verify_reply(reply: Option<ControlReply>, request: &SignRequest, key_pin: &str) -> Result<(String, String), String> {
+fn verify_reply(
+    reply: Option<ControlReply>,
+    request: &SignRequest,
+    key_pin: &str,
+) -> Result<(String, String), CommandError> {
     let (reply_nonce, public_key, signature) = match reply {
         Some(ControlReply::AgentSigned {
             nonce,
             public_key,
             signature,
         }) => (nonce, public_key, signature),
-        Some(ControlReply::Error { message, .. }) => return Err(message),
-        Some(_) => return Err("local service returned an unexpected signing reply".to_owned()),
-        None => return Err("the local Supgang service must be running for remote signing".to_owned()),
+        Some(ControlReply::Error { code, message }) => return Err(CommandError::from_reply(code, message)),
+        Some(_) => return Err("local service returned an unexpected signing reply".into()),
+        None => return Err("the local Supgang service must be running for remote signing".into()),
     };
     let reply_nonce: [u8; 32] = hex::decode(reply_nonce)
         .map_err(|_| "invalid signing reply")?
@@ -128,7 +132,7 @@ fn verify_reply(reply: Option<ControlReply>, request: &SignRequest, key_pin: &st
         || fingerprint != key_pin
         || !vault::verify_signed(&request.context, &request.digest, &public_key, &signature_bytes)
     {
-        return Err("member signing reply failed nonce, key pin or signature verification".to_owned());
+        return Err("member signing reply failed nonce, key pin or signature verification".into());
     }
     Ok((signature, fingerprint))
 }

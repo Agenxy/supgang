@@ -40,7 +40,7 @@ fn keygen_without_terminal_refuses_before_accessing_state() {
         &mut output,
         &mut Vec::new(),
     );
-    assert!(matches!(result, Err(message) if message.contains("interactive terminal")));
+    assert!(matches!(result, Err(failure) if failure.message.contains("interactive terminal")));
     assert_eq!(output, Vec::<u8>::new());
 }
 

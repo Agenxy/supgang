@@ -19,6 +19,7 @@ mod production;
 mod relay_grant_sync;
 mod relay_path;
 mod release_awareness;
+mod remote_signing;
 mod scenarios;
 mod sim_harness;
 mod trio;

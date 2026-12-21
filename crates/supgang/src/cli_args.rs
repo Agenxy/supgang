@@ -576,6 +576,11 @@ pub enum ConfigCommand {
         /// every relay request even when granted (off). Takes effect at once.
         #[arg(long, value_name = "on|off", group = "setting", value_parser = parse_on_off)]
         relay_serving: Option<bool>,
+        /// Let other members ask this computer to sign and to create signing or
+        /// SSH keys (on), or refuse them all (off). This computer's own use of
+        /// its keys is unaffected. Takes effect at once.
+        #[arg(long, value_name = "on|off", group = "setting", value_parser = parse_on_off)]
+        remote_signing: Option<bool>,
     },
 }
 

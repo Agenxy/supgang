@@ -46,7 +46,7 @@ pub fn run(state_directory: &Path, options: RunOptions<'_>, output: &mut dyn Wri
         .map_err(|error| error.to_string())?;
     let services = profile::services(state_directory).map_err(|error| error.to_string())?;
     drop(local_state);
-    let local_settings = settings::load(state_directory).map_err(|error| error.to_string())?;
+    let local_settings = settings::load_or_explain(state_directory)?;
     let config = service::ServiceConfig::new(display_name, endpoints.listen(), endpoints.local(), endpoints.direct())
         .and_then(|value| value.with_services(services))
         .and_then(|value| value.with_mapped_addresses(endpoints.mapped()))

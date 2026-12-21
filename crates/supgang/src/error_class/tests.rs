@@ -2,7 +2,7 @@ use super::{CommandError, ErrorClass, render};
 use crate::control::{ControlError, ErrorCode};
 
 /// Every class, kept exhaustive by [`exhaustive`].
-const ALL: [ErrorClass; 22] = [
+const ALL: [ErrorClass; 23] = [
     ErrorClass::ServiceUnresponsive,
     ErrorClass::ServiceBusy,
     ErrorClass::ServiceUnavailable,
@@ -13,6 +13,7 @@ const ALL: [ErrorClass; 22] = [
     ErrorClass::PeerRevoked,
     ErrorClass::PeerBlocked,
     ErrorClass::BlockNotSaved,
+    ErrorClass::RemoteSigningOff,
     ErrorClass::GangNameRemoved,
     ErrorClass::PeerRecordUnavailable,
     ErrorClass::PeerNotConnected,
@@ -40,6 +41,7 @@ const fn exhaustive(class: ErrorClass) -> usize {
         | ErrorClass::PeerRevoked
         | ErrorClass::PeerBlocked
         | ErrorClass::BlockNotSaved
+        | ErrorClass::RemoteSigningOff
         | ErrorClass::GangNameRemoved
         | ErrorClass::PeerRecordUnavailable
         | ErrorClass::PeerNotConnected
@@ -64,7 +66,7 @@ fn name(class: ErrorClass) -> Result<String, Box<dyn std::error::Error>> {
 
 #[test]
 fn exactly_four_classes_are_local_faults_spelled_as_consumers_match_them() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(exhaustive(ErrorClass::ServiceBusy), 22);
+    assert_eq!(exhaustive(ErrorClass::ServiceBusy), 23);
     let mut local = Vec::new();
     for class in ALL {
         if class.is_local_fault() {

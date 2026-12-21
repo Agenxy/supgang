@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     agent_sign_protocol::{MAX_REQUEST_BYTES, SignReply, SignRequest},
-    control::{self, ControlReply},
+    control::{self, ControlReply, ErrorCode},
     ids::NodeId,
     state::LocalState,
 };
@@ -48,6 +48,9 @@ pub(super) async fn handle(
                         public_key: hex::encode(public_key),
                         signature: hex::encode(signature),
                     },
+                    Ok(SignReply::TurnedOff { .. }) => {
+                        ControlReply::coded(ErrorCode::RemoteSigningOff, control::REMOTE_SIGNING_OFF)
+                    }
                     Ok(SignReply::Refused { .. }) => ControlReply::Error {
                         code: None,
                         message: "the signing peer refused the request".to_owned(),

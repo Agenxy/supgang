@@ -37,18 +37,24 @@ struct StatusOutput {
     recent_connections: Option<Vec<crate::control::ConnectionEvent>>,
     /// Members the owner blocked on this computer, by node identity.
     blocked_members: Vec<String>,
+    /// Whether other members' signing and key requests are admitted: `on`,
+    /// `off`, `unreadable` (refused), or `not-enforced` by an older service.
+    remote_signing: &'static str,
     /// Whether the running service keeps its tunnel record.
     tunnel_log: Option<crate::tunnel_log::Health>,
 }
 
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
+    let setting = crate::settings::load(state_directory)
+        .ok()
+        .map(crate::settings::Settings::remote_signing);
     match control::request(state_directory, ControlRequest::Status) {
         Ok(Some(ControlReply::Status { value })) => {
             return render_status(
                 &value.name,
                 &value.hive_id,
                 &value.node_id,
-                RuntimeView::Running(&value),
+                RuntimeView::Running(&value, setting),
                 json,
                 output,
                 error,
@@ -74,7 +80,7 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
                 name.as_str(),
                 &state.identity().hive_id.to_string(),
                 &node_id.to_string(),
-                RuntimeView::Stopped { blocked },
+                RuntimeView::Stopped { blocked, setting },
                 json,
                 output,
                 error,
@@ -85,9 +91,13 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
 }
 
 /// What is known of the service: its own report, or what its saved state says.
+/// `setting` is the saved remote-signing setting, if it can be read.
 enum RuntimeView<'a> {
-    Running(&'a ControlStatus),
-    Stopped { blocked: Vec<String> },
+    Running(&'a ControlStatus, Option<bool>),
+    Stopped {
+        blocked: Vec<String>,
+        setting: Option<bool>,
+    },
 }
 
 fn render_status(
@@ -99,9 +109,9 @@ fn render_status(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
-    let (runtime, blocked_members) = match view {
-        RuntimeView::Running(value) => (Some(value), value.blocked_members.clone()),
-        RuntimeView::Stopped { blocked } => (None, blocked),
+    let (runtime, blocked_members, remote_signing) = match view {
+        RuntimeView::Running(value, setting) => (Some(value), value.blocked_members.clone(), setting),
+        RuntimeView::Stopped { blocked, setting } => (None, blocked, setting),
     };
     let result = StatusOutput {
         schema: "supgang.status/v4",
@@ -125,6 +135,12 @@ fn render_status(
         mode: runtime.map(|value| value.mode.clone()),
         recent_connections: runtime.map(|value| value.recent_connections.clone()),
         blocked_members,
+        remote_signing: match (remote_signing, runtime) {
+            (Some(true), _) => "on",
+            (_, Some(value)) if !value.obeys_remote_signing => "not-enforced",
+            (Some(false), _) => "off",
+            (None, _) => "unreadable",
+        },
         tunnel_log: runtime.and_then(|value| value.tunnel_log.clone()),
     };
     if json {
@@ -210,6 +226,20 @@ fn render_access(result: &StatusOutput, output: &mut dyn Write) -> std::io::Resu
             "Blocked on this computer: {} (supgang blocked)",
             result.blocked_members.len()
         )?;
+    }
+    let requests = "Signing and key creation for other members";
+    match result.remote_signing {
+        "off" => writeln!(output, "{requests}: refused (supgang config)")?,
+        "unreadable" => writeln!(
+            output,
+            "{requests}: refused, because the settings file cannot be read; Supgang does not start again until it can \
+             (supgang config says how to fix it)"
+        )?,
+        "not-enforced" => writeln!(
+            output,
+            "{requests}: turned off, but the running service is older and still admits them; restart the service"
+        )?,
+        _ => {}
     }
     let Some(log) = &result.tunnel_log else {
         return Ok(());

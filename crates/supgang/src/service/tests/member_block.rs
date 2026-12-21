@@ -26,7 +26,7 @@ const HELD: Duration = Duration::from_secs(6);
 const RELAYED: Duration = Duration::from_secs(90);
 
 /// Runs one `supgang --json` command against a computer's own state.
-fn supgang(computer: &Computer, arguments: &[&str]) -> Result<(bool, serde_json::Value), Error> {
+pub(super) fn supgang(computer: &Computer, arguments: &[&str]) -> Result<(bool, serde_json::Value), Error> {
     let path = computer.path.to_str().ok_or("non-UTF-8 state path")?;
     let mut all = vec!["supgang", "--state-dir", path, "--json"];
     all.extend_from_slice(arguments);
@@ -39,11 +39,11 @@ fn supgang(computer: &Computer, arguments: &[&str]) -> Result<(bool, serde_json:
 }
 
 /// One field of a command's JSON, or null when it is absent.
-fn field(value: &serde_json::Value, pointer: &str) -> serde_json::Value {
+pub(super) fn field(value: &serde_json::Value, pointer: &str) -> serde_json::Value {
     value.pointer(pointer).cloned().unwrap_or_default()
 }
 
-fn succeeds(computer: &Computer, arguments: &[&str]) -> Result<serde_json::Value, Error> {
+pub(super) fn succeeds(computer: &Computer, arguments: &[&str]) -> Result<serde_json::Value, Error> {
     match supgang(computer, arguments)? {
         (true, value) => Ok(value),
         (false, value) => Err(format!("{arguments:?} failed: {value}").into()),

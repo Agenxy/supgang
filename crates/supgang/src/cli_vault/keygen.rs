@@ -5,6 +5,7 @@ use std::{io::Write, path::Path, process::ExitCode};
 use super::{
     AgentPolicy, KeygenKind, KeygenOptions, SecureEnclave, remote_keygen, show_public, show_ssh_public, vault,
 };
+use crate::error_class::CommandError;
 
 pub(super) fn with_terminal(
     state_directory: &Path,
@@ -13,7 +14,7 @@ pub(super) fn with_terminal(
     options: KeygenOptions,
     output: &mut dyn Write,
     error: &mut dyn Write,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, CommandError> {
     if let Some(remote) = options.remote.as_deref() {
         return match options.kind {
             Some(KeygenKind::Signing) if !options.contexts.is_empty() => remote_keygen::create(
@@ -38,18 +39,18 @@ pub(super) fn with_terminal(
             ),
             _ => Err(
                 "remote key creation requires --signing ed25519 with --context or --ssh ed25519 without --context"
-                    .to_owned(),
+                    .into(),
             ),
         };
     }
     if options.contexts.is_empty() && !options.owner_terminal {
-        return Err("vault keygen requires an interactive terminal with the owner present".to_owned());
+        return Err("vault keygen requires an interactive terminal with the owner present".into());
     }
     match options.kind {
         Some(KeygenKind::Signing) => {
             let identity = if options.contexts.is_empty() {
                 if !options.members.is_empty() {
-                    return Err("--member requires at least one --context".to_owned());
+                    return Err("--member requires at least one --context".into());
                 }
                 vault::keygen(state_directory, &SecureEnclave, name, note)
             } else {
@@ -66,16 +67,16 @@ pub(super) fn with_terminal(
                 vault::keygen_agent(state_directory, &SecureEnclave, name, note, &policy)
             }
             .map_err(|error| error.to_string())?;
-            show_public(name, &identity, options.json, output)
+            Ok(show_public(name, &identity, options.json, output)?)
         }
         Some(KeygenKind::Ssh) => {
             if !options.contexts.is_empty() || !options.members.is_empty() {
-                return Err("SSH keys do not accept agent signing contexts or members".to_owned());
+                return Err("SSH keys do not accept agent signing contexts or members".into());
             }
             let identity =
                 vault::ssh_keygen(state_directory, &SecureEnclave, name, note).map_err(|error| error.to_string())?;
-            show_ssh_public(name, &identity, options.json, output, error)
+            Ok(show_ssh_public(name, &identity, options.json, output, error)?)
         }
-        None => Err("choose exactly one key kind: --signing ed25519 or --ssh ed25519".to_owned()),
+        None => Err("choose exactly one key kind: --signing ed25519 or --ssh ed25519".into()),
     }
 }
