@@ -37,7 +37,8 @@ command changes the saved list under the state lock, and the list applies at the
 
 `blocked-members.json` in the state directory holds a version, and a node ID and time for each
 member. It is owner-only, at most 256 entries (a whole hive), strict about unknown and repeated
-fields, and replaced atomically. Only an absent file means that no one is blocked. If the file is
+fields, and replaced atomically. An absent file means that no one is blocked only if no limit was
+recorded, as described under [Limits that must not vanish](#limits-that-must-not-vanish). If the file is
 unreadable, malformed, too permissive, a link or of an unknown version, the service does not start,
 and commands that need it say which file is wrong and how to recover. Saving never overwrites a list
 that cannot be read.
@@ -47,6 +48,52 @@ member. If the save fails, for a full disk or an existing list that cannot be re
 blocked and its sessions have ended, and the command fails with the code `block_not_saved`: the
 block lasts only until the service stops. Blocking the member again tries the save again. `unblock`
 works the other way round. It is saved first, and a failed save leaves the member blocked.
+
+### Limits that must not vanish
+
+An owner's limits are blocked members, remote signing turned off (ADR 0011) and relay serving turned
+off (ADR 0016). They are in `blocked-members.json` and `settings.toml`, and for either file absence
+used to mean that nothing was limited. Losing one lifted its limits without a word.
+
+While any limit is set, two notes say so, and say whether the block list must exist:
+
+- a `[limits]` section in `settings.toml`, with `blocked_members = true` or `false`;
+- `owner-limits.json`, owner-only and strict, the only note left if `settings.toml` is lost.
+
+The section has a second use. Every release that reads `settings.toml` refuses a section it does not
+know. Those that do not know the block list therefore do not start while a limit
+is set, whichever way they are started: by hand, by a downgrade, or by the return to the previous
+release after a failed update. The first such release is 0.2.0-alpha.10 as of 13 September 2026. A
+release or build from before then has no settings, ignores the file and is not stopped. The last of these leaves the service stopped, which is the intended
+failure. CI runs the last such release on settings that the current code wrote, and requires the refusal.
+
+With a note and no file:
+
+- no way of starting the service works, and the error names the file and how to recover;
+- a running service refuses remote signing and key requests if the settings are missing. A missing
+  block list changes nothing until the service stops, since the running service holds the list;
+- `block`, `unblock` and `config set` refuse. A member blocked while the list is missing is still
+  blocked at once, with `block_not_saved`;
+- `status` shows the reason in `limit_problems`, `blocked` in `saved_list_problem`, and `config` fails.
+
+`--forget-lost-limits` on `block`, `unblock` or `config set` accepts the loss. It is refused unless the
+file is missing. In a stopped service it starts from an empty list or from the defaults, and says that
+the earlier limits are unknown. In a running one, `block` and `unblock` save the complete list that the
+service holds, so nothing is lost.
+
+A note that cannot be read also keeps the service from starting. If a limit is set and a note is
+missing, the next start restores the note. That covers limits set by an earlier release or by hand.
+With no limit ever set, no file is written.
+
+**Order of writes.** The record is written first, then the section, then the limit. They are removed in
+the reverse order, and only after the last limit is lifted. One lock, that of the settings, covers all
+three. A crash therefore leaves one of two things: notes that ask for too much, which the next start
+settles if the files are there and refuses if one is not; or a limit with both its notes.
+
+**What this does not do.** It guards against accidents, incomplete restores and clean-ups. It is no
+protection from someone who controls the owner's account, who can edit or remove all of it. It does not
+detect that the files and their notes were lost together, or that an older but valid file was put
+back. The older file's limits are then in force, and no error is given.
 
 ### What a blocked member cannot do
 
@@ -86,7 +133,8 @@ Asked to relay for it, this computer says that the target is not connected.
   it. It learns that this computer is up, and the address it is seen from.
 - Blocking the root holder also stops root-signed changes it would deliver directly. They still
   arrive through other members.
-- A release from before this one ignores the file. Do not downgrade while relying on a block.
+- A release from before this one does not know the file. It refuses to start while a member is blocked,
+  because of the `[limits]` section described below, and can start again once every limit is lifted.
 - It cannot undo what the member already did or read. If a device key is stolen, `revoke` it.
 
 ## 2. The tunnel record
@@ -164,6 +212,8 @@ change between the two reads leaves an old number, which the second check refuse
   time to spread. The local block does not prevent adding one later.
 - **Access lists per service.** They answer a different question (who may use what). This one is
   whether a member may talk to this computer at all.
+- **One note per limit file.** Simpler to write, but no single place would then stop an older release,
+  and the section in the settings has to know about both kinds of limit in any case.
 - **Recording every attempt.** A peer could then erase its own history by making noise.
 - **Extending the agent signing audit.** That audit must be on disk before a signature is released,
   so its writer blocks. A tunnel must not wait for the disk.

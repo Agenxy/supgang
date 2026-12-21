@@ -63,6 +63,9 @@ pub struct Report {
 /// Background-service validation or manager failure.
 #[derive(Debug, Error)]
 pub enum ServiceError {
+    /// A file holding the owner's limits is missing or unusable.
+    #[error("{0}")]
+    OwnerLimits(String),
     // Raised only by the macOS boot-service path, so the variant follows the
     // module that constructs it: on Linux it would be dead code under
     // `-D warnings`.
@@ -161,13 +164,14 @@ pub fn preflight_restart(state_directory: &Path) -> Result<(), ServiceError> {
     Err(ServiceError::Unsupported)
 }
 
-fn validate_state(state_directory: &Path) -> Result<(), ServiceError> {
+pub fn validate_state(state_directory: &Path) -> Result<(), ServiceError> {
     storage::validate_directory(state_directory).map_err(|_| ServiceError::InvalidState)?;
     let state = crate::state::open_read_only(state_directory).map_err(|_| ServiceError::InvalidState)?;
     if state.revocations().contains(&state.identity().device.node_id()) {
         return Err(ServiceError::InvalidState);
     }
-    crate::settings::load(state_directory).map_err(|_| ServiceError::InvalidState)?;
+    crate::settings::load_or_explain(state_directory).map_err(ServiceError::OwnerLimits)?;
+    crate::member_block::load(state_directory).map_err(ServiceError::OwnerLimits)?;
     crate::profile::services(state_directory).map_err(|_| ServiceError::InvalidState)?;
     Ok(())
 }

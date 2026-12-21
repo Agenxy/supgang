@@ -218,7 +218,7 @@ pub fn run_with_ready(
         crate::tunnel_policy::load(state_directory.as_ref()).map_err(|_| ServiceError::InvalidConfiguration)?;
     config.clone().with_mapped_addresses(&policy.mapped)?;
     crate::member_block::load(state_directory.as_ref()).map_err(ServiceError::OwnerLimits)?;
-    crate::settings::load_or_explain(state_directory.as_ref()).map_err(ServiceError::OwnerLimits)?;
+    crate::settings::load_for_start(state_directory.as_ref()).map_err(ServiceError::OwnerLimits)?;
     if local_state
         .revocations()
         .contains(&local_state.identity().device.node_id())

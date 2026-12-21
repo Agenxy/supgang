@@ -7,7 +7,7 @@ use super::{
     ControlError, ControlListener, ControlReply, ControlRequest, ErrorCode, PEER_AT_CAPACITY, decode_request,
     encode_request, request, request_within,
 };
-use crate::ids::NodeId;
+use crate::{ids::NodeId, settings::LostLimits};
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
@@ -38,10 +38,12 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
         ControlRequest::Block {
             target: NodeId::from_bytes([12_u8; 32]),
             blocked: true,
+            lost: LostLimits::Refuse,
         },
         ControlRequest::Block {
             target: NodeId::from_bytes([12_u8; 32]),
             blocked: false,
+            lost: LostLimits::Forget,
         },
         ControlRequest::BlockedMembers,
     ] {
@@ -59,12 +61,13 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
     let mut trailing = encode_request(ControlRequest::Status);
     trailing.push(0);
     assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
-    // Only 0 and 1 say whether a member is to be blocked.
+    // Only two bits carry the owner's choices.
     let mut undecided = encode_request(ControlRequest::Block {
         target: NodeId::from_bytes([12_u8; 32]),
         blocked: true,
+        lost: LostLimits::Forget,
     });
-    *undecided.last_mut().ok_or("empty request")? = 2;
+    *undecided.last_mut().ok_or("empty request")? = 4;
     assert!(matches!(decode_request(&undecided), Err(ControlError::InvalidRequest)));
     // A gang name on the control socket must already be canonical.
     let mut uppercase = encode_request(ControlRequest::GangNameRemove(crate::gang_name::GangName::parse(

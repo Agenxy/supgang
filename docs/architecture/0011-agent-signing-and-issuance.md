@@ -220,7 +220,8 @@ not consult the switch. The default is on.
   a change applies to the next request without a restart. No remote input can change it.
 - **Unreadable settings.** The service does not start, and says which file is wrong and how to
   recover, because the defaults are looser than what the owner may have saved. If the file becomes
-  unreadable while the service runs, every request is refused.
+  unreadable while the service runs, every request is refused. The same goes for settings that are
+  missing although they held a limit (ADR 0018).
 - **What the caller sees.** A typed reply bound to the request nonce, shown as `remote_signing_off`.
   A caller from an earlier release cannot read it and reports a failed request.
 - **What is recorded.** One `denied` record in the agent audit for each refusal, under the hourly

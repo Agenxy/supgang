@@ -12,7 +12,7 @@ use super::{
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// The newest entry of a computer's vault agent audit.
-fn last_record(computer: &Computer) -> Result<serde_json::Value, Error> {
+pub(super) fn last_record(computer: &Computer) -> Result<serde_json::Value, Error> {
     let log = std::fs::read_to_string(computer.path.join("vault-agent-audit-0000.log"))?;
     Ok(serde_json::from_str(log.lines().last().ok_or("the audit is empty")?)?)
 }
