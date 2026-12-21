@@ -199,13 +199,17 @@ Trust boundaries:
 20. A member blocked by this computer's owner is refused right after it proves its identity, again when
     a session or replacement path is admitted, and before every typed stream is dispatched. It has no
     standing as a relay or as either end of a relayed flow. The list is local, owner-only and bounded,
-    and a list that cannot be read keeps the service from starting. Blocking changes no signed state.
+    and a list that cannot be read, or is missing after a block was saved, keeps the service from
+    starting. Blocking changes no signed state.
 21. The local tunnel record holds authenticated node IDs, validated service names, times and outcomes,
     never addresses or content. Its files, queue and per-peer line rate are bounded, repeats are
     counted, and no tunnel waits for it to be written.
 22. With the owner's remote-signing switch off, no request from another member signs with or creates a
     key on this computer, whatever a key's policy says. The switch is local, is checked before the
-    vault is opened, and keeps the service from starting when it cannot be read.
+    vault is opened, and keeps the service from starting when it cannot be read or has gone missing.
+23. While the owner has any limit set, a release that refuses unknown settings and does not know the
+    owner's limits does not start on this state. A crash while a limit is set or lifted never leaves a
+    saved limit without the notes that ask for it.
 
 ## Threat analysis
 
@@ -583,12 +587,15 @@ returns through another member's relay, or floods this computer to hide what it 
 **Controls.** `supgang block` needs no root key, ends the member's sessions at once and refuses it on
 every path (invariant 20). The tunnel record shows its earlier use (invariant 21). ADR 0018 has the
 exact bounds. `supgang config set --remote-signing off` refuses every member's signing and key
-requests without ending sessions (invariant 22).
+requests without ending sessions (invariant 22). Neither limit is lifted by losing its file or by an
+older release starting (invariant 23).
 
 **Residual risk.** A block covers one computer. The member keeps its membership, what it already read
 and what other members tell it, until the root revokes it. It can still make this computer verify a
 handshake, within the pending-session limits. The record's hash chain has no key, so a program running
-as the owner can rewrite the record or lift the block. A crash loses up to 15 minutes of repeat counts.
+as the owner can rewrite the record, or lift the block and remove the notes that ask for it. An older
+valid copy of the limits put back from a backup is not detected. A crash loses up to 15 minutes of
+repeat counts.
 
 ## Verification evidence in this snapshot
 

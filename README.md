@@ -576,7 +576,8 @@ setting applies to the next request, and `supgang status` shows it. See
 [Limit what other members can ask for](#limit-what-other-members-can-ask-for).
 
 If `settings.toml` cannot be read, Supgang does not start, because the file may hold a limit you set.
-The error names the file and says how to recover.
+The error names the file and says how to recover. The same goes for a missing file, once you have set
+a limit. See [If a file of your limits goes missing](#if-a-file-of-your-limits-goes-missing).
 
 Signed-contact history retains its original device signature and transport-key pin. Separately,
 Supgang keeps a bounded, locally signed history of routes that completed fresh peer authentication.
@@ -851,6 +852,32 @@ A block ends the member's sessions and tunnels here at once and admits no new on
 direction, not even through a relay. Other members are not disturbed, no other computer is told,
 and it can be undone. Other computers still admit the member; use `supgang revoke` to remove it from
 the hive for good. A block made while the service is stopped applies when it starts.
+
+### If a file of your limits goes missing
+
+Blocked members, remote signing turned off and relay serving turned off are limits you set. While any
+is in force, Supgang keeps a note of it in `owner-limits.json` and in a `[limits]` section of
+`settings.toml`. If `settings.toml` or `blocked-members.json` then disappears, Supgang does not start,
+and `block`, `unblock` and `config set` refuse, because nobody can tell what the file held.
+
+Restore the file if you can. If you cannot, start again and set every limit you remember:
+
+```text
+supgang block laptop --forget-lost-limits
+supgang config set --remote-signing off --forget-lost-limits
+```
+
+Use the one that names the missing file's kind of limit; the flag is refused when nothing is missing.
+If the block list disappears while Supgang runs, do not stop it: the running service still holds the
+whole list, and `supgang block PEER --forget-lost-limits` saves all of it again.
+
+Older releases do not know every limit, so they refuse to start while the `[limits]` section is there.
+Once you lift the last limit, Supgang removes the section and an older release can start again.
+
+This protects against accidents, incomplete restores and clean-ups. It does not protect against
+someone who controls your account, who can edit these files. Supgang also cannot notice that all of
+them were lost together, or that an older but valid file was put back. After restoring a backup, check
+`supgang blocked` and `supgang config`.
 
 `supgang tunnel-log` shows this computer's own record of which member opened, or was refused, which
 service and when. `--peer laptop --since 24h` narrows it. It holds no addresses or content, is

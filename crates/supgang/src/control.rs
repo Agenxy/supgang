@@ -2,10 +2,7 @@
 
 use std::{
     fs, io,
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt, PermissionsExt},
-        net::UnixStream as BlockingUnixStream,
-    },
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -16,7 +13,7 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 
-use crate::{cli_peer, ids::NodeId, storage, tunnel_policy::ExposureSnapshot};
+use crate::{cli_peer, ids::NodeId, settings::LostLimits, storage, tunnel_policy::ExposureSnapshot};
 
 mod messages;
 mod runtime;
@@ -130,7 +127,11 @@ pub enum ControlRequest {
     /// Root-revoke exactly one stable peer identity.
     Revoke(NodeId),
     /// Refuse one member on this computer only, or admit it again (ADR 0018).
-    Block { target: NodeId, blocked: bool },
+    Block {
+        target: NodeId,
+        blocked: bool,
+        lost: LostLimits,
+    },
     /// Read the members blocked on this computer.
     BlockedMembers,
     /// Root-grant or remove one member's relay role (ADR 0016).
@@ -634,57 +635,8 @@ pub fn validate_server(stream: &UnixStream) -> Result<(), ControlError> {
     validate_peer(stream)
 }
 
-#[cfg(target_os = "linux")]
-fn validate_peer(stream: &UnixStream) -> Result<(), ControlError> {
-    let credentials =
-        nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials).map_err(io::Error::other)?;
-    if credentials.uid() == rustix::process::getuid().as_raw() {
-        Ok(())
-    } else {
-        Err(ControlError::WrongPeer)
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn validate_peer_blocking(stream: &BlockingUnixStream) -> Result<(), ControlError> {
-    let credentials =
-        nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials).map_err(io::Error::other)?;
-    if credentials.uid() == rustix::process::getuid().as_raw() {
-        Ok(())
-    } else {
-        Err(ControlError::WrongPeer)
-    }
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
-fn validate_peer(stream: &UnixStream) -> Result<(), ControlError> {
-    let (uid, _gid) = nix::unistd::getpeereid(stream).map_err(io::Error::other)?;
-    if uid.as_raw() == rustix::process::getuid().as_raw() {
-        Ok(())
-    } else {
-        Err(ControlError::WrongPeer)
-    }
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
-fn validate_peer_blocking(stream: &BlockingUnixStream) -> Result<(), ControlError> {
-    let (uid, _gid) = nix::unistd::getpeereid(stream).map_err(io::Error::other)?;
-    if uid.as_raw() == rustix::process::getuid().as_raw() {
-        Ok(())
-    } else {
-        Err(ControlError::WrongPeer)
-    }
-}
+mod peer_check;
+use peer_check::{validate_peer, validate_peer_blocking};
 
 mod client;
 

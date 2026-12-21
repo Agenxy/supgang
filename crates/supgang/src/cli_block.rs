@@ -11,7 +11,8 @@ use crate::{
     control::{self, ControlReply, ControlRequest},
     error_class::{CommandError, ErrorClass},
     ids::NodeId,
-    member_block::{self, BlockedMember},
+    member_block::{self, BlockedMember, BlockedMembers},
+    settings::LostLimits,
     state,
 };
 
@@ -29,6 +30,9 @@ struct BlockOutput {
     changed: bool,
     /// `running` when it took effect at once, `stopped` when it applies at start.
     service: &'static str,
+    /// What became of the earlier blocks, when their saved list was missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lost_limits: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -36,6 +40,9 @@ struct BlockedOutput {
     schema: &'static str,
     status: &'static str,
     service: &'static str,
+    /// Why the running service could not start with the saved list, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_list_problem: Option<String>,
     members: Vec<BlockedRow>,
 }
 
@@ -66,28 +73,35 @@ fn name_of(fleet: Option<&cli_peer::PeersOutput>, node_id: &str) -> Option<Strin
 pub fn change(
     state_directory: &Path,
     selector: &str,
-    blocked: bool,
+    (blocked, lost): (bool, LostLimits),
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
-    match apply(state_directory, selector, blocked) {
+    match apply(state_directory, selector, blocked, lost) {
         Ok(result) if json => render_json(&result, output, error),
         Ok(result) => render_change(&result, output),
         Err(failure) => render_command_error(json, &failure, output, error),
     }
 }
 
-fn apply(directory: &Path, selector: &str, blocked: bool) -> Result<BlockOutput, CommandError> {
+fn apply(directory: &Path, selector: &str, blocked: bool, lost: LostLimits) -> Result<BlockOutput, CommandError> {
     // A full node ID also names a member this computer has no record of.
     let node = NodeId::from_str(selector).or_else(|_| cli_control::resolve_peer_node(directory, selector))?;
     let node_id = node.to_string();
-    let (changed, service) = match control::request_root(directory, ControlRequest::Block { target: node, blocked })? {
+    let (changed, service) = match control::request_root(
+        directory,
+        ControlRequest::Block {
+            target: node,
+            blocked,
+            lost,
+        },
+    )? {
         Some(ControlReply::BlockChanged { changed, .. }) => (changed, "running"),
         Some(ControlReply::Error { message, .. }) if message == control::BLOCK_SELF => return Err(blocks_itself()),
         Some(ControlReply::Error { code, message }) => return Err(CommandError::from_reply(code, message)),
         Some(_) => return Err(CommandError::unexpected_reply()),
-        None => (change_stopped(directory, node, blocked)?, "stopped"),
+        None => (change_stopped(directory, node, blocked, lost)?, "stopped"),
     };
     Ok(BlockOutput {
         schema: "supgang.block/v1",
@@ -98,28 +112,41 @@ fn apply(directory: &Path, selector: &str, blocked: bool) -> Result<BlockOutput,
         blocked,
         changed,
         service,
+        lost_limits: match (lost, service) {
+            (LostLimits::Refuse, _) => None,
+            (LostLimits::Forget, "running") => Some(LIST_SAVED_AGAIN),
+            (LostLimits::Forget, _) => Some(BLOCKS_FORGOTTEN),
+        },
     })
 }
+
+const LIST_SAVED_AGAIN: &str =
+    "the saved list was missing; the running service saved the whole list it holds, so no block was lost";
+const BLOCKS_FORGOTTEN: &str = "the saved list was missing, so every earlier block is forgotten and nobody can tell \
+     whom it named; those members are admitted when Supgang starts, unless you block each of them again first";
 
 fn blocks_itself() -> CommandError {
     CommandError::new(ErrorClass::SelectorInvalid, control::BLOCK_SELF)
 }
 
-fn change_stopped(directory: &Path, node: NodeId, blocked: bool) -> Result<bool, CommandError> {
+fn change_stopped(directory: &Path, node: NodeId, blocked: bool, if_lost: LostLimits) -> Result<bool, CommandError> {
     // Holding the state lock keeps a starting service from reading the list
     // while it changes.
     let local_state = state::open(directory).map_err(CommandError::local_state)?;
     if node == local_state.identity().device.node_id() {
         return Err(blocks_itself());
     }
-    let mut list = member_block::load(directory).map_err(CommandError::local_state)?;
+    let mut list = match if_lost {
+        LostLimits::Refuse => member_block::load(directory).map_err(CommandError::local_state)?,
+        LostLimits::Forget => BlockedMembers::default(),
+    };
     let changed = if blocked {
         list.block(node, cli_control::unix_time()?)?
     } else {
         list.unblock(&node)
     };
-    if changed {
-        member_block::save(directory, &list).map_err(CommandError::local_state)?;
+    if changed || if_lost == LostLimits::Forget {
+        member_block::save(directory, &list, if_lost).map_err(CommandError::local_state)?;
     }
     Ok(changed)
 }
@@ -146,7 +173,13 @@ fn render_change(result: &BlockOutput, output: &mut dyn Write) -> ExitCode {
     } else {
         ""
     };
-    finish(writeln!(output, "{state} {member} on this computer. {effect}{scope}"))
+    let lost = result
+        .lost_limits
+        .map_or_else(String::new, |lost| format!("\nWarning: {lost}."));
+    finish(writeln!(
+        output,
+        "{state} {member} on this computer. {effect}{scope}{lost}"
+    ))
 }
 
 fn finish(written: std::io::Result<()>) -> ExitCode {
@@ -178,6 +211,7 @@ fn listed(directory: &Path) -> Result<BlockedOutput, CommandError> {
         schema: "supgang.blocked/v1",
         status: "ok",
         service,
+        saved_list_problem: member_block::load(directory).err(),
         members: members
             .into_iter()
             .map(|member| {
@@ -194,6 +228,9 @@ fn listed(directory: &Path) -> Result<BlockedOutput, CommandError> {
 }
 
 fn render_list(result: &BlockedOutput, output: &mut dyn Write) -> std::io::Result<()> {
+    if let Some(problem) = &result.saved_list_problem {
+        writeln!(output, "These blocks hold only until Supgang stops: {problem}")?;
+    }
     if result.members.is_empty() {
         return writeln!(output, "No member is blocked on this computer.");
     }

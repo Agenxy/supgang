@@ -11,6 +11,7 @@ use super::{
 use crate::{
     caller_preamble::PreambleVersion,
     relay_grant::GrantRequest,
+    settings::LostLimits,
     tunnel_policy::{Exposure, ExposureTarget, UnixTarget},
 };
 use crate::{
@@ -201,10 +202,10 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
             bytes.push(REQUEST_REVOKE);
             bytes.extend_from_slice(node_id.as_bytes());
         }
-        ControlRequest::Block { target, blocked } => {
+        ControlRequest::Block { target, blocked, lost } => {
             bytes.push(REQUEST_BLOCK);
             bytes.extend_from_slice(target.as_bytes());
-            bytes.push(u8::from(blocked));
+            bytes.push(u8::from(blocked) | (u8::from(lost == LostLimits::Forget) << 1));
         }
         ControlRequest::BlockedMembers => bytes.push(REQUEST_BLOCKED_MEMBERS),
         ControlRequest::Relay(GrantRequest::Grant {
@@ -488,16 +489,20 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
     }
 }
 
-/// Decodes a member and whether it is to be blocked (1) or admitted (0).
+/// Decodes a member and whether it is to be blocked (bit 0), and
+/// whether a lost block list is forgotten (bit 1).
 fn decode_block(body: &[u8]) -> Result<ControlRequest, ControlError> {
     let mut fields = Fields { rest: body };
     let target = NodeId::from_bytes(fields.array()?);
-    let blocked = match fields.array()? {
-        [0] => false,
-        [1] => true,
-        [_] => return Err(ControlError::InvalidRequest),
-    };
-    fields.finish(ControlRequest::Block { target, blocked })
+    let [choice] = fields.array()?;
+    if choice > 0b11 {
+        return Err(ControlError::InvalidRequest);
+    }
+    fields.finish(ControlRequest::Block {
+        target,
+        blocked: choice & 0b01 != 0,
+        lost: LostLimits::from(choice & 0b10 != 0),
+    })
 }
 
 const TARGET_LOOPBACK: u8 = 1;

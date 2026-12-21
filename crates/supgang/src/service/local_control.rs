@@ -432,9 +432,14 @@ async fn handle_control(
             let (reply, changed) = revoke_from_control(local_state, directory, active, view.draining, *node_id)?;
             (Some(reply), changed)
         }
-        ControlRequest::Block { target, blocked } => {
-            Some(block_control::change(*target, *blocked, local_state, active, &mut view)).into_unchanged()
-        }
+        ControlRequest::Block { target, blocked, lost } => Some(block_control::change(
+            *target,
+            (*blocked, *lost),
+            local_state,
+            active,
+            &mut view,
+        ))
+        .into_unchanged(),
         // A grant change is an owner mutation of signed relay state, so it
         // runs on the service loop like any other change.
         ControlRequest::Relay(change) => Some(unix_time().map_or_else(

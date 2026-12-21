@@ -40,21 +40,22 @@ struct StatusOutput {
     /// Whether other members' signing and key requests are admitted: `on`,
     /// `off`, `unreadable` (refused), or `not-enforced` by an older service.
     remote_signing: &'static str,
+    /// Files of the owner's limits that are missing or unusable, and what to do.
+    limit_problems: Vec<String>,
     /// Whether the running service keeps its tunnel record.
     tunnel_log: Option<crate::tunnel_log::Health>,
 }
 
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
-    let setting = crate::settings::load(state_directory)
-        .ok()
-        .map(crate::settings::Settings::remote_signing);
+    let setting = crate::settings::load_or_explain(state_directory).map(crate::settings::Settings::remote_signing);
+    let blocks = crate::member_block::load(state_directory);
     match control::request(state_directory, ControlRequest::Status) {
         Ok(Some(ControlReply::Status { value })) => {
             return render_status(
                 &value.name,
                 &value.hive_id,
                 &value.node_id,
-                RuntimeView::Running(&value, setting),
+                RuntimeView::Running(&value, setting, blocks.err()),
                 json,
                 output,
                 error,
@@ -67,7 +68,7 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
     }
     match state::open_read_only(state_directory) {
         Ok(state) => {
-            let blocked = match crate::member_block::load(state_directory) {
+            let blocked = match blocks {
                 Ok(blocked) => blocked.node_ids(),
                 Err(message) => return render_error(json, &message, output, error),
             };
@@ -91,12 +92,13 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
 }
 
 /// What is known of the service: its own report, or what its saved state says.
-/// `setting` is the saved remote-signing setting, if it can be read.
+/// `setting` is the saved remote-signing setting, or why it cannot be read. A
+/// running service also has the reason its saved block list is unusable.
 enum RuntimeView<'a> {
-    Running(&'a ControlStatus, Option<bool>),
+    Running(&'a ControlStatus, Result<bool, String>, Option<String>),
     Stopped {
         blocked: Vec<String>,
-        setting: Option<bool>,
+        setting: Result<bool, String>,
     },
 }
 
@@ -109,10 +111,11 @@ fn render_status(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
-    let (runtime, blocked_members, remote_signing) = match view {
-        RuntimeView::Running(value, setting) => (Some(value), value.blocked_members.clone(), setting),
-        RuntimeView::Stopped { blocked, setting } => (None, blocked, setting),
+    let (runtime, blocked_members, setting, list_problem) = match view {
+        RuntimeView::Running(value, setting, list) => (Some(value), value.blocked_members.clone(), setting, list),
+        RuntimeView::Stopped { blocked, setting } => (None, blocked, setting, None),
     };
+    let remote_signing = setting.as_ref().ok().copied();
     let result = StatusOutput {
         schema: "supgang.status/v4",
         status: "ok",
@@ -141,6 +144,7 @@ fn render_status(
             (Some(false), _) => "off",
             (None, _) => "unreadable",
         },
+        limit_problems: setting.err().into_iter().chain(list_problem).collect(),
         tunnel_log: runtime.and_then(|value| value.tunnel_log.clone()),
     };
     if json {
@@ -232,14 +236,16 @@ fn render_access(result: &StatusOutput, output: &mut dyn Write) -> std::io::Resu
         "off" => writeln!(output, "{requests}: refused (supgang config)")?,
         "unreadable" => writeln!(
             output,
-            "{requests}: refused, because the settings file cannot be read; Supgang does not start again until it can \
-             (supgang config says how to fix it)"
+            "{requests}: refused, because the settings file is missing or cannot be read"
         )?,
         "not-enforced" => writeln!(
             output,
             "{requests}: turned off, but the running service is older and still admits them; restart the service"
         )?,
         _ => {}
+    }
+    for problem in &result.limit_problems {
+        writeln!(output, "Problem: {problem}")?;
     }
     let Some(log) = &result.tunnel_log else {
         return Ok(());

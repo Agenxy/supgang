@@ -12,6 +12,12 @@ use thiserror::Error;
 
 use crate::storage::{self, no_follow_flag, sync_directory, validate_directory, validate_owner_file_metadata};
 
+mod limits;
+mod record;
+
+use limits::Saved;
+pub use limits::{LostLimits, accept_lost_block_list, around_block_list, block_list_is_lost, check_missing_block_list};
+
 /// Name of the optional owner-only configuration document.
 pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 /// Default number of historically signed addresses retried for each peer.
@@ -57,6 +63,12 @@ impl Settings {
     pub const fn remote_signing(self) -> bool {
         self.remote_signing
     }
+
+    /// Whether the owner turned anything off. The address history is a
+    /// preference, not a limit.
+    const fn holds_limit(self) -> bool {
+        !self.relay_serving || !self.remote_signing
+    }
 }
 
 impl Default for Settings {
@@ -74,13 +86,24 @@ impl Default for Settings {
 struct SettingsDocument {
     version: u16,
     network: NetworkSettings,
-    /// Written only when it differs from the default, so a settings file that
-    /// never turned relay serving off stays readable by older releases.
+    /// Written only when it differs from the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay: Option<RelaySettings>,
     /// Written only when off, like `relay`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     signing: Option<SigningSettings>,
+    /// Written while any limit is set, blocked members included. Releases that
+    /// do not know the section refuse the file, and so cannot run without the
+    /// limits they do not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limits: Option<LimitsSection>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsSection {
+    /// Whether the list of blocked members must exist.
+    blocked_members: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -101,8 +124,8 @@ struct NetworkSettings {
     address_history: usize,
 }
 
-impl From<Settings> for SettingsDocument {
-    fn from(settings: Settings) -> Self {
+impl From<Saved> for SettingsDocument {
+    fn from(Saved { settings, limits }: Saved) -> Self {
         Self {
             version: SETTINGS_VERSION,
             network: NetworkSettings {
@@ -110,6 +133,7 @@ impl From<Settings> for SettingsDocument {
             },
             relay: (!settings.relay_serving).then_some(RelaySettings { serving: false }),
             signing: (!settings.remote_signing).then_some(SigningSettings { remote: false }),
+            limits: limits.map(|blocked_members| LimitsSection { blocked_members }),
         }
     }
 }
@@ -132,17 +156,30 @@ pub enum SettingsError {
     /// Existing bytes are malformed, oversized, or unsupported.
     #[error("settings file is invalid or corrupt")]
     InvalidFile,
+    /// The file is missing although it held limits, or their record is unusable.
+    #[error("{0}")]
+    Limits(String),
 }
 
 /// Loads settings without creating a missing document.
 ///
 /// # Errors
 ///
-/// Rejects unsafe state paths, symlinks, permissive files, malformed TOML,
+/// Rejects missing settings that held limits, unsafe state paths, symlinks, permissive files, malformed TOML,
 /// unknown fields, unsupported versions, and out-of-range values.
 pub fn load(state_directory: &Path) -> Result<Settings, SettingsError> {
     let directory = validate_directory(state_directory)?;
-    load_path(&directory.join(SETTINGS_FILE_NAME))
+    Ok(limits::load(&directory)?.map_or_default(|saved| saved.settings))
+}
+
+/// Loads the settings for a starting service, and records which limits must be
+/// there from now on.
+///
+/// # Errors
+///
+/// Fails as [`load_or_explain`] does, and if the record cannot be written.
+pub fn load_for_start(state_directory: &Path) -> Result<Settings, String> {
+    limits::settle(state_directory).map_err(|error| explain(state_directory, &error))
 }
 
 /// Loads the settings, or says which file is unusable and how to recover. The
@@ -159,14 +196,18 @@ pub fn load_or_explain(state_directory: &Path) -> Result<Settings, String> {
 /// What the owner can do about `error`.
 #[must_use]
 pub fn explain(state_directory: &Path, error: &SettingsError) -> String {
-    if matches!(error, SettingsError::InvalidAddressHistory | SettingsError::Busy) {
+    if matches!(
+        error,
+        SettingsError::InvalidAddressHistory | SettingsError::Busy | SettingsError::Limits(_)
+    ) {
         return error.to_string();
     }
     format!(
         "{error}: {}. Supgang does not start without it, because it may hold limits you set. Correct the file and \
          its permissions (yours alone, mode 0600). Or move it away to return to the defaults, which let other members \
          ask this computer to sign and to relay; if you had turned either off, turn it off again with \
-         `supgang config set` before you start Supgang.",
+         `supgang config set` before you start Supgang, adding --forget-lost-limits if it says that the file is \
+         missing.",
         state_directory.join(SETTINGS_FILE_NAME).display()
     )
 }
@@ -178,7 +219,7 @@ pub fn explain(state_directory: &Path, error: &SettingsError) -> String {
 /// Rejects out-of-range values, unsafe storage, concurrent mutation, malformed
 /// existing settings, and persistence failures.
 pub fn set_address_history(state_directory: &Path, address_history: usize) -> Result<Settings, SettingsError> {
-    update(state_directory, Some(address_history), None, None)
+    update(state_directory, Some(address_history), None, None, LostLimits::Refuse)
 }
 
 /// Atomically changes the local relay-serving opt-out (ADR 0016).
@@ -188,7 +229,7 @@ pub fn set_address_history(state_directory: &Path, address_history: usize) -> Re
 /// Rejects unsafe storage, concurrent mutation, malformed existing settings,
 /// and persistence failures.
 pub fn set_relay_serving(state_directory: &Path, serving: bool) -> Result<Settings, SettingsError> {
-    update(state_directory, None, Some(serving), None)
+    update(state_directory, None, Some(serving), None, LostLimits::Refuse)
 }
 
 /// Atomically changes whether other members may ask for signatures and keys.
@@ -198,7 +239,7 @@ pub fn set_relay_serving(state_directory: &Path, serving: bool) -> Result<Settin
 /// Rejects unsafe storage, concurrent mutation, malformed existing settings,
 /// and persistence failures.
 pub fn set_remote_signing(state_directory: &Path, admitted: bool) -> Result<Settings, SettingsError> {
-    update(state_directory, None, None, Some(admitted))
+    update(state_directory, None, None, Some(admitted), LostLimits::Refuse)
 }
 
 /// Atomically changes any of the bounded settings, keeping the others.
@@ -206,30 +247,26 @@ pub fn set_remote_signing(state_directory: &Path, admitted: bool) -> Result<Sett
 /// # Errors
 ///
 /// Rejects out-of-range values, unsafe storage, concurrent mutation, malformed
-/// existing settings, and persistence failures.
+/// existing settings, missing ones that held limits unless the owner accepts
+/// the loss, and persistence failures.
 pub fn update(
     state_directory: &Path,
     address_history: Option<usize>,
     relay_serving: Option<bool>,
     remote_signing: Option<bool>,
+    lost: LostLimits,
 ) -> Result<Settings, SettingsError> {
     if let Some(history) = address_history {
         validated_settings(history, true, true)?;
     }
     let (directory, _lock) = SettingsLock::acquire(state_directory)?;
-    let path = directory.join(SETTINGS_FILE_NAME);
-    let existing = match fs::symlink_metadata(&path) {
-        Ok(_) => load_path(&path)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Settings::default(),
-        Err(error) => return Err(error.into()),
-    };
-    let settings = validated_settings(
-        address_history.unwrap_or(existing.address_history),
-        relay_serving.unwrap_or(existing.relay_serving),
-        remote_signing.unwrap_or(existing.remote_signing),
-    )?;
-    replace_path(&directory, &path, settings)?;
-    Ok(settings)
+    limits::change(&directory, lost, |existing| {
+        validated_settings(
+            address_history.unwrap_or(existing.address_history),
+            relay_serving.unwrap_or(existing.relay_serving),
+            remote_signing.unwrap_or(existing.remote_signing),
+        )
+    })
 }
 
 fn validated_settings(
@@ -247,10 +284,10 @@ fn validated_settings(
     })
 }
 
-fn load_path(path: &Path) -> Result<Settings, SettingsError> {
+fn load_path(path: &Path) -> Result<Option<Saved>, SettingsError> {
     let mut file = match OpenOptions::new().read(true).custom_flags(no_follow_flag()?).open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     validate_owner_file_metadata(&file)?;
@@ -275,11 +312,17 @@ fn load_path(path: &Path) -> Result<Settings, SettingsError> {
         document.relay.is_none_or(|relay| relay.serving),
         document.signing.is_none_or(|signing| signing.remote),
     )
+    .map(|settings| {
+        Some(Saved {
+            settings,
+            limits: document.limits.map(|limits| limits.blocked_members),
+        })
+    })
     .map_err(|_| SettingsError::InvalidFile)
 }
 
-fn replace_path(directory: &Path, path: &Path, settings: Settings) -> Result<(), SettingsError> {
-    let text = toml::to_string(&SettingsDocument::from(settings)).map_err(|_| SettingsError::InvalidFile)?;
+fn replace_path(directory: &Path, path: &Path, saved: Saved) -> Result<(), SettingsError> {
+    let text = toml::to_string(&SettingsDocument::from(saved)).map_err(|_| SettingsError::InvalidFile)?;
     if text.is_empty() || u64::try_from(text.len()).map_or(true, |length| length > MAX_SETTINGS_BYTES) {
         return Err(SettingsError::InvalidFile);
     }
