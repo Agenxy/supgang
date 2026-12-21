@@ -60,6 +60,9 @@ pub enum VaultError {
     /// Authenticated denials reached their hourly audit budget.
     #[error("agent signing denial audit reached its per-member or hive hourly limit")]
     AgentDenialLimit,
+    /// The owner turned off signing and key creation for other members.
+    #[error("this computer's owner turned off signing and key creation for other members")]
+    RemoteSigningOff,
     /// Signing keys are never exportable.
     #[error("signing keys cannot be exported with vault get or vault run; use supgang sign")]
     SigningKeyNotExportable,

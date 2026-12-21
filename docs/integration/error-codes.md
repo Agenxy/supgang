@@ -42,7 +42,7 @@ computer's own state.
 | `selector_ambiguous` | Several computers match the selector. Use a gang name, tag, fingerprint, or node ID. |
 | `selector_invalid` | The selector is not 2 through 63 ASCII characters or a full node ID. |
 | `peer_revoked` | The selected computer, or the computer a gang name is bound to, is revoked. |
-| `peer_blocked` | The owner blocked the selected computer on this one (`supgang block`). Given by `connect`, `agent sign`, `agent keygen` and `update`; `resolve` and `peers` still answer for a blocked member. |
+| `peer_blocked` | The owner blocked the selected computer on this one (`supgang block`). Given by `connect`, `sign --remote`, `vault keygen --remote` and `update`; `resolve` and `peers` still answer for a blocked member. |
 | `gang_name_removed` | The selector is a gang name the owner removed. Supgang refuses it rather than matching another computer's name or tag. |
 | `peer_record_unavailable` | The computer is known, but has no fresh, non-conflicted signed record. |
 
@@ -70,6 +70,7 @@ these classes to choose its exit status: 75 for `peer_not_connected`, `session_f
 | Code | Meaning |
 | --- | --- |
 | `block_not_saved` | `supgang block` took effect in the running service and ended the member's sessions, but the list could not be saved, so the block ends when the service does. Fix the cause in the message and block the member again. |
+| `remote_signing_off` | The owner of the selected computer turned off signing and key creation for every other member (`supgang config set --remote-signing off`). Final until that owner turns it on; do not retry. A release that does not know the setting's reply reports a failed request without a code. |
 | `root_operation_busy` | Another root or state-changing operation is in progress on this computer; retry when it ends. |
 
 ## Which commands emit what
@@ -80,6 +81,7 @@ these classes to choose its exit status: 75 for `peer_not_connected`, `session_f
 | `peers` | The four local-fault codes. |
 | bare `supgang PEER` search | The four local-fault codes, `peer_unknown` and `selector_invalid`. |
 | `block`, `unblock` | The four local-fault codes and the peer and selector codes, except `peer_blocked`. `block` may also give `block_not_saved`. `selector_invalid` also answers a computer asked to block itself. |
+| `sign --remote`, `vault keygen --remote` | The four local-fault codes, the peer and selector codes, and `remote_signing_off`. Other refusals have no code. |
 | `connect` | No JSON; its exit status follows the class as described above. |
 
 ## Keep or evict

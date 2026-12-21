@@ -46,12 +46,12 @@ fn authenticated_denials_have_a_separate_bounded_budget() -> Result<(), Box<dyn 
     };
     for index in 0_u8..64 {
         request.nonce = [index; 32];
-        denied(directory.path(), requester, &request, Some(&[3; 32]))?;
+        denied(directory.path(), requester, &request, Some(&[3; 32]), true)?;
     }
     request.nonce = [64; 32];
     let before = scan(directory.path())?.sequence;
     assert!(matches!(
-        denied(directory.path(), requester, &request, Some(&[3; 32])),
+        denied(directory.path(), requester, &request, Some(&[3; 32]), true),
         Err(VaultError::AgentDenialLimit)
     ));
     assert_eq!(scan(directory.path())?.sequence, before);
@@ -174,5 +174,55 @@ fn future_audit_time_refuses_further_effects() -> Result<(), Box<dyn std::error:
     artifact::write_new(directory.path().join(segment_name(0)), &record.encode()?, 256 * 1024)?;
     write_head(directory.path(), 1, record.compute_hash()?, record.at)?;
     assert!(matches!(scan(directory.path()), Err(VaultError::AgentAudit)));
+    Ok(())
+}
+
+#[test]
+fn refusals_never_fill_the_segments_that_signing_needs() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = crate::storage::test_tempdir()?;
+    let requester = NodeId::from_bytes([1; 32]);
+    let (mut sequence, mut previous, mut at) = (0, [0; 32], 0);
+    for segment in 0..super::MAX_SEGMENTS - super::SEGMENTS_KEPT_FROM_DENIALS {
+        let mut bytes = Vec::new();
+        while bytes.len() + super::MAX_RECORD_BYTES <= super::MAX_SEGMENT_BYTES {
+            sequence += 1;
+            let event = Event {
+                requester,
+                action: Action::Sign,
+                purpose: "build",
+                context: Some("build.stage"),
+                digest: &[4; 32],
+                public_key: Some(&[3; 32]),
+            };
+            let record = Record::new(sequence, previous, event)?;
+            previous = record.compute_hash()?;
+            at = record.at;
+            bytes.extend(record.encode()?);
+        }
+        artifact::write_new(
+            directory.path().join(segment_name(segment)),
+            &bytes,
+            super::MAX_SEGMENT_BYTES,
+        )?;
+    }
+    write_head(directory.path(), sequence, previous, at)?;
+    let mut request = SignRequest {
+        nonce: [0; 32],
+        purpose: "build".to_owned(),
+        context: "build.release".to_owned(),
+        digest: [4; 32],
+        expires_at: super::unix_now() + 60,
+    };
+    let mut recorded = 0;
+    let full = loop {
+        request.nonce = [recorded; 32];
+        match denied(directory.path(), requester, &request, Some(&[3; 32]), true) {
+            Ok(()) if recorded < 10 => recorded += 1,
+            other => break other,
+        }
+    };
+    assert!(matches!(full, Err(VaultError::AgentAuditFull)));
+    request.nonce = [200; 32];
+    reserve_nonce(directory.path(), requester, &request, &[3; 32])?;
     Ok(())
 }

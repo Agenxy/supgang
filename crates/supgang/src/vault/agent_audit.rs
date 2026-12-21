@@ -24,6 +24,9 @@ const HEAD_NAME: &str = "vault-agent-audit.head";
 const HEAD_TEMP_NAME: &str = ".vault-agent-audit.head.tmp";
 const MAX_HEAD_BYTES: usize = 256;
 const MAX_SEGMENTS: usize = 16;
+/// Segments a refusal may not start: members' refused requests must never fill
+/// the audit, because a full audit stops this computer's own signing.
+const SEGMENTS_KEPT_FROM_DENIALS: usize = 4;
 const MAX_SEGMENT_BYTES: usize = 256 * 1024;
 const MAX_RECORD_BYTES: usize = 768;
 const CREATION_WINDOW_SECONDS: u64 = 24 * 60 * 60;
@@ -488,7 +491,7 @@ fn append(
     require_existing: bool,
     nonce: Option<([u8; 32], u64)>,
 ) -> Result<(), VaultError> {
-    let _lock = Lock::open(directory, LOCK_NAME, false).map_err(|_| VaultError::AgentAudit)?;
+    let _lock = Lock::open_briefly(directory, LOCK_NAME).map_err(|_| VaultError::AgentAudit)?;
     let state = scan(directory)?;
     if require_existing && state.sequence == 0 {
         return Err(VaultError::AgentAudit);
@@ -570,10 +573,15 @@ fn append(
     }
     let hash = record.compute_hash()?;
     let line = record.encode()?;
+    let segments = if matches!(event.action, Action::Denied) {
+        MAX_SEGMENTS - SEGMENTS_KEPT_FROM_DENIALS
+    } else {
+        MAX_SEGMENTS
+    };
     let (index, fresh) = match state.last {
         None => (0, true),
-        Some(index) if state.last_bytes + line.len() <= MAX_SEGMENT_BYTES => (index, false),
-        Some(index) if index + 1 < MAX_SEGMENTS => (index + 1, true),
+        Some(index) if index < segments && state.last_bytes + line.len() <= MAX_SEGMENT_BYTES => (index, false),
+        Some(index) if index + 1 < segments => (index + 1, true),
         Some(_) => return Err(VaultError::AgentAuditFull),
     };
     let path = directory.join(segment_name(index));

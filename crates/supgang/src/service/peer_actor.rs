@@ -86,12 +86,14 @@ pub(super) struct PeerUpdateContext {
 }
 
 impl PeerUpdateContext {
-    /// Fails if this computer cannot tell which members its owner blocked.
+    /// Fails if this computer cannot tell which members its owner blocked, or
+    /// which requests from members its owner refuses.
     pub(super) fn new(
         state_directory: &std::path::Path,
         identity: &crate::storage::LocalIdentity,
         tunnels: &super::tunnel::TunnelRuntime,
     ) -> Result<Self, super::ServiceError> {
+        crate::settings::load_or_explain(state_directory).map_err(super::ServiceError::OwnerLimits)?;
         let blocks = super::blocks::Blocks::load(state_directory, tunnels.log.clone())?;
         Ok(Self {
             state_directory: Arc::new(state_directory.to_path_buf()),

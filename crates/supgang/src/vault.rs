@@ -42,12 +42,17 @@ mod migration;
 mod policy;
 #[cfg(test)]
 mod remote_ssh_tests;
+mod remote_switch;
 mod removal;
 mod signing;
 mod ssh;
 
 use aad::associated_data;
 use audit::{append_audit, audit};
+/// The vault custody a running service uses for members' requests. Simulated
+/// services have no Secure Enclave.
+#[cfg(not(test))]
+pub(crate) use enclave::SecureEnclave as ServiceEnclave;
 pub use enclave::{Enclave, SecureEnclave};
 pub use error::VaultError;
 use format::{decode, encode};
@@ -73,6 +78,8 @@ pub(crate) use signing::verify_signed;
 use signing::{SIGN_DOMAIN, framed_message};
 pub use signing::{SignedDigest, SigningPublic, keygen, keygen_agent, public_key, sign, validate_context};
 pub use ssh::{SshPublic, SshSigned, ssh_key_blob, ssh_keygen, ssh_public_key, ssh_sign};
+#[cfg(test)]
+pub(crate) use tests::Software as ServiceEnclave;
 
 /// Format public SSH identity returned by an authenticated remote creation.
 #[must_use]
@@ -89,6 +96,12 @@ pub(crate) fn keygen_member(
     commit_lock: &std::sync::Mutex<()>,
     prepared: Option<PreparedVault>,
 ) -> Result<SigningPublic, VaultError> {
+    remote_switch::admit(
+        state_directory,
+        requester,
+        remote_switch::RemoteRequest::Keygen(request),
+        &session_current,
+    )?;
     if request.ssh {
         request
             .validate(unix_now())
@@ -149,6 +162,12 @@ pub(crate) fn prepare_member_vault(
     request
         .validate(unix_now())
         .map_err(|_| VaultError::InvalidSigningRequest)?;
+    remote_switch::admit(
+        state_directory,
+        requester,
+        remote_switch::RemoteRequest::Keygen(request),
+        &session_current,
+    )?;
     if !request.policy.admits_member(requester) || !session_current() {
         return Err(VaultError::MemberAuthority);
     }

@@ -99,7 +99,7 @@ pub(in crate::service) fn process_peer_events(
                 // state and connection changes on this service event thread.
                 let created = crate::vault::keygen_member(
                     state_directory,
-                    &crate::vault::SecureEnclave,
+                    &crate::vault::ServiceEnclave,
                     peer,
                     &request,
                     || {
@@ -111,7 +111,6 @@ pub(in crate::service) fn process_peer_events(
                     authority_commit,
                     prepared,
                 )
-                .ok()
                 .map(|identity| identity.public_key);
                 let _sent = reply.send(created);
             }

@@ -22,7 +22,7 @@ mod messages;
 mod runtime;
 pub use messages::{
     BLOCK_SELF, LEGACY_SETUP_FAILED, PEER_AT_CAPACITY, PEER_AUTHORIZATION_LAPSED, PEER_BLOCKED, PEER_NOT_CONNECTED,
-    PEER_NOT_YET_CONNECTED, PEER_SESSION_FAILED, PEER_UPSTREAM_UNAVAILABLE,
+    PEER_NOT_YET_CONNECTED, PEER_SESSION_FAILED, PEER_UPSTREAM_UNAVAILABLE, REMOTE_SIGNING_OFF,
 };
 pub use runtime::{ConnectionEvent, ControlStatus, RelayRequesterCount, RelayRuntime};
 
@@ -401,10 +401,11 @@ pub enum ErrorCode {
     PeerBlocked,
     /// The member is blocked until the service stops, but the list was not saved.
     BlockNotSaved,
+    /// The peer's owner refuses signing and key creation for other members; final.
+    RemoteSigningOff,
     /// The peer refused the named service; final until its exposure changes.
     Refused,
-    /// The peer exposes the service but its loopback server did not accept
-    /// the connection, e.g. a full listen backlog; retry later.
+    /// The peer's loopback server did not accept the connection; retry later.
     UpstreamUnavailable,
     /// The service name is invalid; final.
     InvalidName,
@@ -418,8 +419,7 @@ pub enum ErrorCode {
     ServiceStopping,
     /// No verified peer record names this computer; final until it joins.
     PeerUnknown,
-    /// The peer is known, but has no fresh, non-conflicted signed record; a
-    /// stale copy must not be served from a cache either.
+    /// No fresh, non-conflicted signed record; a cached copy is stale too.
     RecordUnavailable,
     /// A class this client does not know, sent by a newer service.
     #[serde(other)]

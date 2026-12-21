@@ -3,7 +3,7 @@
 use super::*;
 
 pub(in crate::vault) fn preflight_nonce(directory: &Path, nonce: &[u8; 32]) -> Result<(), VaultError> {
-    let _lock = Lock::open(directory, LOCK_NAME, false).map_err(|_| VaultError::AgentAudit)?;
+    let _lock = Lock::open_briefly(directory, LOCK_NAME).map_err(|_| VaultError::AgentAudit)?;
     let state = scan(directory)?;
     if state.sequence == 0 {
         return Err(VaultError::AgentAudit);
@@ -17,7 +17,7 @@ pub(in crate::vault) fn preflight_nonce(directory: &Path, nonce: &[u8; 32]) -> R
 /// A first purpose key may create the first audit record; still check any
 /// existing chain for a spent nonce before generating a new key.
 pub(in crate::vault) fn preflight_creation_nonce(directory: &Path, nonce: &[u8; 32]) -> Result<(), VaultError> {
-    let _lock = Lock::open(directory, LOCK_NAME, false).map_err(|_| VaultError::AgentAudit)?;
+    let _lock = Lock::open_briefly(directory, LOCK_NAME).map_err(|_| VaultError::AgentAudit)?;
     if scan(directory)?.used_nonces.contains(nonce) {
         return Err(VaultError::AgentNonceReplay);
     }
@@ -90,7 +90,7 @@ pub(in crate::vault) fn creation_state(
         digest: &digest,
         public_key: Some(public_key),
     };
-    let _lock = Lock::open(directory, LOCK_NAME, false).map_err(|_| VaultError::AgentAudit)?;
+    let _lock = Lock::open_briefly(directory, LOCK_NAME).map_err(|_| VaultError::AgentAudit)?;
     Ok(scan(directory)?.created_keys.get(&key_ref(&event)?).copied())
 }
 
@@ -110,7 +110,7 @@ pub(in crate::vault) fn ensure_activated(
         digest: &digest,
         public_key: Some(public_key),
     };
-    let _lock = Lock::open(directory, LOCK_NAME, false).map_err(|_| VaultError::AgentAudit)?;
+    let _lock = Lock::open_briefly(directory, LOCK_NAME).map_err(|_| VaultError::AgentAudit)?;
     let state = scan(directory)?;
     if state.sequence == 0 {
         return Err(VaultError::AgentAudit);
@@ -152,6 +152,7 @@ pub(in crate::vault) fn denied(
     requester: NodeId,
     request: &crate::agent_sign_protocol::SignRequest,
     public_key: Option<&[u8; 32]>,
+    require_existing: bool,
 ) -> Result<(), VaultError> {
     append(
         directory,
@@ -163,7 +164,7 @@ pub(in crate::vault) fn denied(
             digest: &request.digest,
             public_key,
         },
-        true,
+        require_existing,
         Some((request.nonce, request.expires_at)),
     )
 }

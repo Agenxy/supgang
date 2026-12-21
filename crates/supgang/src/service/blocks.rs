@@ -53,7 +53,7 @@ impl Blocks {
     ///
     /// What it refuses is recorded in `log`.
     pub(super) fn load(state_directory: &Path, log: TunnelLog) -> Result<Self, ServiceError> {
-        let blocked = member_block::load(state_directory).map_err(ServiceError::BlockedMembers)?;
+        let blocked = member_block::load(state_directory).map_err(ServiceError::OwnerLimits)?;
         Ok(Self {
             list: watch::channel(blocked).0,
             unsaved: Arc::default(),

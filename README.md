@@ -570,6 +570,14 @@ supgang config
 `supgang config set --relay-serving off` stops this computer relaying for other members even when
 it holds a relay grant; it applies at once.
 
+`supgang config set --remote-signing off` refuses every signature, new signing key and new SSH key
+that another member asks this computer for. This computer's own keys keep working for it. The
+setting applies to the next request, and `supgang status` shows it. See
+[Limit what other members can ask for](#limit-what-other-members-can-ask-for).
+
+If `settings.toml` cannot be read, Supgang does not start, because the file may hold a limit you set.
+The error names the file and says how to recover.
+
 Signed-contact history retains its original device signature and transport-key pin. Separately,
 Supgang keeps a bounded, locally signed history of routes that completed fresh peer authentication.
 A saved route must match the peer transport pin; a private route also requires the same local
@@ -729,6 +737,19 @@ activation audit, the key cannot sign; the root can explicitly remove that
 pending entry before retrying. Audit checkpoint rotation and the release phone
 proof remain future work in
 [ADR 0011](docs/architecture/0011-agent-signing-and-issuance.md).
+
+#### Limit what other members can ask for
+
+A purpose key without `--member` signs for every current member, and any member may ask for new keys.
+Turn all such requests off on the computer that would answer them:
+
+```text
+supgang config set --remote-signing off
+```
+
+The caller sees the error code `remote_signing_off`. Each refusal is one `denied` line in the agent
+audit, `vault-agent-audit-0000.log` and following numbers in the state directory, up to 64 an hour
+for each member. Refused key creation has the context `keygen.signing` or `keygen.ssh`.
 
 For an SSH login key held by another member computer, ask that computer to create it over
 the authenticated session. The target must be a non-root member with a fresh, durably cached
