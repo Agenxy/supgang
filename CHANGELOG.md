@@ -11,6 +11,10 @@ All notable project changes are recorded here.
   new local stream request that frames the peer's bytes (ADR 0006); the old request is unchanged
   and still served. A Unix socket target cannot be reset, so it still reads an end of stream and
   must frame its own protocol.
+- `doctor` on a computer that has not joined a hive reports `not-joined` with the next step and
+  succeeds, instead of reporting that its state failed validation. That covers a missing or empty
+  state directory and one that holds only a valid request key from `join-request`. Damaged or unsafe
+  state still fails as before.
 - `peers`, `fleet` and the MCP `fleet` tool list revoked members that have no saved contact on this
   computer, which a computer that joined after the revocation never receives. They follow the rows
   by node ID, marked revoked, with the revocation list's serial for comparing computers. JSON adds

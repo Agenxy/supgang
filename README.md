@@ -331,6 +331,10 @@ viewing the two screens together. Do not copy the expected value from the reques
 checked. This confirmation prevents a replaced file from enrolling the wrong computer or silently
 moving the joining computer into an attacker's hive.
 
+Until `join` succeeds, `supgang doctor` reports `not-joined` and names the next step: `join-request`
+or `init` on a computer with no state, `join` once a request was made. It succeeds in that case. Any
+other state that does not verify, such as a damaged request key or an unsafe directory, still fails.
+
 Artifacts are created with owner-only permissions and never overwrite an existing path. The request
 and bundle are sensitive authorization material even though neither contains the joining device's
 private key. Move or destroy them according to your own backup policy after the join succeeds.
