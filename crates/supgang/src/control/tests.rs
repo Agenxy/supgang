@@ -46,6 +46,16 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
             lost: LostLimits::Forget,
         },
         ControlRequest::BlockedMembers,
+        ControlRequest::Connect {
+            target: NodeId::from_bytes([13_u8; 32]),
+            name: *b"remap\0\0\0\0\0\0\0\0\0\0\0",
+            framed: false,
+        },
+        ControlRequest::Connect {
+            target: NodeId::from_bytes([13_u8; 32]),
+            name: *b"remap\0\0\0\0\0\0\0\0\0\0\0",
+            framed: true,
+        },
     ] {
         let encoded = encode_request(request.clone());
         assert_eq!(decode_request(&encoded)?, request);
@@ -452,5 +462,61 @@ fn error_code_is_stable_optional_and_forward_compatible() -> Result<(), Box<dyn 
     ] {
         assert_eq!(serde_json::to_value(code)?, serde_json::json!(wire));
     }
+    Ok(())
+}
+
+#[test]
+fn a_framed_tunnel_falls_back_to_raw_bytes_on_a_service_that_predates_it() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+    let temporary = crate::storage::test_tempdir()?;
+    let state_directory = temporary.path().join("state");
+    fs::create_dir(&state_directory)?;
+    fs::set_permissions(&state_directory, fs::Permissions::from_mode(0o700))?;
+    let socket = state_directory.join(super::CONTROL_SOCKET_FILE_NAME);
+    let listener = BlockingUnixListener::bind(&socket)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    let reply = |stream: &mut std::os::unix::net::UnixStream, reply: &ControlReply| -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(reply)?;
+        stream.write_all(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes())?;
+        stream.write_all(&bytes)
+    };
+    // An older service: it does not know the framed request, then serves the
+    // unframed one and closes after its answer.
+    let service = std::thread::spawn(move || -> Result<Vec<bool>, String> {
+        let mut framed = Vec::new();
+        for answer in [false, true] {
+            let (mut stream, _) = listener.accept().map_err(|error| error.to_string())?;
+            let mut header = [0_u8; 4];
+            stream.read_exact(&mut header).map_err(|error| error.to_string())?;
+            let mut request = vec![0_u8; usize::try_from(u32::from_be_bytes(header)).unwrap_or(0)];
+            stream.read_exact(&mut request).map_err(|error| error.to_string())?;
+            match decode_request(&request).map_err(|error| error.to_string())? {
+                ControlRequest::Connect { framed: asked, .. } => framed.push(asked),
+                other => return Err(format!("unexpected request {other:?}")),
+            }
+            if answer {
+                reply(&mut stream, &ControlReply::Connected).map_err(|error| error.to_string())?;
+                stream.write_all(b"raw answer").map_err(|error| error.to_string())?;
+            } else {
+                reply(
+                    &mut stream,
+                    &ControlReply::error(super::INVALID_REQUEST_MESSAGE.to_owned()),
+                )
+                .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(framed)
+    });
+    let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new("remap")?);
+    let mut tunnel = super::connect_tunnel(&state_directory, NodeId::from_bytes([7; 32]), name)?;
+    // macOS refuses to set an option on a socket whose far end already
+    // closed; the read then returns at once and needs no timeout.
+    let _far_end_open = tunnel.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut received = Vec::new();
+    tunnel.read_to_end(&mut received)?;
+    assert_eq!(received, b"raw answer");
+    let (_, framed) = tunnel.into_parts();
+    assert!(!framed, "a fallback tunnel claimed to report an abnormal end");
+    assert_eq!(service.join().map_err(|_| "service thread panicked")??, [true, false]);
     Ok(())
 }

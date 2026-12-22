@@ -71,9 +71,9 @@ pub async fn serve(
         let report = Arc::clone(&report);
         connections.spawn(async move {
             let _permit = permit;
-            let opened = tokio::task::spawn_blocking(move || control::connect_service(&directory, target, name)).await;
-            let stream = match opened {
-                Ok(Ok(stream)) => stream,
+            let opened = tokio::task::spawn_blocking(move || control::connect_tunnel(&directory, target, name)).await;
+            let (stream, framed) = match opened {
+                Ok(Ok(tunnel)) => tunnel.into_parts(),
                 Ok(Err(failure)) => {
                     report(&failure.message);
                     return;
@@ -85,10 +85,33 @@ pub async fn serve(
                 return;
             };
             let mut client = client;
-            let _closed = tokio::io::copy_bidirectional(&mut client, &mut tunnel).await;
+            if let Err(cut) = relay(&mut client, &mut tunnel, framed).await
+                && cut.kind() == std::io::ErrorKind::ConnectionAborted
+            {
+                // The client reads a reset, not an end, so a short answer is
+                // never taken for a whole one.
+                let _reset = client.set_zero_linger();
+            }
         });
     }
     connections.shutdown().await;
+}
+
+/// Carries one forwarded connection both ways until each side has ended.
+async fn relay(
+    client: &mut tokio::net::TcpStream,
+    tunnel: &mut tokio::net::UnixStream,
+    framed: bool,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+    let (mut from_client, to_client) = client.split();
+    let (from_peer, mut to_peer) = tunnel.split();
+    let sending = async {
+        tokio::io::copy(&mut from_client, &mut to_peer).await?;
+        to_peer.shutdown().await
+    };
+    tokio::try_join!(sending, control::tunnel_stream::deliver(from_peer, to_client, framed))?;
+    Ok(())
 }
 
 pub fn forward(

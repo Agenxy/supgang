@@ -27,6 +27,28 @@ fn serve_once<S: std::io::Read + std::io::Write + Send + 'static>(
     })
 }
 
+/// A served connection whose deadline thread ends when it is dropped.
+struct Watched {
+    stream: std::os::unix::net::UnixStream,
+    _served: std::sync::mpsc::Sender<()>,
+}
+
+impl std::io::Read for Watched {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.read(bytes)
+    }
+}
+
+impl std::io::Write for Watched {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 fn expose(computer: &Computer, exposure: Exposure) -> Result<(), Error> {
     match request(&computer.path, ControlRequest::ExposeTarget { exposure })? {
         Some(ControlReply::ExposureChanged) => Ok(()),
@@ -61,8 +83,23 @@ fn a_unix_socket_target_receives_the_authenticated_caller_before_any_caller_byte
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     let received = serve_once(move || {
         let (stream, _) = listener.accept()?;
-        stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-        Ok(stream)
+        // Not a read timeout: on macOS, setting one on an accepted Unix
+        // socket while the caller's bytes and half-close arrive can lose the
+        // wakeup for the end of stream. Ending the read side later bounds the
+        // wait instead.
+        let deadline = stream.try_clone()?;
+        let (served, done) = std::sync::mpsc::channel::<()>();
+        thread::spawn(move || {
+            // The clone is dropped as soon as the server is, so it never
+            // holds the connection open after the server closes it.
+            if done.recv_timeout(Duration::from_secs(20)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _ended = deadline.shutdown(std::net::Shutdown::Read);
+            }
+        });
+        Ok(Watched {
+            stream,
+            _served: served,
+        })
     });
     let path = UnixTarget::new(socket.to_str().ok_or("non-UTF8 socket path")?)?;
     expose(

@@ -5,7 +5,6 @@
 use std::{
     io::{Read as _, Write as _},
     net::{Ipv4Addr, Shutdown},
-    os::unix::net::UnixStream,
     sync::Arc,
     thread,
     time::Duration,
@@ -13,7 +12,7 @@ use std::{
 
 use super::sim_harness::{Computer, Error, Fleet, eventually, request, wait_connected};
 use crate::{
-    control::{ControlReply, ControlRequest},
+    control::{ControlReply, ControlRequest, tunnel_stream::Tunnel},
     ids::NodeId,
     simnet::{Network, SiteSpec, V4Access},
 };
@@ -92,7 +91,7 @@ pub(super) fn expose_live_echo(computer: &Computer, name: &str) -> Result<(), Er
 }
 
 /// Opens a tunnel, retrying while the session settles after startup.
-pub(super) fn open_settled(computer: &Computer, target: NodeId, name: &str) -> Result<UnixStream, Error> {
+pub(super) fn open_settled(computer: &Computer, target: NodeId, name: &str) -> Result<Tunnel, Error> {
     let mut stream = eventually(PAIRING, || {
         let Ok(mut stream) = super::sim_harness::open_tunnel(computer, target, name) else {
             return Ok(None);
@@ -107,7 +106,7 @@ pub(super) fn open_settled(computer: &Computer, target: NodeId, name: &str) -> R
 }
 
 /// Whether one round trip completes on an open tunnel.
-pub(super) fn echoes(stream: &mut UnixStream) -> bool {
+pub(super) fn echoes(stream: &mut Tunnel) -> bool {
     let mut returned = [0_u8; 4];
     stream.set_read_timeout(Some(PROMPT)).is_ok()
         && stream.write_all(b"ping").is_ok()
@@ -116,7 +115,7 @@ pub(super) fn echoes(stream: &mut UnixStream) -> bool {
 }
 
 /// Whether the far end of an open tunnel ends within the prompt bound.
-pub(super) fn ends(stream: &mut UnixStream) -> bool {
+pub(super) fn ends(stream: &mut Tunnel) -> bool {
     let mut byte = [0_u8; 1];
     // macOS refuses to set an option on a socket whose far end already
     // closed; the read then returns at once and needs no timeout.

@@ -4,6 +4,13 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- A tunnel cut short no longer looks like a complete one. When the session, the peer or a policy
+  change ends a tunnel before both sides finished, the peer's stream is reset rather than finished,
+  and an exposed TCP server reads a connection reset rather than an end of stream. `supgang connect`
+  exits 75 with a message on stderr, and `supgang forward` resets its local connection. These use a
+  new local stream request that frames the peer's bytes (ADR 0006); the old request is unchanged
+  and still served. A Unix socket target cannot be reset, so it still reads an end of stream and
+  must frame its own protocol.
 - `doctor` on a computer that has not joined a hive reports `not-joined` with the next step and
   succeeds, instead of reporting that its state failed validation. That covers a missing or empty
   state directory and one that holds only a valid request key from `join-request`. Damaged or unsafe

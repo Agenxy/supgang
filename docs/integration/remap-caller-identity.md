@@ -87,6 +87,11 @@ byte and a new `--identity-preamble` value, enabled per exposure by the owner.
   exposure changes.
 - Anything else that can connect to the socket can write its own frame. Keep the socket
   owner-only and, in Remap, accept only peers whose credentials match the Supgang user.
+- A Unix stream socket has no reset. When a tunnel ends abnormally, because the caller's
+  session or computer went away mid-request, Remap reads an ordinary end of stream, just as
+  for a caller that finished. Frame or delimit the caller's protocol, and treat a request
+  that ends short as failed rather than acting on it. A loopback TCP target reads a reset
+  instead.
 - On a loopback TCP target, any local process can connect and forge a frame. Use TCP with the
   preamble only for logging hints, never for write authorization.
 - The frame is not a signature and cannot prove anything to a third party.

@@ -11,7 +11,7 @@ use crate::{
 use std::{collections::BTreeMap, net::SocketAddr};
 
 pub(super) async fn connect(
-    mut stream: tokio::net::UnixStream,
+    (mut stream, framed): (tokio::net::UnixStream, bool),
     (target, name, connected_before): (NodeId, [u8; 16], bool),
     local_state: &LocalState,
     active: &BTreeMap<NodeId, ActiveConnection>,
@@ -31,7 +31,7 @@ pub(super) async fn connect(
     let refusal = match (admitted, name) {
         (Ok((connection, global, peer)), Ok(name)) => {
             tunnel_tasks.spawn(super::super::tunnel::outgoing(
-                stream,
+                (stream, framed),
                 connection,
                 name,
                 tunnels.clone(),

@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use quinn::{RecvStream, SendStream};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::AsyncWriteExt,
     sync::{Semaphore, watch},
 };
 
@@ -20,6 +20,8 @@ use super::{
     active::{ActiveConnection, SessionAuthorization},
     unix_time,
 };
+
+mod relay;
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 const REPLY_REFUSED: u8 = 0;
@@ -284,38 +286,63 @@ async fn refuse_at_capacity(
 }
 
 /// A connected local server of either target kind.
-enum LocalStream {
+enum LocalKind {
     Tcp(tokio::net::TcpStream),
     Unix(tokio::net::UnixStream),
 }
 
+/// A connection to an exposed server. Unless its tunnel ended cleanly, a TCP
+/// server reads a reset when it closes, however the tunnel ended: by error,
+/// by policy, or by its task being cancelled with the session. A Unix stream
+/// socket has no reset, so a server on one must frame what it reads to tell
+/// a cut-short request from a whole one.
+struct LocalStream {
+    kind: LocalKind,
+    clean: bool,
+}
+
 impl LocalStream {
     async fn connect(target: &ExposureTarget) -> std::io::Result<Self> {
-        match target {
+        let kind = match target {
             ExposureTarget::Loopback(port) => tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, *port))
                 .await
-                .map(Self::Tcp),
-            ExposureTarget::Unix(path) => path.connect().await.map(Self::Unix),
-        }
+                .map(LocalKind::Tcp)?,
+            ExposureTarget::Unix(path) => path.connect().await.map(LocalKind::Unix)?,
+        };
+        Ok(Self { kind, clean: false })
     }
 
     async fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        match self {
-            Self::Tcp(stream) => stream.write_all(bytes).await,
-            Self::Unix(stream) => stream.write_all(bytes).await,
+        match &mut self.kind {
+            LocalKind::Tcp(stream) => stream.write_all(bytes).await,
+            LocalKind::Unix(stream) => stream.write_all(bytes).await,
         }
     }
 
-    async fn relay(self, send: SendStream, receive: RecvStream, idle: Duration) -> std::io::Result<()> {
-        match self {
-            Self::Tcp(stream) => {
-                let (read, write) = stream.into_split();
-                bridge(read, write, send, receive, idle).await
+    async fn relay(&mut self, send: &mut SendStream, receive: &mut RecvStream, idle: Duration) -> std::io::Result<()> {
+        match &mut self.kind {
+            LocalKind::Tcp(stream) => {
+                let (read, write) = stream.split();
+                relay::bridge(read, (write, false), send, receive, idle).await
             }
-            Self::Unix(stream) => {
-                let (read, write) = stream.into_split();
-                bridge(read, write, send, receive, idle).await
+            LocalKind::Unix(stream) => {
+                let (read, write) = stream.split();
+                relay::bridge(read, (write, false), send, receive, idle).await
             }
+        }
+    }
+
+    /// Records that both directions finished, so the server reads an
+    /// ordinary close.
+    const fn ended_cleanly(&mut self) {
+        self.clean = true;
+    }
+}
+
+impl Drop for LocalStream {
+    fn drop(&mut self) {
+        if let (false, LocalKind::Tcp(stream)) = (self.clean, &self.kind) {
+            let _reset = stream.set_zero_linger();
         }
     }
 }
@@ -389,7 +416,8 @@ async fn incoming(
     };
     let _open = attempt.open();
     let idle = Duration::from_secs(runtime.policy.borrow().idle_seconds);
-    let transfer = local.relay(send, receive, idle);
+    let mut local = local;
+    let mut send = relay::Resetting::new(send);
     let cancellation = async {
         while grants.borrow().number(&name) == Some(grant) {
             if grants.changed().await.is_err() {
@@ -399,11 +427,15 @@ async fn incoming(
     };
     // Checked in this order, so no byte moves once the session or the grant
     // has ended.
-    tokio::select! {
+    let clean = tokio::select! {
         biased;
-        () = authorization.wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => {}
-        () = cancellation => {}
-        _result = transfer => {}
+        () = authorization.wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => false,
+        () = cancellation => false,
+        result = local.relay(send.stream(), &mut receive, idle) => result.is_ok(),
+    };
+    if clean {
+        send.ended_cleanly();
+        local.ended_cleanly();
     }
 }
 
@@ -415,7 +447,7 @@ enum SetupFailure {
 }
 
 pub(super) async fn outgoing(
-    mut local: tokio::net::UnixStream,
+    (mut local, framed): (tokio::net::UnixStream, bool),
     active: ActiveConnection,
     name: ServiceName,
     runtime: TunnelRuntime,
@@ -494,67 +526,13 @@ pub(super) async fn outgoing(
     }
     let _open = attempt.open();
     let idle = Duration::from_secs(runtime.policy.borrow().idle_seconds);
-    let (read, write) = local.into_split();
-    tokio::select! {
-        _result = bridge(read, write, send, receive, idle) => {}
-        () = active.authorization().wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => {}
-    }
-}
-
-async fn bridge<R, W>(read: R, write: W, send: SendStream, receive: RecvStream, idle: Duration) -> std::io::Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let (activity, mut observed) = watch::channel(tokio::time::Instant::now());
-    // The far side ends a tunnel by stopping our stream and finishing its own.
-    // An idle local program would never notice the first, and would hold a
-    // tunnel slot until it closed. What the far side already sent still arrives.
-    let stopped = send.stopped();
-    let sending = async {
-        tokio::select! {
-            result = copy(read, send, &activity) => result,
-            _stopped = stopped => Ok(()),
-        }
+    let (mut send, mut receive) = (relay::Resetting::new(send), receive);
+    let (read, write) = local.split();
+    let clean = tokio::select! {
+        result = relay::bridge(read, (write, framed), send.stream(), &mut receive, idle) => result.is_ok(),
+        () = active.authorization().wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => false,
     };
-    let transfer = async {
-        tokio::try_join!(sending, copy(receive, write, &activity))?;
-        Ok(())
-    };
-    let idle_deadline = async {
-        loop {
-            let deadline = *observed.borrow() + idle;
-            tokio::select! {
-                () = tokio::time::sleep_until(deadline) => return,
-                result = observed.changed() => { if result.is_err() { return; } }
-            }
-        }
-    };
-    tokio::select! {
-        result = transfer => result,
-        () = idle_deadline => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "service tunnel was idle")),
-    }
-}
-
-async fn copy<R, W>(mut read: R, mut write: W, activity: &watch::Sender<tokio::time::Instant>) -> std::io::Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let mut bytes = vec![0; 16 * 1_024];
-    loop {
-        let count = read.read(&mut bytes).await?;
-        if count == 0 {
-            return write.shutdown().await;
-        }
-        activity.send_replace(tokio::time::Instant::now());
-        write
-            .write_all(
-                bytes
-                    .get(..count)
-                    .ok_or_else(|| std::io::Error::other("copy length invalid"))?,
-            )
-            .await?;
-        activity.send_replace(tokio::time::Instant::now());
+    if clean {
+        send.ended_cleanly();
     }
 }

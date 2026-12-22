@@ -315,9 +315,9 @@ async fn handle_control(
         return Ok(false);
     }
     match &request {
-        ControlRequest::Connect { target, name } => {
+        ControlRequest::Connect { target, name, framed } => {
             tunnel_control::connect(
-                stream,
+                (stream, *framed),
                 (*target, *name, view.connected_before.contains(target)),
                 local_state,
                 active,
