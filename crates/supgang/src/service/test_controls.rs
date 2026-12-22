@@ -50,6 +50,9 @@ pub(super) struct SimControls {
     /// Whether this computer dials no peer, so a session can only be one its
     /// peer opened: the fallback direction for the lower node ID.
     pub(super) hold_dials: AtomicBool,
+    /// Whether this computer ignores the path class rule, as a release from
+    /// before it does.
+    pub(super) ignore_path_class: AtomicBool,
     pub(super) replacement_attempts: AtomicU64,
     pub(super) quality_dials: AtomicU64,
     pub(super) drain_limit_seconds: AtomicU64,
@@ -80,10 +83,11 @@ pub(super) enum RecoveryEvent {
     ProofStarted,
     ProofSucceeded,
     ProofFailed,
+    PathClassRejected,
 }
 
 impl RecoveryEvent {
-    pub(super) const COUNT: usize = 8;
+    pub(super) const COUNT: usize = 9;
 }
 
 thread_local! {
@@ -230,6 +234,15 @@ pub(super) fn reject_duplicate() -> bool {
             .borrow()
             .as_ref()
             .is_some_and(|controls| controls.reject_duplicate.load(Ordering::Relaxed))
+    })
+}
+
+pub(super) fn path_class_ignored() -> bool {
+    ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .is_some_and(|controls| controls.ignore_path_class.load(Ordering::Relaxed))
     })
 }
 

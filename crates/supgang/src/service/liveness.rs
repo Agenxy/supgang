@@ -97,6 +97,11 @@ pub(super) async fn superseded(
             old_live: existing.close_reason().is_none(),
         });
     }
+    // A private path is never given up for an internet one while it still
+    // answers, however much faster the internet path is for now: only the
+    // probe below may let it go.
+    let downgrade =
+        super::live_session::path_class::is_downgrade(existing.remote_address().ip(), offered.remote_address().ip());
     // A directly attached path supersedes one that is not, even while the
     // indirect one works. Both computers see the shared LAN as attached, so
     // they agree on which connection survives.
@@ -105,7 +110,7 @@ pub(super) async fn superseded(
         let ip = address.ip().to_canonical();
         networks.iter().any(|network| network.contains(ip))
     };
-    if on_link(offered.remote_address()) && !on_link(existing.remote_address()) {
+    if !downgrade && on_link(offered.remote_address()) && !on_link(existing.remote_address()) {
         return Some(Superseded {
             id: existing.stable_id(),
             old_live: true,
@@ -117,13 +122,19 @@ pub(super) async fn superseded(
     let suppress_rtt_replacement = super::test_controls::suppress_rtt_replacement();
     #[cfg(not(test))]
     let suppress_rtt_replacement = false;
-    if !suppress_rtt_replacement && super::path_quality::materially_better(existing.rtt(), offered.rtt()) {
+    if !downgrade && !suppress_rtt_replacement && super::path_quality::materially_better(existing.rtt(), offered.rtt())
+    {
         return Some(Superseded {
             id: existing.stable_id(),
             old_live: true,
         });
     }
-    (!is_live(existing).await).then(|| Superseded {
+    let live = is_live(existing).await;
+    #[cfg(test)]
+    if live && downgrade {
+        super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::PathClassRejected);
+    }
+    (!live).then(|| Superseded {
         id: existing.stable_id(),
         old_live: existing.close_reason().is_none(),
     })

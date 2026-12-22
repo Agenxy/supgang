@@ -84,10 +84,8 @@ fn path_kind(connection: &ActiveConnection) -> &'static str {
         return "relayed";
     }
     let ip = connection.remote_address().ip().to_canonical();
-    let private = match ip {
-        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
-        std::net::IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local() || v6.is_loopback(),
-    };
+    let private =
+        super::live_session::path_class::PathClass::of(ip) == super::live_session::path_class::PathClass::Private;
     match (private, ip.is_ipv4()) {
         (true, true) => "private-ipv4",
         (true, false) => "private-ipv6",
