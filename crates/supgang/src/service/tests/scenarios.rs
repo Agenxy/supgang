@@ -292,6 +292,7 @@ fn publish_forward(world: &World) -> Result<(), Error> {
 
 mod identity_preamble;
 mod lan_path_recovery;
+mod lan_path_triggers;
 mod moved;
 mod same_subnet;
 mod tunnel_setup;

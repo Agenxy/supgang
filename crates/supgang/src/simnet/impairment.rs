@@ -27,6 +27,13 @@ impl IpFamily {
     }
 }
 
+/// What one host's own sending suffers in one family, wherever it goes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct HostImpairment {
+    silent: bool,
+    latency: Duration,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Impairment {
     pub(super) loss_permille: u16,
@@ -93,14 +100,32 @@ impl Network {
     /// link as well as across the uplink, while its other family keeps
     /// working: a path that went silent beside one that did not.
     pub fn set_host_family_silent(&self, host: HostId, family: IpFamily, silent: bool) -> io::Result<()> {
-        *self
-            .lock()?
+        self.lock()?
             .hosts
             .get_mut(host.0)
             .ok_or_else(|| io::Error::other("unknown simulated host"))?
-            .silent
+            .impairment
             .get_mut(family.index())
-            .ok_or_else(|| io::Error::other("unknown simulated address family"))? = silent;
+            .ok_or_else(|| io::Error::other("unknown simulated address family"))?
+            .silent = silent;
+        Ok(())
+    }
+
+    /// Delays every datagram of one family that `host` sends by `one_way`, on
+    /// the local link as well as across the uplink: a LAN whose round trip
+    /// spikes while the host's other family is unaffected.
+    pub fn set_host_family_latency(&self, host: HostId, family: IpFamily, one_way: Duration) -> io::Result<()> {
+        if one_way > Duration::from_secs(2) {
+            return Err(io::Error::other("simulated latency above two seconds"));
+        }
+        self.lock()?
+            .hosts
+            .get_mut(host.0)
+            .ok_or_else(|| io::Error::other("unknown simulated host"))?
+            .impairment
+            .get_mut(family.index())
+            .ok_or_else(|| io::Error::other("unknown simulated address family"))?
+            .latency = one_way;
         Ok(())
     }
 
@@ -120,12 +145,21 @@ impl Network {
 }
 
 impl State {
-    /// Whether everything `host` sends in `family` is lost.
-    pub(super) fn silent(&self, host: HostId, family: IpFamily) -> bool {
+    fn host_impairment(&self, host: HostId, family: IpFamily) -> HostImpairment {
         self.hosts
             .get(host.0)
-            .and_then(|host| host.silent.get(family.index()))
+            .and_then(|host| host.impairment.get(family.index()))
             .copied()
-            .unwrap_or(false)
+            .unwrap_or_default()
+    }
+
+    /// Whether everything `host` sends in `family` is lost.
+    pub(super) fn silent(&self, host: HostId, family: IpFamily) -> bool {
+        self.host_impairment(host, family).silent
+    }
+
+    /// The extra one-way delay of what `host` sends in `family`.
+    pub(super) fn host_delay(&self, host: HostId, family: IpFamily) -> Duration {
+        self.host_impairment(host, family).latency
     }
 }

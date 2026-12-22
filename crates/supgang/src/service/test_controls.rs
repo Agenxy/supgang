@@ -47,6 +47,9 @@ pub(super) struct SimControls {
     pub(super) suppress_rtt_replacement: AtomicBool,
     pub(super) suppress_quality_dial: AtomicBool,
     pub(super) reject_duplicate: AtomicBool,
+    /// Whether this computer dials no peer, so a session can only be one its
+    /// peer opened: the fallback direction for the lower node ID.
+    pub(super) hold_dials: AtomicBool,
     pub(super) replacement_attempts: AtomicU64,
     pub(super) quality_dials: AtomicU64,
     pub(super) drain_limit_seconds: AtomicU64,
@@ -227,6 +230,15 @@ pub(super) fn reject_duplicate() -> bool {
             .borrow()
             .as_ref()
             .is_some_and(|controls| controls.reject_duplicate.load(Ordering::Relaxed))
+    })
+}
+
+pub(super) fn dials_held() -> bool {
+    ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .is_some_and(|controls| controls.hold_dials.load(Ordering::Relaxed))
     })
 }
 

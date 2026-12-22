@@ -18,12 +18,12 @@ use super::{
 use crate::simnet::{IpFamily, Network};
 
 /// The installed service's retry interval, rather than the harness's second.
-const INSTALLED_RETRY: Duration = Duration::from_secs(crate::service::DEFAULT_RETRY_SECONDS);
+pub(super) const INSTALLED_RETRY: Duration = Duration::from_secs(crate::service::DEFAULT_RETRY_SECONDS);
 /// Pairing over one family at the installed retry interval.
-const PAIRED: Duration = Duration::from_mins(1);
+pub(super) const PAIRED: Duration = Duration::from_mins(1);
 /// Silence detection (two keepalives and slack), its probe, one installed
 /// retry round and a handshake.
-const LAN_RECOVERY: Duration = Duration::from_secs(45);
+pub(super) const LAN_RECOVERY: Duration = Duration::from_secs(45);
 /// How long a recovery that missed its bound is still watched, so that a
 /// failure reports how long it took.
 const RECOVERY_REPORT: Duration = Duration::from_mins(6);
@@ -33,7 +33,7 @@ const OFFERED_WATCH: Duration = Duration::from_mins(1);
 /// Pairs Solis and the laptop on one home LAN with `silent` lost for both,
 /// at the installed retry interval, and waits until each holds a session
 /// over the other family.
-fn on_one_lan(seed: u64, silent: IpFamily) -> Result<World, Error> {
+pub(super) fn on_one_lan(seed: u64, silent: IpFamily) -> Result<World, Error> {
     let network = Network::new(seed);
     let home = network.add_site(home_site(HomeGateway {
         ipv4_forward: false,
@@ -54,7 +54,7 @@ fn on_one_lan(seed: u64, silent: IpFamily) -> Result<World, Error> {
 }
 
 /// Waits until both computers report their session on IPv4 (`v4`) or IPv6.
-fn on_family(world: &World, v4: bool, limit: Duration) -> Result<Option<()>, Error> {
+pub(super) fn on_family(world: &World, v4: bool, limit: Duration) -> Result<Option<()>, Error> {
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
     eventually(limit, || {
@@ -64,7 +64,7 @@ fn on_family(world: &World, v4: bool, limit: Duration) -> Result<Option<()>, Err
     })
 }
 
-fn set_silent(world: &World, hosts: &[usize], family: IpFamily, silent: bool) -> Result<(), Error> {
+pub(super) fn set_silent(world: &World, hosts: &[usize], family: IpFamily, silent: bool) -> Result<(), Error> {
     for index in hosts {
         world
             .network
@@ -75,7 +75,7 @@ fn set_silent(world: &World, hosts: &[usize], family: IpFamily, silent: bool) ->
 
 /// Requires both computers back on the LAN within [`LAN_RECOVERY`] of the
 /// IPv6 path going silent, and says how long it took if not.
-fn returns_to_the_lan(world: &World) -> Result<(), Error> {
+pub(super) fn returns_to_the_lan(world: &World) -> Result<(), Error> {
     let laptop = world.fleet.computer(LAPTOP)?;
     let solis = world.fleet.computer(SOLIS)?;
     let before = (connection_history(laptop)?, connection_history(solis)?);
