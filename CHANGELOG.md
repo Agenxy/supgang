@@ -11,6 +11,13 @@ All notable project changes are recorded here.
   new local stream request that frames the peer's bytes (ADR 0006); the old request is unchanged
   and still served. A Unix socket target cannot be reset, so it still reads an end of stream and
   must frame its own protocol.
+- `peers`, `fleet` and the MCP `fleet` tool list revoked members that have no saved contact on this
+  computer, which a computer that joined after the revocation never receives. They follow the rows
+  by node ID, marked revoked, with the revocation list's serial for comparing computers. JSON adds
+  `revoked_without_contact` and `revocation_serial`; no existing field changes.
+- A revoked computer no longer makes a partial name or a small typo ambiguous. If a current computer
+  matches loosely, revoked ones are left out. A revoked computer's exact name, tag, fingerprint or node ID
+  still selects it, so commands refuse it as before, and two current matches stay ambiguous.
 - Warn when an older copy of `settings.toml` or `blocked-members.json` is put back. While a limit is
   set, `owner-limits-written.json` records the SHA-256 of each as Supgang last wrote it. A file that
   differs is shown by `status` (new `limit_warnings` field), `blocked` (`saved_list_warning`) and

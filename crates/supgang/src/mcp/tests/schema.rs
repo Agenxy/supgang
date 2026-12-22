@@ -95,3 +95,44 @@ fn fleet_connection_fields_are_all_declared_in_the_output_schema() -> Result<(),
     }
     Ok(())
 }
+
+/// The fleet's own fields, the revoked members with no saved contact among
+/// them, are declared too.
+#[test]
+fn fleet_revocation_fields_are_declared_in_the_output_schema() -> Result<(), Box<dyn Error>> {
+    use crate::cli_peer_types::{PeersOutput, RevokedMemberRow};
+
+    let tools: Value = serde_json::from_str(include_str!("../../../assets/mcp-tools.json"))?;
+    let fleet = tools
+        .as_array()
+        .and_then(|tools| tools.iter().find(|tool| tool.get("name") == Some(&json!("fleet"))))
+        .ok_or("missing fleet tool")?;
+    let output = serde_json::to_value(PeersOutput {
+        schema: crate::cli_peer::PEERS_SCHEMA.to_owned(),
+        status: "ok".to_owned(),
+        this_computer: None,
+        peers: Vec::new(),
+        update_notice: None,
+        revocation_serial: Some(1),
+        revoked_without_contact: vec![RevokedMemberRow {
+            node_id: "ab".repeat(32),
+            fingerprint: "abababab".to_owned(),
+            status: "revoked".to_owned(),
+        }],
+    })?;
+    for (path, value) in [
+        ("/outputSchema/properties", &output),
+        (
+            "/outputSchema/$defs/RevokedMemberRow/properties",
+            output.pointer("/revoked_without_contact/0").ok_or("missing row")?,
+        ),
+    ] {
+        let declared = fleet.pointer(path).and_then(Value::as_object).ok_or("missing schema")?;
+        for key in value.as_object().ok_or("not an object")?.keys() {
+            assert!(declared.contains_key(key), "{key} is not declared at {path}");
+        }
+    }
+    let limit = fleet.pointer("/outputSchema/properties/revoked_without_contact/maxItems");
+    assert_eq!(limit, Some(&json!(crate::revocation::MAX_REVOKED_NODES)));
+    Ok(())
+}

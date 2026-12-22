@@ -20,7 +20,7 @@ use crate::{
     state, transport_storage,
 };
 
-pub use crate::cli_peer_types::{PeerRow, PeersOutput, ResolveOutput, ResolvedCandidate, ServiceRow};
+pub use crate::cli_peer_types::{PeerRow, PeersOutput, ResolveOutput, ResolvedCandidate, RevokedMemberRow, ServiceRow};
 
 /// Peer summary schema; v7 added the owner-assigned `gang_name` and each
 /// connection's `route` (direct or relayed).
@@ -221,6 +221,8 @@ pub fn peers_from_directory(
         this_computer: Some(this_computer),
         peers: peer_rows_from_directory(directory, root_key, now),
         update_notice: None,
+        revocation_serial: None,
+        revoked_without_contact: Vec::new(),
     }
 }
 
@@ -434,13 +436,52 @@ pub fn gang_names_output(book: &GangNameBook) -> crate::cli_peer_types::GangName
     }
 }
 
-/// Applies owner-assigned gang names to a fleet snapshot from any source.
+/// Applies owner-assigned gang names and the verified revocation list to a
+/// fleet snapshot from any source. A revoked member with no row, because no
+/// contact for it is saved here, is listed in `revoked_without_contact`.
 pub fn apply_gang_names(book: &GangNameBook, result: &mut PeersOutput) {
     PEERS_SCHEMA.clone_into(&mut result.schema);
     apply_gang_names_to_rows(book, &mut result.peers);
     if let Some(this_computer) = result.this_computer.as_mut() {
         apply_gang_names_to_rows(book, std::slice::from_mut(this_computer));
     }
+    result.revocation_serial = Some(book.revocation_serial());
+    let listed = result
+        .peers
+        .iter()
+        .chain(result.this_computer.as_ref())
+        .map(|row| row.node_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    result.revoked_without_contact = book
+        .revoked()
+        .iter()
+        .map(|node_id| (node_id.to_string(), *node_id))
+        .filter(|(text, _)| !listed.contains(text.as_str()))
+        .map(|(node_id, node)| RevokedMemberRow {
+            node_id,
+            fingerprint: short_fingerprint(node),
+            status: "revoked".to_owned(),
+        })
+        .collect();
+}
+
+/// Text lines for the revoked members that have no row in `peers`.
+pub fn revoked_without_contact_lines(result: &PeersOutput) -> Vec<String> {
+    if result.revoked_without_contact.is_empty() {
+        return Vec::new();
+    }
+    let header = format!(
+        "Revoked, with no saved contact here (revocation list serial {}):",
+        result.revocation_serial.unwrap_or_default()
+    );
+    std::iter::once(header)
+        .chain(
+            result
+                .revoked_without_contact
+                .iter()
+                .map(|row| format!("  {}  revoked", row.node_id)),
+        )
+        .collect()
 }
 
 /// Marks the members this computer's owner blocked here.
