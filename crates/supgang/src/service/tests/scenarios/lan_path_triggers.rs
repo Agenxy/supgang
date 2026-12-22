@@ -38,7 +38,7 @@ const CUT: Duration = Duration::from_secs(17);
 
 /// A held tunnel through Solis's echo service, written to once.
 struct Held {
-    tunnel: std::os::unix::net::UnixStream,
+    tunnel: crate::control::tunnel_stream::Tunnel,
     echo: thread::JoinHandle<Result<(), String>>,
 }
 
