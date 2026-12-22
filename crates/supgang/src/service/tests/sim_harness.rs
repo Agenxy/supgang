@@ -277,6 +277,22 @@ impl Fleet {
         Ok(())
     }
 
+    /// Stops or resumes one computer's dialling of every peer.
+    pub(super) fn hold_dials(&self, index: usize, held: bool) -> Result<(), Error> {
+        self.computer(index)?.controls.hold_dials.store(held, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Makes one computer refuse every connection from a peer it already holds
+    /// one for, as a peer that has not yet noticed its session died does.
+    pub(super) fn reject_duplicates(&self, index: usize) -> Result<(), Error> {
+        self.computer(index)?
+            .controls
+            .reject_duplicate
+            .store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub(super) fn shorten_drain(&self, index: usize, drain_after: Duration) -> Result<(), Error> {
         self.computer(index)?
             .controls
