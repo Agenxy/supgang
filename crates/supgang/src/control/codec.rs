@@ -2,11 +2,11 @@
 
 use super::{
     ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_ADVERTISE, REQUEST_AGENT_KEYGEN,
-    REQUEST_AGENT_SIGN, REQUEST_BLOCK, REQUEST_BLOCKED_MEMBERS, REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSE_TARGET,
-    REQUEST_EXPOSURES, REQUEST_GANG_NAME_REMOVE, REQUEST_GANG_NAME_SET, REQUEST_GANG_NAMES, REQUEST_IMPORT,
-    REQUEST_INVITE, REQUEST_MAGIC, REQUEST_NAME_SET, REQUEST_PEERS, REQUEST_PUBLISH, REQUEST_RELAY_GRANT,
-    REQUEST_RELAY_REVOKE, REQUEST_RELAY_STATUS, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS,
-    REQUEST_TUNNEL_LIMITS, REQUEST_UNADVERTISE, REQUEST_UPDATE,
+    REQUEST_AGENT_SIGN, REQUEST_BLOCK, REQUEST_BLOCKED_MEMBERS, REQUEST_CONNECT, REQUEST_CONNECT_FRAMED,
+    REQUEST_EXPOSE, REQUEST_EXPOSE_TARGET, REQUEST_EXPOSURES, REQUEST_GANG_NAME_REMOVE, REQUEST_GANG_NAME_SET,
+    REQUEST_GANG_NAMES, REQUEST_IMPORT, REQUEST_INVITE, REQUEST_MAGIC, REQUEST_NAME_SET, REQUEST_PEERS,
+    REQUEST_PUBLISH, REQUEST_RELAY_GRANT, REQUEST_RELAY_REVOKE, REQUEST_RELAY_STATUS, REQUEST_RESOLVE, REQUEST_RESTART,
+    REQUEST_REVOKE, REQUEST_STATUS, REQUEST_TUNNEL_LIMITS, REQUEST_UNADVERTISE, REQUEST_UPDATE,
 };
 use crate::{
     caller_preamble::PreambleVersion,
@@ -144,8 +144,12 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
             bytes.extend_from_slice(&address.ip().octets());
             bytes.extend_from_slice(&address.port().to_be_bytes());
         }
-        ControlRequest::Connect { target, name } => {
-            bytes.push(REQUEST_CONNECT);
+        ControlRequest::Connect { target, name, framed } => {
+            bytes.push(if framed {
+                REQUEST_CONNECT_FRAMED
+            } else {
+                REQUEST_CONNECT
+            });
             bytes.extend_from_slice(target.as_bytes());
             bytes.extend_from_slice(&name);
         }
@@ -302,7 +306,7 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
                 address: std::net::SocketAddrV4::new(raw.into(), u16::from_be_bytes(port)),
             })
         }
-        REQUEST_CONNECT if bytes.len() == REQUEST_MAGIC.len() + 1 + 48 => {
+        tag @ (REQUEST_CONNECT | REQUEST_CONNECT_FRAMED) if bytes.len() == REQUEST_MAGIC.len() + 1 + 48 => {
             let target = bytes
                 .get(9..41)
                 .ok_or(ControlError::InvalidRequest)?
@@ -317,6 +321,7 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
             Ok(ControlRequest::Connect {
                 target: NodeId::from_bytes(target),
                 name,
+                framed: tag == REQUEST_CONNECT_FRAMED,
             })
         }
         REQUEST_AGENT_SIGN if bytes.len() >= REQUEST_MAGIC.len() + 1 + 32 + 2 => {

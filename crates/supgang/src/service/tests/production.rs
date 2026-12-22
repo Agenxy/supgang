@@ -226,12 +226,12 @@ async fn named_tunnel_is_default_deny_and_preserves_bytes_and_half_close() -> Re
                 0
             );
         }
+        // The exposure's removal cut these tunnels short, so their servers
+        // read a reset, never an end that could pass for a finished request.
         for socket in &mut targets {
             let mut byte = [0];
-            assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), socket.read(&mut byte)).await??,
-                0
-            );
+            let read = tokio::time::timeout(Duration::from_secs(2), socket.read(&mut byte)).await?;
+            assert_eq!(read.map_err(|error| error.kind()).err(), Some(std::io::ErrorKind::ConnectionReset));
         }
         wait_connected(&[&left_path, &right_path]).await?;
         let path = left_path.clone();
@@ -266,10 +266,8 @@ async fn named_tunnel_is_default_deny_and_preserves_bytes_and_half_close() -> Re
             tokio::time::timeout(Duration::from_secs(2), socket.read(&mut byte)).await??,
             0
         );
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), served.read(&mut byte)).await??,
-            0
-        );
+        let read = tokio::time::timeout(Duration::from_secs(2), served.read(&mut byte)).await?;
+        assert_eq!(read.map_err(|error| error.kind()).err(), Some(std::io::ErrorKind::ConnectionReset));
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;

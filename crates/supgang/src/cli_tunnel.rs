@@ -2,7 +2,6 @@
 
 use std::{
     io::Write,
-    os::unix::net::UnixStream,
     path::Path,
     process::ExitCode,
     time::{Duration, Instant},
@@ -142,11 +141,11 @@ pub fn wait_for_tunnel(
     name: [u8; 16],
     deadline: Instant,
     error: &mut dyn Write,
-) -> Result<UnixStream, CommandError> {
+) -> Result<control::tunnel_stream::Tunnel, CommandError> {
     wait_for_peer(
         deadline,
         RECONNECT_RETRY,
-        || control::connect_service_by(directory, target, name, deadline),
+        || control::connect_tunnel_by(directory, target, name, deadline),
         |message| {
             let _write = writeln!(error, "{}", waiting_announcement(peer, message));
         },
@@ -180,13 +179,22 @@ pub fn connect(directory: &Path, peer: &str, name: &str, json: bool, error: &mut
         let deadline = Instant::now() + RECONNECT_WAIT;
         let target = cli_control::resolve_peer_node(directory, peer)?;
         let name = tunnel_policy::encoded_name(&name);
-        let stream = wait_for_tunnel(directory, target, peer, name, deadline, error)?;
+        let (stream, framed) = wait_for_tunnel(directory, target, peer, name, deadline, error)?.into_parts();
+        stream
+            .set_nonblocking(true)
+            .map_err(|_| "local tunnel nonblocking setup failed")?;
         let runtime = transport::build_runtime().map_err(|_| "service transport runtime setup failed")?;
         runtime.block_on(async {
             let socket = tokio::net::UnixStream::from_std(stream).map_err(|_| "local tunnel socket setup failed")?;
-            stdio::bridge(socket)
-                .await
-                .map_err(|_| CommandError::from("service tunnel ended with an I/O failure"))
+            stdio::bridge(socket, framed).await.map_err(|failure| {
+                // Cut short, the exchange can be retried once the session
+                // is back, so it exits as a session failure does.
+                if failure.kind() == std::io::ErrorKind::ConnectionAborted {
+                    CommandError::new(ErrorClass::SessionFailed, control::tunnel_stream::TUNNEL_INTERRUPTED)
+                } else {
+                    CommandError::from("service tunnel ended with an I/O failure")
+                }
+            })
         })
     })();
     match result {

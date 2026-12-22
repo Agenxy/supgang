@@ -63,6 +63,7 @@ const REQUEST_ADVERTISE: u8 = 25;
 const REQUEST_UNADVERTISE: u8 = 26;
 const REQUEST_BLOCK: u8 = 27;
 const REQUEST_BLOCKED_MEMBERS: u8 = 28;
+const REQUEST_CONNECT_FRAMED: u8 = 29;
 /// Largest request frame: a root operation carries at most a signed contact.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -84,7 +85,13 @@ pub enum ControlRequest {
     /// Publish an explicit owner-managed public IPv4 UDP endpoint.
     AddMapped { address: std::net::SocketAddrV4 },
     /// Open byte transport to a named service on an exact authenticated peer.
-    Connect { target: NodeId, name: [u8; 16] },
+    /// A framed stream tells its caller whether the peer finished cleanly
+    /// (see [`tunnel_stream`]); an unframed one is kept for older clients.
+    Connect {
+        target: NodeId,
+        name: [u8; 16],
+        framed: bool,
+    },
     /// Ask one authenticated member to sign a canonical bounded request.
     AgentSign {
         target: NodeId,
@@ -639,11 +646,14 @@ mod peer_check;
 use peer_check::{validate_peer, validate_peer_blocking};
 
 mod client;
+pub mod tunnel_stream;
 
 #[cfg(test)]
 use client::request_within;
+#[cfg(test)]
+pub use client::{connect_service, connect_service_by};
 pub use client::{
-    connect_service, connect_service_by, probe, request, request_keygen, request_observed, request_root, request_sign,
+    connect_tunnel, connect_tunnel_by, probe, request, request_keygen, request_observed, request_root, request_sign,
 };
 
 #[cfg(test)]

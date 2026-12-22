@@ -279,7 +279,6 @@ fn a_peer_at_its_tunnel_limit_refuses_immediately_and_reports_occupancy() -> Res
         &mut message,
     )?;
     assert_eq!(String::from_utf8_lossy(&message), "");
-    recovered.set_nonblocking(false)?;
     recovered.set_read_timeout(Some(Duration::from_secs(20)))?;
     recovered.write_all(b"recovered")?;
     recovered.shutdown(std::net::Shutdown::Write)?;
@@ -333,7 +332,6 @@ fn black_holed_ipv6_recovers_to_new_ipv4_for_tunnel() -> Result<(), Error> {
         Instant::now() + Duration::from_secs(45),
         &mut message,
     )?;
-    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(20)))?;
     stream.write_all(b"recovered")?;
     stream.shutdown(std::net::Shutdown::Write)?;

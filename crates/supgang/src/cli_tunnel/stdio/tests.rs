@@ -16,7 +16,7 @@ async fn native_stdio_half_close_waits_for_response_and_peer_eof_cancels_input()
     let mut producer = tokio::net::UnixStream::from_std(input_write)?;
     let mut consumer = tokio::net::UnixStream::from_std(output_read)?;
     let (local, mut peer) = tokio::net::UnixStream::pair()?;
-    let worker = tokio::spawn(bridge_io(local, input, output));
+    let worker = tokio::spawn(bridge_io(local, input, output, false));
     producer.write_all(b"request").await?;
     producer.shutdown().await?;
     let mut request = Vec::new();
@@ -30,7 +30,12 @@ async fn native_stdio_half_close_waits_for_response_and_peer_eof_cancels_input()
     tokio::time::timeout(Duration::from_secs(2), worker).await???;
     let (local, peer) = tokio::net::UnixStream::pair()?;
     let (held_input, _held_writer) = std::os::unix::net::UnixStream::pair()?;
-    let worker = tokio::spawn(bridge_io(local, Input::new(&held_input)?, Output::new(&output_write)?));
+    let worker = tokio::spawn(bridge_io(
+        local,
+        Input::new(&held_input)?,
+        Output::new(&output_write)?,
+        false,
+    ));
     drop(peer);
     tokio::time::timeout(Duration::from_secs(2), worker).await???;
     Ok(())
