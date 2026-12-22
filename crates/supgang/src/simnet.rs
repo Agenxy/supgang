@@ -144,6 +144,8 @@ struct Host {
     /// The host's position in its current site, which fixes its addresses.
     slot: u8,
     sockets: BTreeMap<u16, Inbox>,
+    /// Per family, whether everything this host sends is lost, on-link too.
+    silent: [bool; 2],
 }
 
 #[derive(Debug, Default)]
@@ -238,6 +240,7 @@ impl Network {
             site: None,
             slot: 0,
             sockets: BTreeMap::new(),
+            silent: [false; 2],
         });
         let attached = state.attach(host, site);
         drop(state);
@@ -495,6 +498,15 @@ impl State {
         let (site, _, _) = self.site_of(sender).ok_or(Discard::NoRoute)?;
         let source_ip = self.source_for(sender, destination.ip()).ok_or(Discard::NoRoute)?;
         let family = IpFamily::from_address(destination.ip());
+        if self
+            .hosts
+            .get(sender.0)
+            .and_then(|host| host.silent.get(family.index()))
+            .copied()
+            .unwrap_or(false)
+        {
+            return Err(Discard::Loss);
+        }
         // On-link delivery never crosses the gateway, so it is neither
         // translated nor filtered nor subject to uplink loss.
         if let Some(host) = self.host_at(site, destination.ip()) {

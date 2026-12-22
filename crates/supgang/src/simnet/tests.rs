@@ -397,3 +397,37 @@ fn an_ipv6_mtu_black_hole_drops_only_oversized_ipv6_datagrams() -> TestResult {
     assert!(received(&lab.server_a)?.is_some());
     Ok(())
 }
+
+#[test]
+fn a_silent_family_loses_only_what_that_host_sends_on_the_lan_too() -> TestResult {
+    let network = Network::new(4);
+    let home = network.add_site(translated(
+        HOME_PUBLIC,
+        Nat44::home_router(),
+        Some(v6(1, Firewall6::Open)),
+    ))?;
+    let laptop = network.add_host(Some(home))?;
+    let solis = network.add_host(Some(home))?;
+    let laptop_socket = network.bind(laptop, PORT)?;
+    let solis_socket = network.bind(solis, PORT)?;
+    let solis_lan = SocketAddr::new(IpAddr::V4(v4_of(&network, solis)?), PORT);
+    let solis_v6 = SocketAddr::new(IpAddr::V6(v6_of(&network, solis)?), PORT);
+    let laptop_v6 = SocketAddr::new(IpAddr::V6(v6_of(&network, laptop)?), PORT);
+
+    network.set_host_family_silent(laptop, IpFamily::V6, true)?;
+    laptop_socket.send_raw(solis_v6, b"lost")?;
+    assert!(
+        received(&solis_socket)?.is_none(),
+        "a silent family still reached the LAN"
+    );
+    assert_eq!(network.stats()?.dropped(Discard::Loss), 1);
+    laptop_socket.send_raw(solis_lan, b"other family")?;
+    assert!(received(&solis_socket)?.is_some(), "the other family went silent too");
+    solis_socket.send_raw(laptop_v6, b"other host")?;
+    assert!(received(&laptop_socket)?.is_some(), "the other host went silent too");
+
+    network.set_host_family_silent(laptop, IpFamily::V6, false)?;
+    laptop_socket.send_raw(solis_v6, b"heard again")?;
+    assert!(received(&solis_socket)?.is_some());
+    Ok(())
+}

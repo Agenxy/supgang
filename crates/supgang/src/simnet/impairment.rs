@@ -2,7 +2,7 @@
 
 use std::{io, net::IpAddr, time::Duration};
 
-use super::{MAX_DATAGRAM_BYTES, Network, SiteId};
+use super::{HostId, MAX_DATAGRAM_BYTES, Network, SiteId};
 
 /// Which address family a simulated Internet impairment affects.
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +86,21 @@ impl Network {
             .get_mut(family.index())
             .ok_or_else(|| io::Error::other("unknown simulated address family"))?
             .loss_permille = permille;
+        Ok(())
+    }
+
+    /// Loses every datagram of one family that `host` sends, on the local
+    /// link as well as across the uplink, while its other family keeps
+    /// working: a path that went silent beside one that did not.
+    pub fn set_host_family_silent(&self, host: HostId, family: IpFamily, silent: bool) -> io::Result<()> {
+        *self
+            .lock()?
+            .hosts
+            .get_mut(host.0)
+            .ok_or_else(|| io::Error::other("unknown simulated host"))?
+            .silent
+            .get_mut(family.index())
+            .ok_or_else(|| io::Error::other("unknown simulated address family"))? = silent;
         Ok(())
     }
 
