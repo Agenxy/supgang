@@ -72,13 +72,20 @@ impl Output {
     }
 }
 
-pub(super) async fn bridge(socket: tokio::net::UnixStream) -> io::Result<()> {
+/// Carries stdin to the tunnel and the peer's bytes to stdout. A framed
+/// tunnel cut short is an error of kind [`io::ErrorKind::ConnectionAborted`].
+pub(super) async fn bridge(socket: tokio::net::UnixStream, framed: bool) -> io::Result<()> {
     let input = Input::new(std::io::stdin())?;
     let output = Output::new(std::io::stdout())?;
-    bridge_io(socket, input, output).await
+    bridge_io(socket, input, output, framed).await
 }
 
-async fn bridge_io(socket: tokio::net::UnixStream, mut input: Input, mut output: Output) -> io::Result<()> {
+async fn bridge_io(
+    socket: tokio::net::UnixStream,
+    mut input: Input,
+    mut output: Output,
+    framed: bool,
+) -> io::Result<()> {
     let (mut receive, mut send) = socket.into_split();
     let outgoing = async {
         let mut bytes = vec![0; 16 * 1_024];
@@ -95,23 +102,7 @@ async fn bridge_io(socket: tokio::net::UnixStream, mut input: Input, mut output:
             .await?;
         }
     };
-    let incoming = async {
-        let mut bytes = vec![0; 16 * 1_024];
-        loop {
-            let count = receive.read(&mut bytes).await?;
-            if count == 0 {
-                return Ok(());
-            }
-            output
-                .pipe
-                .write_all(
-                    bytes
-                        .get(..count)
-                        .ok_or_else(|| io::Error::other("stdout length invalid"))?,
-                )
-                .await?;
-        }
-    };
+    let incoming = crate::control::tunnel_stream::deliver(&mut receive, &mut output.pipe, framed);
     tokio::pin!(incoming);
     tokio::select! {
         result = outgoing => { result?; incoming.await }

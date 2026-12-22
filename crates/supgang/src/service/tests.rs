@@ -24,6 +24,7 @@ mod remote_signing;
 mod scenarios;
 mod sim_harness;
 mod trio;
+mod tunnel_end;
 mod tunnel_log;
 
 const _: () = {

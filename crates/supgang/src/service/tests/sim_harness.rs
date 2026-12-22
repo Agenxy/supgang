@@ -618,10 +618,9 @@ pub(super) fn open_tunnel(
     computer: &Computer,
     target: NodeId,
     name: &str,
-) -> Result<std::os::unix::net::UnixStream, Error> {
+) -> Result<control::tunnel_stream::Tunnel, Error> {
     let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
-    let stream = control::connect_service(&computer.path, target, name)?;
-    stream.set_nonblocking(false)?;
+    let stream = control::connect_tunnel(&computer.path, target, name)?;
     stream.set_read_timeout(Some(Duration::from_mins(1)))?;
     Ok(stream)
 }
@@ -635,8 +634,7 @@ pub(super) fn tunnel_round_trip(
     payload: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
-    let mut stream = control::connect_service(&computer.path, target, name)?;
-    stream.set_nonblocking(false)?;
+    let mut stream = control::connect_tunnel(&computer.path, target, name)?;
     stream.set_read_timeout(Some(Duration::from_secs(20)))?;
     stream.write_all(payload)?;
     stream.shutdown(std::net::Shutdown::Write)?;

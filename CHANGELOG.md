@@ -4,6 +4,13 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- A tunnel cut short no longer looks like a complete one. When the session, the peer or a policy
+  change ends a tunnel before both sides finished, the peer's stream is reset rather than finished,
+  and an exposed TCP server reads a connection reset rather than an end of stream. `supgang connect`
+  exits 75 with a message on stderr, and `supgang forward` resets its local connection. These use a
+  new local stream request that frames the peer's bytes (ADR 0006); the old request is unchanged
+  and still served. A Unix socket target cannot be reset, so it still reads an end of stream and
+  must frame its own protocol.
 - Warn when an older copy of `settings.toml` or `blocked-members.json` is put back. While a limit is
   set, `owner-limits-written.json` records the SHA-256 of each as Supgang last wrote it. A file that
   differs is shown by `status` (new `limit_warnings` field), `blocked` (`saved_list_warning`) and
