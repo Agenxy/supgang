@@ -498,13 +498,7 @@ impl State {
         let (site, _, _) = self.site_of(sender).ok_or(Discard::NoRoute)?;
         let source_ip = self.source_for(sender, destination.ip()).ok_or(Discard::NoRoute)?;
         let family = IpFamily::from_address(destination.ip());
-        if self
-            .hosts
-            .get(sender.0)
-            .and_then(|host| host.silent.get(family.index()))
-            .copied()
-            .unwrap_or(false)
-        {
+        if self.silent(sender, family) {
             return Err(Discard::Loss);
         }
         // On-link delivery never crosses the gateway, so it is neither

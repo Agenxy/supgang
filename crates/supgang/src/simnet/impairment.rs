@@ -2,7 +2,7 @@
 
 use std::{io, net::IpAddr, time::Duration};
 
-use super::{HostId, MAX_DATAGRAM_BYTES, Network, SiteId};
+use super::{HostId, MAX_DATAGRAM_BYTES, Network, SiteId, State};
 
 /// Which address family a simulated Internet impairment affects.
 #[derive(Clone, Copy, Debug)]
@@ -116,5 +116,16 @@ impl Network {
             .ok_or_else(|| io::Error::other("unknown simulated address family"))?
             .max_datagram_bytes = max_datagram_bytes;
         Ok(())
+    }
+}
+
+impl State {
+    /// Whether everything `host` sends in `family` is lost.
+    pub(super) fn silent(&self, host: HostId, family: IpFamily) -> bool {
+        self.hosts
+            .get(host.0)
+            .and_then(|host| host.silent.get(family.index()))
+            .copied()
+            .unwrap_or(false)
     }
 }
