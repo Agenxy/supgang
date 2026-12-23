@@ -77,6 +77,21 @@ jobs:
           shasum -a 256 supgang supgang-secure-enclave | tee SHA256SUMS
           uv run --offline --script "$RUNNER_TEMP/macho_code_digest.py" supgang supgang-secure-enclave | tee CODE-DIGESTS
           printf '%s\n' "$COMMIT" > COMMIT
+      - name: Record signing inputs
+        # What signing must keep: `make install` signs with no entitlements
+        # file and no Info.plist, so a correctly signed copy shows none of
+        # either. A copy that gains any is not this build's intended signature.
+        working-directory: ${{ runner.temp }}/candidate/bin
+        run: |
+          for file in supgang supgang-secure-enclave; do
+            echo "== $file"
+            /usr/bin/codesign --display --verbose=4 "$file" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature|Info.plist|Sealed Resources|TeamIdentifier)'
+            printf 'entitlements: '
+            entitlements=$(/usr/bin/codesign --display --entitlements :- "$file" 2>/dev/null)
+            if [ -n "$entitlements" ]; then printf '\n%s\n' "$entitlements"; else echo none; fi
+            printf 'embedded __info_plist section: '
+            if /usr/bin/otool -s __TEXT __info_plist "$file" | grep -q 'Contents of'; then echo present; else echo none; fi
+          done | tee SIGNING-INPUTS
       - name: Upload the candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
