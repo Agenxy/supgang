@@ -122,7 +122,7 @@ pub(super) fn render_systemd(
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn systemd_argument(path: &Path) -> Result<String, ServiceError> {
+pub(super) fn systemd_argument(path: &Path) -> Result<String, ServiceError> {
     let text = path_text(path)?;
     Ok(format!(
         "\"{}\"",

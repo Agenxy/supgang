@@ -4,6 +4,18 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- `status`, `doctor` and the MCP `status` tool warn when this computer's background service is
+  stopped or cannot start, with the exact command that starts it: a launchd agent or the boot job
+  that is disabled or not loaded, or a systemd user unit that is inactive, failed or masked. A unit
+  that is not enabled, or a service that is not installed, is a note, not a warning. A manager that
+  cannot be read in time, or without administrator rights, is reported as `unknown`, never as
+  stopped. The check only reads the service definition and asks the manager at most two bounded
+  questions, about three seconds in all for `status` and MCP. JSON adds `local_service`; doctor adds
+  the `local-service` check; no existing field changes.
+- `supgang service stop --hold "<reason>"` records that a stop is deliberate. Status then shows
+  `held: <reason>, since <time>` instead of a warning, and `service start` removes the hold. The
+  hold is kept in its own file, `service-hold.json`, which older releases never read, and the reason
+  is never sent to peers.
 - Two computers on one LAN no longer leave it for global IPv6 when the LAN's round trip spikes for a
   few seconds. A session on a private path (LAN IPv4, unique-local or link-local IPv6) is now only
   replaced by an internet path once a probe shows the private path no longer answers, so a spike is
