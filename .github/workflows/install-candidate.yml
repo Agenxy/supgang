@@ -97,6 +97,19 @@ jobs:
               echo 'embedded Info.plist: none'
             fi
           done | tee SIGNING-INPUTS
+          # What a correctly owner-signed copy must show, as `make install`
+          # signs it and as the update code's owner requirement pins it.
+          cat <<'EOF' | tee -a SIGNING-INPUTS
+          == intended after owner signing
+          signing certificate root (SHA-1): cbf3bc78f05905fec061719f5065ffcd1349f938
+          Team ID: not set (the owner certificate is self-issued)
+          CodeDirectory flags: runtime only (no adhoc, no linker-signed, no get-task-allow)
+          entitlements: none
+          supgang identifier: org.agenxy.supgang.runtime
+          supgang designated requirement: identifier "org.agenxy.supgang.runtime" and certificate root = H"cbf3bc78f05905fec061719f5065ffcd1349f938"
+          supgang-secure-enclave identifier: org.agenxy.supgang.secure-enclave
+          supgang-secure-enclave designated requirement: identifier "org.agenxy.supgang.secure-enclave" and certificate root = H"cbf3bc78f05905fec061719f5065ffcd1349f938"
+          EOF
       - name: Upload the candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
