@@ -1,7 +1,9 @@
 //! What set off issue #83 beyond a plainly silent path: a LAN whose round
 //! trip spikes for a while, a LAN session held in the fallback direction, a
 //! peer that keeps its dead session and refuses new ones, and an IPv6 path
-//! that admits each new session briefly and then cuts it.
+//! that admits each new session briefly and then cuts it. A private LAN path
+//! is never given up for an internet one while it answers; scenarios that
+//! need the move turn that rule off, as releases from before it do.
 
 use std::{
     io::{Read as _, Write as _},
@@ -21,6 +23,7 @@ use super::{
 };
 use crate::{
     control::ConnectionEvent,
+    service::test_controls::RecoveryEvent,
     simnet::{IpFamily, Network},
 };
 
@@ -31,6 +34,12 @@ const SPIKE: Duration = Duration::from_secs(20);
 const SPIKE_DELAY: Duration = Duration::from_millis(400);
 /// After a spike ends, both computers must be back on the LAN within this.
 const AFTER_SPIKE: Duration = Duration::from_mins(1);
+/// A spike long enough for an older release's quality dial to come due more
+/// than once.
+const LONG_SPIKE: Duration = Duration::from_mins(1);
+/// The most downgrade offers a newer release refuses during [`LONG_SPIKE`]:
+/// an older release waits its 30-second attempt cooldown between dials.
+const MAX_REFUSED: u64 = 3;
 /// The flapping IPv6 path admits a session for this long ...
 const ADMITTED: Duration = Duration::from_secs(3);
 /// ... then loses everything for this long, and repeats.
@@ -70,12 +79,16 @@ fn still_carries(held: Held) -> Result<(), Error> {
 /// Adds [`SPIKE_DELAY`] to both computers' LAN IPv4 for [`SPIKE`], then
 /// removes it, and returns the histories from before the spike.
 fn spike(world: &World) -> Result<(Vec<ConnectionEvent>, Vec<ConnectionEvent>), Error> {
+    spike_for(world, SPIKE)
+}
+
+fn spike_for(world: &World, length: Duration) -> Result<(Vec<ConnectionEvent>, Vec<ConnectionEvent>), Error> {
     let laptop = world.fleet.computer(LAPTOP)?;
     let solis = world.fleet.computer(SOLIS)?;
     let before = (connection_history(laptop)?, connection_history(solis)?);
     for one_way in [SPIKE_DELAY, Duration::ZERO] {
         if one_way.is_zero() {
-            thread::sleep(SPIKE);
+            thread::sleep(length);
         }
         for computer in [laptop, solis] {
             world
@@ -161,7 +174,6 @@ fn after_a_timed_lan_spike_ends_both_return_to_the_lan_while_ipv6_still_works() 
 }
 
 #[test]
-#[ignore = "red on main (#83): a tunnel draining on the replaced LAN connection keeps both on IPv6"]
 fn after_a_timed_lan_spike_ends_both_return_to_the_lan_with_a_tunnel_open() -> Result<(), Error> {
     let world = on_one_lan(841, IpFamily::V6)?;
     let _held = hold_tunnel(&world)?;
@@ -170,26 +182,37 @@ fn after_a_timed_lan_spike_ends_both_return_to_the_lan_with_a_tunnel_open() -> R
     back_on_the_lan(&world, &before)
 }
 
+/// Makes both computers ignore the path class rule, as two releases from
+/// before it do, so that a LAN spike still moves their session to IPv6 and
+/// recovery from there can be checked on its own.
+fn older_releases(world: &World) -> Result<(), Error> {
+    world.fleet.ignore_path_class(SOLIS)?;
+    world.fleet.ignore_path_class(LAPTOP)
+}
+
+/// A spike between two older releases moves the session to IPv6, which then
+/// goes silent.
+fn moved_to_ipv6_then_silent(world: &World) -> Result<(), Error> {
+    older_releases(world)?;
+    set_silent(world, &[SOLIS, LAPTOP], IpFamily::V6, false)?;
+    spike(world)?;
+    on_family(world, false, AFTER_SPIKE)?.ok_or("the spike never moved the session to IPv6")?;
+    set_silent(world, &[SOLIS, LAPTOP], IpFamily::V6, true)
+}
+
 #[test]
 fn after_a_lan_spike_moves_the_session_to_ipv6_and_ipv6_goes_silent_both_return_to_the_lan() -> Result<(), Error> {
     let world = on_one_lan(839, IpFamily::V6)?;
-    set_silent(&world, &[SOLIS, LAPTOP], IpFamily::V6, false)?;
-    spike(&world)?;
-    on_family(&world, false, AFTER_SPIKE)?.ok_or("the spike never moved the session to IPv6")?;
-    set_silent(&world, &[SOLIS, LAPTOP], IpFamily::V6, true)?;
+    moved_to_ipv6_then_silent(&world)?;
     returns_to_the_lan(&world)
 }
 
 #[test]
-#[ignore = "red on main (#83): a tunnel draining on the replaced LAN connection keeps both on IPv6"]
 fn after_a_lan_spike_moves_a_tunnel_carrying_session_to_ipv6_and_ipv6_goes_silent_both_return_to_the_lan()
 -> Result<(), Error> {
     let world = on_one_lan(842, IpFamily::V6)?;
     let _held = hold_tunnel(&world)?;
-    set_silent(&world, &[SOLIS, LAPTOP], IpFamily::V6, false)?;
-    spike(&world)?;
-    on_family(&world, false, AFTER_SPIKE)?.ok_or("the spike never moved the session to IPv6")?;
-    set_silent(&world, &[SOLIS, LAPTOP], IpFamily::V6, true)?;
+    moved_to_ipv6_then_silent(&world)?;
     returns_to_the_lan(&world)
 }
 
@@ -197,11 +220,43 @@ fn after_a_lan_spike_moves_a_tunnel_carrying_session_to_ipv6_and_ipv6_goes_silen
 fn after_a_spike_moves_a_fallback_direction_session_to_ipv6_and_ipv6_goes_silent_both_return_to_the_lan()
 -> Result<(), Error> {
     let world = fallback_direction(840)?;
-    set_silent(&world, &[SOLIS, LAPTOP], IpFamily::V6, false)?;
-    spike(&world)?;
-    on_family(&world, false, AFTER_SPIKE)?.ok_or("the spike never moved the session to IPv6")?;
-    set_silent(&world, &[SOLIS, LAPTOP], IpFamily::V6, true)?;
+    moved_to_ipv6_then_silent(&world)?;
     returns_to_the_lan(&world)
+}
+
+fn refused(world: &World, index: usize) -> Result<u64, Error> {
+    let events = world.fleet.recovery_events(index)?;
+    Ok(events
+        .get(RecoveryEvent::PathClassRejected as usize)
+        .copied()
+        .unwrap_or_default())
+}
+
+#[test]
+fn a_newer_release_refuses_an_older_peers_downgrade_from_the_lan_and_its_retries_stay_bounded() -> Result<(), Error> {
+    let world = on_one_lan(843, IpFamily::V6)?;
+    world.fleet.ignore_path_class(SOLIS)?;
+    let held = hold_tunnel(&world)?;
+    set_silent(&world, &[SOLIS, LAPTOP], IpFamily::V6, false)?;
+    let refused_before = refused(&world, LAPTOP)?;
+    let before = spike_for(&world, LONG_SPIKE)?;
+    let refused = refused(&world, LAPTOP)? - refused_before;
+    let (laptop, solis) = (
+        connection_history(world.fleet.computer(LAPTOP)?)?,
+        connection_history(world.fleet.computer(SOLIS)?)?,
+    );
+    let (laptop, solis) = (events_since(&laptop, &before.0), events_since(&solis, &before.1));
+    assert!(
+        laptop.is_empty() && solis.is_empty(),
+        "the LAN session was given up during the spike; laptop history since: {laptop:?}; solis history since: \
+         {solis:?}"
+    );
+    assert!(
+        (1..=MAX_REFUSED).contains(&refused),
+        "the newer release refused {refused} downgrade offers during a {LONG_SPIKE:?} spike"
+    );
+    on_family(&world, true, Duration::ZERO)?.ok_or("the session left the LAN")?;
+    still_carries(held)
 }
 
 #[test]

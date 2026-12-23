@@ -26,6 +26,7 @@ use super::{
 use super::make_local_contact;
 
 mod completion;
+pub(super) mod path_class;
 mod recovery;
 mod relayed;
 pub(super) use completion::{cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions};
@@ -235,7 +236,10 @@ impl LiveSessionState<'_> {
         if !old.old_live {
             return self.admit_authenticated(connection, exchange, origin, Some(old.id), VecDeque::new());
         }
-        if self.draining.contains(exchange.peer)
+        // A drain slot holds tunnels from a replaced session. It blocks only a
+        // further replacement of a session that is still active: with none,
+        // the newcomer evicts nothing and must not wait for the drain.
+        if (self.draining.contains(exchange.peer) && self.active.contains_key(&exchange.peer))
             || (self.replacements.len() >= self.config.max_active_peers
                 && !self.replacements.contains_key(&exchange.peer))
         {
@@ -498,15 +502,7 @@ fn schedule_direct_peer(
     };
     let quality_replacement = live.quality.wants_replacement(*target, now);
     if let Some(active) = live.active.get(target).filter(|active| !active.is_relayed()) {
-        // A connected peer is dialled only over a directly attached path,
-        // unless its live path is measurably degraded. Never redial its same
-        // address as a candidate for a quality replacement.
-        let current = crate::candidate::canonical_socket_address(active.remote_address());
-        candidates.retain(|(_, address)| {
-            let ip = address.ip().to_canonical();
-            crate::candidate::canonical_socket_address(*address) != current
-                && (quality_replacement || networks.iter().any(|network| network.contains(ip)))
-        });
+        path_class::retain_for_connected(&mut candidates, active.remote_address(), &networks, quality_replacement);
     }
     if owed.is_none() {
         *dial_cursor = dial_cursor.wrapping_add(1);
