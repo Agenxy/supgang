@@ -4,6 +4,11 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- A manual `Install candidate` workflow builds the macOS `supgang` and `supgang-secure-enclave`
+  executables for a commit already on main on a GitHub-hosted runner, and records their SHA-256 and
+  a signature-independent code digest in its log beside a 14-day artifact. An owner can sign those
+  bytes on their own computer, and `tools/macho_code_digest.py` on any computer shows that a signed
+  file is the same build: re-signing changes only the signature and three size fields it ignores.
 - A tunnel cut short no longer looks like a complete one. When the session, the peer or a policy
   change ends a tunnel before both sides finished, the peer's stream is reset rather than finished,
   and an exposed TCP server reads a connection reset rather than an end of stream. `supgang connect`
