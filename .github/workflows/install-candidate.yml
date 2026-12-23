@@ -1,0 +1,78 @@
+name: Install candidate
+
+# Builds the macOS supgang and supgang-secure-enclave executables for one
+# commit already on main, on a GitHub-hosted runner, and publishes their
+# SHA-256 in this log and the files as a short-lived run artifact. The files
+# carry only the linker's ad hoc signature. An owner signs them on their own
+# computer, and anyone can check that a signed file is this build with
+# tools/macho_code_digest.py, which ignores the signature. Nothing here signs,
+# publishes a release or uses a secret.
+
+defaults:
+  run:
+    shell: sh
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full 40-character commit on main to build
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: install-candidate-${{ inputs.commit }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    name: Build install candidate (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+      - name: Select the commit, which must be on main
+        run: |
+          printf '%s\n' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { echo 'commit must be 40 lowercase hex characters' >&2; exit 2; }
+          git merge-base --is-ancestor "$COMMIT" HEAD || { echo 'commit is not on main' >&2; exit 2; }
+          # The digest tool comes from main, since an older commit may predate it.
+          cp tools/macho_code_digest.py "$RUNNER_TEMP/macho_code_digest.py"
+          git checkout --quiet --detach "$COMMIT"
+          git log -1 --format='Building %H (%cI) %s'
+      - name: Install the Python script runner
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+          python-version: "3.15.2"
+          enable-cache: false
+      - name: Install the pinned Python interpreter
+        run: uv python install 3.15.2
+      - name: Build supgang
+        run: cargo install --locked --force --root "$RUNNER_TEMP/candidate" --path crates/supgang-cli
+      - name: Build the Secure Enclave helper beside it
+        run: uv run --offline --script platforms/macos/build.py --beside "$RUNNER_TEMP/candidate/bin/supgang"
+      - name: Record digests
+        working-directory: ${{ runner.temp }}/candidate/bin
+        run: |
+          ./supgang --version
+          shasum -a 256 supgang supgang-secure-enclave | tee SHA256SUMS
+          uv run --offline --script "$RUNNER_TEMP/macho_code_digest.py" supgang supgang-secure-enclave | tee CODE-DIGESTS
+          printf '%s\n' "$COMMIT" > COMMIT
+      - name: Upload the candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: supgang-macos-${{ inputs.commit }}
+          path: ${{ runner.temp }}/candidate/bin/
+          if-no-files-found: error
+          retention-days: 14

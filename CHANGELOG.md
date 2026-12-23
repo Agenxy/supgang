@@ -4,6 +4,11 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- A manual `Install candidate` workflow builds the macOS `supgang` and `supgang-secure-enclave`
+  executables for a commit already on main on a GitHub-hosted runner, and records their SHA-256 and
+  a signature-independent code digest in its log beside a 14-day artifact. An owner can sign those
+  bytes on their own computer, and `tools/macho_code_digest.py` on any computer shows that a signed
+  file is the same build: re-signing changes only the signature and three size fields it ignores.
 - Two computers on one LAN no longer leave it for global IPv6 when the LAN's round trip spikes for a
   few seconds. A session on a private path (LAN IPv4, unique-local or link-local IPv6) is now only
   replaced by an internet path once a probe shows the private path no longer answers, so a spike is
