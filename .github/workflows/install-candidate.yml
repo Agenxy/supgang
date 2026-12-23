@@ -60,6 +60,14 @@ jobs:
         run: uv python install 3.15.2
       - name: Build supgang
         run: cargo install --locked --force --root "$RUNNER_TEMP/candidate" --path crates/supgang-cli
+      - name: Select the newest Xcode 26, for Swift 6.2
+        # The image's default Xcode may carry an older Swift than the helper's
+        # package needs. DEVELOPER_DIR selects one for this job without sudo.
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
+          [ -n "$xcode" ] || { echo 'no Xcode 26 on this runner' >&2; exit 2; }
+          printf 'DEVELOPER_DIR=%s/Contents/Developer\n' "$xcode" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" /usr/bin/swift --version
       - name: Build the Secure Enclave helper beside it
         run: uv run --offline --script platforms/macos/build.py --beside "$RUNNER_TEMP/candidate/bin/supgang"
       - name: Record digests
