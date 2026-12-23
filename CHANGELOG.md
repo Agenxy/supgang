@@ -9,6 +9,13 @@ All notable project changes are recorded here.
   a signature-independent code digest in its log beside a 14-day artifact. An owner can sign those
   bytes on their own computer, and `tools/macho_code_digest.py` on any computer shows that a signed
   file is the same build: re-signing changes only the signature and three size fields it ignores.
+- Two computers on one LAN no longer leave it for global IPv6 when the LAN's round trip spikes for a
+  few seconds. A session on a private path (LAN IPv4, unique-local or link-local IPv6) is now only
+  replaced by an internet path once a probe shows the private path no longer answers, so a spike is
+  ridden out on the LAN and a tunnel on it carries on. Either end applies this, so a pair with one
+  older computer behaves the same. When such a move did happen and the IPv6 path then went silent,
+  a tunnel still draining on the old LAN connection held off the return to the LAN for about two
+  minutes; the LAN redial is now admitted in the next retry round (#83).
 - A tunnel cut short no longer looks like a complete one. When the session, the peer or a policy
   change ends a tunnel before both sides finished, the peer's stream is reset rather than finished,
   and an exposed TCP server reads a connection reset rather than an end of stream. `supgang connect`

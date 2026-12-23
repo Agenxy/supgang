@@ -283,6 +283,15 @@ impl Fleet {
         Ok(())
     }
 
+    /// Makes one computer ignore the path class rule, as an older release.
+    pub(super) fn ignore_path_class(&self, index: usize) -> Result<(), Error> {
+        self.computer(index)?
+            .controls
+            .ignore_path_class
+            .store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Makes one computer refuse every connection from a peer it already holds
     /// one for, as a peer that has not yet noticed its session died does.
     pub(super) fn reject_duplicates(&self, index: usize) -> Result<(), Error> {
