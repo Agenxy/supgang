@@ -9,6 +9,8 @@ use crate::{artifact, caller_preamble::PreambleVersion, record::ServiceName, sto
 mod only_members;
 mod unix_target;
 pub use only_members::{MAX_ONLY_MEMBERS, OnlyMembers};
+#[cfg(test)]
+pub use unix_target::MAX_PATH_BYTES as MAX_UNIX_PATH_BYTES;
 pub use unix_target::UnixTarget;
 
 pub const FILE_NAME: &str = "tunnels.json";

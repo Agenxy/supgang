@@ -269,6 +269,37 @@ fn limited_exposure_requests_round_trip_and_never_decode_to_every_member() -> Re
 }
 
 #[test]
+fn the_largest_exposure_listing_fits_one_control_reply() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        caller_preamble::PreambleVersion,
+        record::ServiceName,
+        tunnel_policy::{
+            Exposure, ExposureSnapshot, ExposureTarget, MAX_ONLY_MEMBERS, OnlyMembers, TunnelPolicy, UnixTarget,
+        },
+    };
+    let mut policy = TunnelPolicy::default();
+    // Every path byte is a quote, which JSON escapes to two bytes.
+    let longest = format!("/{}", "\"".repeat(crate::tunnel_policy::MAX_UNIX_PATH_BYTES - 1));
+    let members = (0..MAX_ONLY_MEMBERS)
+        .map(|index| u8::try_from(index).map(|index| NodeId::from_bytes([index; 32])))
+        .collect::<Result<Vec<_>, _>>()?;
+    for index in 0..16 {
+        policy.upsert(Exposure {
+            name: ServiceName::new(format!("service-name-{index:03}"))?,
+            target: ExposureTarget::Unix(UnixTarget::new(longest.clone())?),
+            identity_preamble: Some(PreambleVersion::V1),
+            only: Some(OnlyMembers::new(members.clone())?),
+        })?;
+    }
+    let reply = ControlReply::Exposures {
+        value: ExposureSnapshot::from_policy(&policy, Some(usize::MAX)),
+    };
+    let bytes = serde_json::to_vec(&reply)?;
+    assert!(bytes.len() <= super::MAX_RESPONSE_BYTES, "{}", bytes.len());
+    Ok(())
+}
+
+#[test]
 fn member_sign_control_request_rejects_trailing_or_changed_length() -> Result<(), Box<dyn std::error::Error>> {
     let request = crate::agent_sign_protocol::SignRequest {
         nonce: [1; 32],
