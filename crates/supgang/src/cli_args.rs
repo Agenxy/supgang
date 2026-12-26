@@ -636,7 +636,13 @@ pub enum ServiceCommand {
     /// Start an installed background service.
     Start,
     /// Stop the background service without removing it.
-    Stop,
+    Stop {
+        /// Record that the stop is deliberate, and why. Status then shows the
+        /// service as held instead of warning that it is stopped. The reason
+        /// stays on this computer; `service start` removes it.
+        #[arg(long, value_name = "REASON")]
+        hold: Option<String>,
+    },
     /// Stop and start the background service.
     Restart,
     /// Remove the background service without deleting Supgang data.

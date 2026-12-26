@@ -8,6 +8,7 @@ use crate::{
     VERSION, cli_peer,
     control::{self, ControlReply, ControlRequest, ControlStatus},
     ids::NodeId,
+    platform_service::local_health::{self, LocalService},
     profile, state,
 };
 
@@ -31,6 +32,9 @@ pub(super) struct McpStatusOutput {
     update_notice: Option<crate::release::UpdateNotice>,
     /// Members the owner blocked on this computer, by node identity.
     blocked_members: Vec<String>,
+    /// Whether this computer's background service runs, is held, stopped or
+    /// disabled, and the command that starts it. Read within about 3 s.
+    local_service: LocalService,
 }
 
 pub(super) fn fleet_data(state_directory: &Path) -> Result<cli_peer::PeersOutput, String> {
@@ -48,7 +52,12 @@ pub(super) fn fleet_data(state_directory: &Path) -> Result<cli_peer::PeersOutput
 
 pub(super) fn status_data(state_directory: &Path) -> Result<McpStatusOutput, String> {
     match control::request(state_directory, ControlRequest::Status) {
-        Ok(Some(ControlReply::Status { value })) => return Ok(running_status(value)),
+        Ok(Some(ControlReply::Status { value })) => {
+            return Ok(running_status(
+                value,
+                local_health::check(state_directory, true, local_health::Budget::quick()),
+            ));
+        }
         Ok(Some(ControlReply::Error { message, .. })) => return Err(message),
         Ok(Some(_)) => return Err("Supgang's local service returned an unexpected response".to_owned()),
         Ok(None) => {}
@@ -75,10 +84,11 @@ pub(super) fn status_data(state_directory: &Path) -> Result<McpStatusOutput, Str
         event_count: local.event_count(),
         update_notice: None,
         blocked_members: crate::member_block::load(state_directory)?.node_ids(),
+        local_service: local_health::check(state_directory, false, local_health::Budget::quick()),
     })
 }
 
-fn running_status(value: ControlStatus) -> McpStatusOutput {
+fn running_status(value: ControlStatus, local_service: LocalService) -> McpStatusOutput {
     let commit = if value.commit.is_empty() {
         crate::release::UNKNOWN_COMMIT.to_owned()
     } else {
@@ -102,6 +112,7 @@ fn running_status(value: ControlStatus) -> McpStatusOutput {
         event_count: value.event_count,
         update_notice: value.update_notice,
         blocked_members: value.blocked_members,
+        local_service,
     }
 }
 

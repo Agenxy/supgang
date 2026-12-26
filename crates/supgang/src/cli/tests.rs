@@ -2,6 +2,7 @@ use super::{doctor::reachability_check, run};
 
 mod doctor_not_joined;
 mod error_codes;
+mod service_hold;
 
 #[test]
 fn every_command_name_is_reserved_against_new_tags() {

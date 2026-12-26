@@ -136,3 +136,51 @@ fn fleet_revocation_fields_are_declared_in_the_output_schema() -> Result<(), Box
     assert_eq!(limit, Some(&json!(crate::revocation::MAX_REVOKED_NODES)));
     Ok(())
 }
+
+/// The status tool's local-service report, with a hold, is declared in full.
+#[test]
+fn status_local_service_fields_are_declared_in_the_output_schema() -> Result<(), Box<dyn Error>> {
+    use crate::platform_service::local_health::{Facts, assess};
+
+    let tools: Value = serde_json::from_str(include_str!("../../../assets/mcp-tools.json"))?;
+    let status = tools
+        .as_array()
+        .and_then(|tools| tools.iter().find(|tool| tool.get("name") == Some(&json!("status"))))
+        .ok_or("missing status tool")?;
+    let hold = crate::service_hold::Hold {
+        reason: "away".to_owned(),
+        since: 1,
+    };
+    for list in ["/outputSchema/required", "/outputSchema/properties"] {
+        let declared = status.pointer(list).ok_or("missing status schema")?;
+        let named = declared.as_array().map_or_else(
+            || declared.get("local_service").is_some(),
+            |names| names.contains(&json!("local_service")),
+        );
+        assert!(named, "local_service is missing from {list}");
+    }
+    let service = serde_json::to_value(assess(&Facts::NotInstalled, false, Ok(Some(hold)), "supgang"))?;
+    for (path, value) in [
+        ("/outputSchema/$defs/LocalService", &service),
+        (
+            "/outputSchema/$defs/ServiceHold",
+            service.get("hold").ok_or("missing hold")?,
+        ),
+    ] {
+        let schema = status.pointer(path).ok_or("missing schema")?;
+        let declared = schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .ok_or("missing properties")?;
+        let keys = value.as_object().ok_or("not an object")?;
+        for key in keys.keys() {
+            assert!(declared.contains_key(key), "{key} is not declared at {path}");
+        }
+        let required = schema
+            .get("required")
+            .and_then(Value::as_array)
+            .ok_or("missing required list")?;
+        assert_eq!(required.len(), keys.len(), "{path} does not require every field");
+    }
+    Ok(())
+}

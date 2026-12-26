@@ -36,7 +36,7 @@ pub(super) fn perform(state_directory: &Path, action: Action<'_>) -> Result<Repo
     }
 }
 
-fn definition_path(create: bool) -> Result<PathBuf, ServiceError> {
+pub(super) fn definition_path(create: bool) -> Result<PathBuf, ServiceError> {
     let home = owner_home()?;
     let library = if create {
         ensure_child_directory(&home, "Library")?
@@ -66,7 +66,7 @@ fn loaded_target() -> Result<Option<String>, ServiceError> {
     Ok(found)
 }
 
-fn domain() -> Result<String, ServiceError> {
+pub(super) fn domain() -> Result<String, ServiceError> {
     let path = definition_path(false)?;
     let legacy = if validate_definition(&path)? {
         read_definition(&path)?
@@ -84,7 +84,7 @@ fn domain() -> Result<String, ServiceError> {
     ))
 }
 
-fn read_definition(path: &Path) -> Result<plist::Value, ServiceError> {
+pub(super) fn read_definition(path: &Path) -> Result<plist::Value, ServiceError> {
     use std::io::Read as _;
     let file = std::fs::File::open(path)?;
     if file.metadata()?.len() > 32 * 1024 {

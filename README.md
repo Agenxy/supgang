@@ -524,6 +524,20 @@ supgang service restart
 supgang service uninstall
 ```
 
+`status`, `doctor` and the MCP `status` tool report a background service that is stopped, disabled
+(launchd), masked or inactive (systemd), with the exact command that starts it. To stop it on purpose
+without that warning, record a hold:
+
+```text
+supgang service stop --hold "moving house"
+```
+
+Status then shows `held: moving house, since <time>` instead. The reason is kept in
+`service-hold.json` in the state directory and never leaves this computer. `service start`,
+`restart`, `refresh` and `install` remove it once the service is running. A held computer is still
+silent to its peers. On Linux, a unit that is not enabled with `systemctl --user enable
+supgang.service` is reported as a note: Supgang does not enable it itself.
+
 Uninstalling the service does not delete the hive identity, peer history, tags, or settings. For a
 temporary foreground session instead, use:
 

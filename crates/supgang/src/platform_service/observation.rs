@@ -102,6 +102,17 @@ fn checked_status(program: &Path, arguments: &[&str], status: std::process::Exit
 }
 
 pub(super) fn command(program: &Path, arguments: &[&str]) -> Result<(bool, String), ServiceError> {
+    let (status, text) = bounded_output(program, arguments, Duration::from_secs(5))?;
+    Ok((checked_status(program, arguments, status)?, text))
+}
+
+/// Runs a manager query for at most `timeout`, keeping at most 64 KiB of its
+/// standard output, and returns its exit status and that output.
+pub(super) fn bounded_output(
+    program: &Path,
+    arguments: &[&str],
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, String), ServiceError> {
     let mut child = Command::new(program)
         .args(arguments)
         .stdin(Stdio::null())
@@ -109,7 +120,7 @@ pub(super) fn command(program: &Path, arguments: &[&str]) -> Result<(bool, Strin
         .stderr(Stdio::null())
         .spawn()?;
     let mut stdout = child.stdout.take().ok_or(ServiceError::Manager)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 4096];
     let result = (|| {
@@ -131,7 +142,7 @@ pub(super) fn command(program: &Path, arguments: &[&str]) -> Result<(bool, Strin
             if let Some(status) = child.try_wait()?
                 && eof
             {
-                return checked_status(program, arguments, status);
+                return Ok(status);
             }
             if Instant::now() >= deadline {
                 return Err(ServiceError::Manager);

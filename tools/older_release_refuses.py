@@ -3,7 +3,8 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Prove that an older release refuses to start while an owner limit is set. GPL-3.0-or-later.
+"""Prove that an older release refuses to start while an owner limit is set,
+and ignores a service hold marker. GPL-3.0-or-later.
 
 Runs the older binary on a throwaway identity in a temporary directory, with a
 settings file that the newer binary wrote. The runs without a limit must start:
@@ -30,6 +31,10 @@ STEADY_SECONDS = 2
 # What every release with a settings file says when it does not know a section.
 SETTINGS_REFUSAL = "settings file is invalid or corrupt"
 SOCKET = "control.sock"
+# The marker `supgang service stop --hold` writes. A unit test in
+# crates/supgang/src/service_hold/tests.rs pins these exact bytes.
+HOLD_FILE = "service-hold.json"
+HOLD_MARKER = b'{"version":1,"reason":"older release check","since":1766400000}'
 
 
 class Failure(Exception):
@@ -138,6 +143,25 @@ def prove(root: Path, old: Path, new: Path) -> None:
     owner.must_refuse("with only remote signing off")
     owner.command(new, "config", "set", "--remote-signing", "on")
     owner.must_start("after every limit is lifted")
+    prove_hold_ignored(owner, old, new)
+
+
+def prove_hold_ignored(owner: Owner, old: Path, new: Path) -> None:
+    """A hold marker is local display state: an older release must not read it."""
+    marker = owner.state / HOLD_FILE
+    with marker.open("xb") as sink:
+        sink.write(HOLD_MARKER)
+    marker.chmod(0o600)
+    owner.must_start("with a service hold marker")
+    status = json.loads(owner.command(old, "status"))
+    if status.get("service") != "stopped":
+        raise Failure(f"the older release's status changed with a hold marker: {status}")
+    print("ok: with a service hold marker: the older release's status is unchanged", flush=True)
+    held = json.loads(owner.command(new, "status")).get("local_service", {})
+    if held.get("state") != "held" or held.get("hold", {}).get("reason") != "older release check":
+        raise Failure(f"this release did not read the marker it writes as a hold: {held}")
+    print("ok: with a service hold marker: this release reports the hold", flush=True)
+    marker.unlink()
 
 
 def main() -> int:
