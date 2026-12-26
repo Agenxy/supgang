@@ -7,12 +7,11 @@ use std::{
     fs::File,
     io,
     os::fd::{AsFd, OwnedFd},
-    sync::atomic::AtomicBool,
 };
 
 use tokio::net::unix::pipe;
 
-use crate::control::tunnel_stream::{self, Sent, Watched};
+use crate::control::tunnel_stream::{self, Reads, Sent, Watched};
 
 /// Restores a stream's original status flags when the bridge ends. A duplicate
 /// shares its open file description, so the nonblocking flag set here would
@@ -99,8 +98,8 @@ async fn bridge_io(
     framed: bool,
 ) -> io::Result<()> {
     let (mut receive, to_service) = socket.into_split();
-    let waiting = AtomicBool::new(false);
-    let outgoing = tunnel_stream::send(Watched::new(&mut input.pipe, &waiting), to_service);
+    let reads = Reads::default();
+    let outgoing = tunnel_stream::send(Watched::new(&mut input.pipe, &reads), to_service);
     tokio::pin!(outgoing);
     let sent = {
         let incoming = tunnel_stream::deliver(&mut receive, &mut output.pipe, framed);
@@ -118,8 +117,9 @@ async fn bridge_io(
     };
     let sent = match sent {
         // A program that answers and closes expects the bridge to end while
-        // stdin is open and idle. That confirms only the reply.
-        None if framed => tunnel_stream::unless_idle(outgoing, &waiting).await?,
+        // stdin is open and idle. That confirms only the reply. A stdin that
+        // goes on sending is carried for as long as the tunnel takes it.
+        None if framed => tunnel_stream::unless_idle(outgoing, &reads).await?,
         sent => sent,
     };
     // Once stdin has ended, the exchange is whole only when the service also

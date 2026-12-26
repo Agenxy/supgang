@@ -31,7 +31,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::net::UnixStream,
     pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     task::{Context, Poll},
     time::Duration,
 };
@@ -338,18 +338,36 @@ where
     }
 }
 
-/// How long the caller must have nothing to send before it counts as idle.
-const IDLE: Duration = Duration::from_millis(10);
+/// How long the caller must send nothing before it counts as idle.
+const IDLE: Duration = Duration::from_millis(50);
 
-/// The caller's bytes, noting whether the last read found none yet.
+/// How long the tunnel may take none of the caller's bytes, once the reply
+/// has ended, before the rest counts as not sent: the silence after which the
+/// service itself gives a peer up.
+const STALL: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(crate::transport::MAX_IDLE_SECONDS)
+};
+
+/// What reading the caller's bytes last found.
+#[derive(Debug, Default)]
+pub struct Reads {
+    /// How many reads found bytes, or the end.
+    found: AtomicU64,
+    /// Whether the last one found nothing yet.
+    waiting: AtomicBool,
+}
+
+/// The caller's bytes, noting in [`Reads`] what each read finds.
 pub struct Watched<'a, R> {
     read: R,
-    waiting: &'a AtomicBool,
+    reads: &'a Reads,
 }
 
 impl<'a, R> Watched<'a, R> {
-    pub const fn new(read: R, waiting: &'a AtomicBool) -> Self {
-        Self { read, waiting }
+    pub const fn new(read: R, reads: &'a Reads) -> Self {
+        Self { read, reads }
     }
 }
 
@@ -360,29 +378,42 @@ impl<R: AsyncRead + Unpin> AsyncRead for Watched<'_, R> {
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let read = Pin::new(&mut self.read).poll_read(context, buffer);
-        self.waiting.store(read.is_pending(), Ordering::Relaxed);
+        self.reads.waiting.store(read.is_pending(), Ordering::Relaxed);
+        if read.is_ready() {
+            self.reads.found.fetch_add(1, Ordering::Relaxed);
+        }
         read
     }
 }
 
-/// After the reply ended, goes on sending what the caller already wrote, so
-/// bytes or an end that were only waiting for a full tunnel are not mistaken
-/// for a caller that is still open. `None` means the caller, read through the
-/// [`Watched`] that shares `waiting`, is open with nothing to send.
+/// After the reply ended, goes on sending for as long as the caller has bytes
+/// to send, so none of them, and no end that was only waiting for a full
+/// tunnel, is mistaken for a caller that is still open. `None` means the
+/// caller, read through the [`Watched`] that shares `reads`, is open and sent
+/// nothing for [`IDLE`]. A tunnel that takes nothing for [`STALL`] counts as
+/// closed.
 ///
 /// # Errors
 ///
 /// As [`send`].
 pub async fn unless_idle(
     mut sending: Pin<&mut impl Future<Output = io::Result<Sent>>>,
-    waiting: &AtomicBool,
+    reads: &Reads,
 ) -> io::Result<Option<Sent>> {
+    let mut found = reads.found.load(Ordering::Relaxed);
+    let mut moved = tokio::time::Instant::now();
     loop {
         if let Ok(sent) = tokio::time::timeout(IDLE, &mut sending).await {
             return sent.map(Some);
         }
-        if waiting.load(Ordering::Relaxed) {
+        let now = reads.found.load(Ordering::Relaxed);
+        if now != found {
+            found = now;
+            moved = tokio::time::Instant::now();
+        } else if reads.waiting.load(Ordering::Relaxed) {
             return Ok(None);
+        } else if moved.elapsed() >= STALL {
+            return Ok(Some(Sent::TunnelClosed));
         }
     }
 }

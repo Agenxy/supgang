@@ -74,17 +74,17 @@ async fn a_client_that_finished_a_large_upload_the_service_refused_is_reset() ->
         client.write_all(&vec![9; 300_000]).await?;
         client.shutdown().await?;
         let mut reply = Vec::new();
-        client.read_to_end(&mut reply).await
+        let read = client.read_to_end(&mut reply).await;
+        Ok::<_, std::io::Error>((reply.len(), read.map_err(|error| error.kind()).err()))
     });
     // The upload is now stuck in full buffers; the service never reads it.
     tokio::time::sleep(Duration::from_millis(300)).await;
     service.write_all(&whole_reply(5)?).await?;
     drop(service);
-    let read = tokio::time::timeout(BOUND, upload).await??;
     assert_eq!(
-        read.map_err(|error| error.kind()),
-        Err(ErrorKind::ConnectionReset),
-        "an upload that did not arrive read as a clean end"
+        tokio::time::timeout(BOUND, upload).await???,
+        (5, Some(ErrorKind::ConnectionReset)),
+        "the reply was not whole, or an upload that did not arrive read as a clean end"
     );
     let outcome = tokio::time::timeout(BOUND, relaying).await??;
     assert!(outcome.as_ref().is_err_and(is_unconfirmed), "{outcome:?}");
@@ -164,5 +164,26 @@ async fn a_client_whose_tunnel_cannot_be_opened_is_reset() -> Result<(), Error> 
     );
     let _sent = stop.send(());
     serving.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_client_slower_than_the_limit_still_gets_a_whole_reply_and_its_end() -> Result<(), Error> {
+    const REPLY: usize = 400_000;
+    let (mut client, mut service, relaying) = relayed().await?;
+    client.write_all(b"request").await?;
+    let reply = whole_reply(REPLY)?;
+    let serving = tokio::spawn(async move { service.write_all(&reply).await });
+    let (mut received, mut part) = (0, vec![0; REPLY / 2]);
+    while received < REPLY / 2 {
+        received += client.read(&mut part).await?;
+    }
+    // The rest waits in the system's buffers, or in `forward`, past the limit.
+    tokio::time::sleep(LINGER + Duration::from_secs(1)).await;
+    let mut rest = Vec::new();
+    tokio::time::timeout(BOUND, client.read_to_end(&mut rest)).await??;
+    assert_eq!(received + rest.len(), REPLY);
+    serving.await??;
+    let _outcome = tokio::time::timeout(BOUND, relaying).await??;
     Ok(())
 }

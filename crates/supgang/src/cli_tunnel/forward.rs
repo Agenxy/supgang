@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     process::ExitCode,
-    sync::{Arc, atomic::AtomicBool},
+    sync::Arc,
     time::Duration,
 };
 
@@ -20,7 +20,7 @@ use crate::{
     cli_control,
     control::{
         self,
-        tunnel_stream::{self, Sent, Watched},
+        tunnel_stream::{self, Reads, Sent, Watched},
     },
     ids::NodeId,
     record::ServiceName,
@@ -174,8 +174,8 @@ async fn relay(client: &mut Client, tunnel: &mut tokio::net::UnixStream, framed:
     let Client { stream, ended } = client;
     let (mut from_client, mut to_client) = stream.split();
     let (mut from_peer, to_peer) = tunnel.split();
-    let waiting = AtomicBool::new(false);
-    let mut sending = Box::pin(tunnel_stream::send(Watched::new(&mut from_client, &waiting), to_peer));
+    let reads = Reads::default();
+    let mut sending = Box::pin(tunnel_stream::send(Watched::new(&mut from_client, &reads), to_peer));
     let sent = {
         let reply = tunnel_stream::deliver_unended(&mut from_peer, &mut to_client, framed);
         tokio::pin!(reply);
@@ -194,7 +194,7 @@ async fn relay(client: &mut Client, tunnel: &mut tokio::net::UnixStream, framed:
         // What the client already sent, its end included, may only be waiting
         // for a full tunnel. A client that keeps sending gets its end anyway.
         None if framed => {
-            let settled = tunnel_stream::unless_idle(sending.as_mut(), &waiting);
+            let settled = tunnel_stream::unless_idle(sending.as_mut(), &reads);
             tokio::time::timeout(FINISH_WAIT, settled).await.unwrap_or(Ok(None))?
         }
         sent => sent,
@@ -231,7 +231,9 @@ async fn relay(client: &mut Client, tunnel: &mut tokio::net::UnixStream, framed:
             drop(sending);
         }
     }
-    *ended = finishes(&mut from_client, LINGER).await;
+    // The client has its reply and that reply's end, so it is closed, not
+    // reset, even at the limit: a slow one may still be reading.
+    let _left = finishes(&mut from_client, LINGER).await;
     Err(tunnel_stream::closed_before_the_caller_finished())
 }
 

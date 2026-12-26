@@ -92,7 +92,8 @@ The owner-only control socket already provides the stream endpoint other local t
   says whether the reply was whole. A client of `forward` that is still open when a whole reply ends
   reads that end, which likewise confirms only the reply: once both directions have ended, TCP has no
   way left to tell it that a later upload failed. When its tunnel is gone it has 30 seconds to
-  finish before it is reset. A service that predates framing answers `0x1d` with the uncoded error
+  finish before it is closed. `connect` goes on sending a stdin that still has bytes after the reply
+  ended, and exits 75 if the tunnel takes none of them for 45 seconds. A service that predates framing answers `0x1d` with the uncoded error
   `local control request is invalid`; a caller may then fall back to `0x07`, whose abnormal end
   reads as an ordinary end of stream. `supgang connect` and `supgang forward` use `0x1d`.
 - **Bounds.** The peer must have a live authorized session; streams are admitted against the
