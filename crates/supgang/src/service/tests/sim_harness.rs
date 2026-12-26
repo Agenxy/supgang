@@ -310,6 +310,16 @@ impl Fleet {
         Ok(())
     }
 
+    /// Shortens how long a finished tunnel on `index` waits with nothing
+    /// acknowledged before it ends as a cut.
+    pub(super) fn shorten_acknowledgement_stall(&self, index: usize, stall: Duration) -> Result<(), Error> {
+        self.computer(index)?
+            .controls
+            .acknowledgement_stall_seconds
+            .store(stall.as_secs(), Ordering::Relaxed);
+        Ok(())
+    }
+
     pub(super) fn replacement_attempts(&self, index: usize) -> Result<u64, Error> {
         Ok(self
             .computer(index)?

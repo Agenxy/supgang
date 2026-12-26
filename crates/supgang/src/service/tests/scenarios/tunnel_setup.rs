@@ -164,7 +164,7 @@ fn an_exposed_service_with_no_listener_is_reported_as_upstream_unavailable() -> 
     Ok(())
 }
 
-fn peer_tunnel_counts(
+pub(super) fn peer_tunnel_counts(
     computer: &super::super::sim_harness::Computer,
     peer: crate::ids::NodeId,
 ) -> Result<Option<(usize, usize)>, Error> {

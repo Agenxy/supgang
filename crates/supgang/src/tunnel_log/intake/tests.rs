@@ -90,7 +90,7 @@ fn a_flood_of_every_kind_stays_within_the_daily_bound_and_loses_no_count() -> Re
                 happened += 1;
             }
             let tunnel = intake.opened(clock.at(), &what);
-            intake.closed(clock.at(), &what, tunnel, 1);
+            intake.closed(clock.at(), (&what, Outcome::Closed), tunnel, 1);
             happened += 2;
         }
         let entries = clock.pass(Duration::from_mins(1), &mut intake);

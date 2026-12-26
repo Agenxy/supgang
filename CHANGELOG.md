@@ -4,6 +4,18 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- A tunnel held across a session replacement no longer loses the end of a large transfer (#125).
+  Finishing a stream only queues its last bytes, but a tunnel used to count as ended at once, so
+  the replaced session, which drains until its last tunnel ends, could be closed while those bytes
+  were still in flight. **Releases before the framed tunnel stream made such a reply end early and
+  look complete:** the caller read an ordinary end of stream with bytes missing. Later releases
+  reported the cut, but still lost the bytes. A tunnel now keeps its slot until the peer has
+  acknowledged every byte, and only then does `supgang connect` receive the end of the exchange. A
+  slow path that keeps acknowledging is never cut for being slow. If no acknowledgement at all
+  arrives for 45 seconds (QUIC's own idle limit), the tunnel ends as a cut: its stream is reset, the
+  caller gets an error, and the tunnel record shows it closed `failed`. Any tunnel that ends without
+  finishing cleanly is now recorded that way, not as `closed`. Revocation, blocking, unexposing and
+  shutdown still end a tunnel at once. Nothing on the wire changes.
 - `status`, `doctor` and the MCP `status` tool warn when this computer's background service is
   stopped or cannot start, with the exact command that starts it: a launchd agent or the boot job
   that is disabled or not loaded, or a systemd user unit that is inactive, failed or masked. A unit
