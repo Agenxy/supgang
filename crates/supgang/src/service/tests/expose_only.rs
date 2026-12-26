@@ -67,13 +67,13 @@ fn not_exposed(target: &Computer, peer: NodeId, service: &str) -> Result<u64, Er
         .sum())
 }
 
-/// Waits until `target` recorded a refusal of `service` for each of `peers`,
-/// with no line its reader counts as damaged.
-fn recorded(target: &Computer, peers: &[NodeId], service: &str) -> Result<(), Error> {
+/// Waits until `target` recorded more refusals of `service` for each peer
+/// than the count given beside it, with no line its reader counts as damaged.
+fn recorded(target: &Computer, peers: &[(NodeId, u64)], service: &str) -> Result<(), Error> {
     eventually(PROMPT * 3, || {
         let damaged = tunnel_log::read(&target.path)?.damaged;
-        let all = peers.iter().try_fold(true, |all, peer| {
-            Ok::<_, Error>(all && not_exposed(target, *peer, service)? > 0)
+        let all = peers.iter().try_fold(true, |all, (peer, before)| {
+            Ok::<_, Error>(all && not_exposed(target, *peer, service)? > *before)
         })?;
         Ok((all && damaged == 0).then_some(()))
     })?
@@ -130,10 +130,17 @@ fn only_the_named_member_opens_a_limited_service_before_and_after_a_restart() ->
     let late = join_late(&mut fleet)?;
     let joined = node(&fleet, late)?;
     assert!(refused_as_absent(fleet.computer(late)?, owner, "echo")?);
-    recorded(fleet.computer(OWNER)?, &[bystander, joined], "echo")?;
+    recorded(fleet.computer(OWNER)?, &[(bystander, 0), (joined, 0)], "echo")?;
     assert_eq!(not_exposed(fleet.computer(OWNER)?, subject, "echo")?, 0);
 
+    // The record is kept across a restart, so the refusals after it must add
+    // to what was there. Stopping writes the counts that were not yet due.
     fleet.stop(OWNER)?;
+    let at_owner = fleet.computer(OWNER)?;
+    let before = [
+        (bystander, not_exposed(at_owner, bystander, "echo")?),
+        (joined, not_exposed(at_owner, joined, "echo")?),
+    ];
     fleet.start(OWNER)?;
     for member in [SUBJECT, BYSTANDER, late] {
         wait_connected(&fleet, member, OWNER, PAIRING)?.ok_or("a member never reconnected")?;
@@ -142,7 +149,7 @@ fn only_the_named_member_opens_a_limited_service_before_and_after_a_restart() ->
     drop(open_settled(fleet.computer(SUBJECT)?, owner, "echo")?);
     assert!(refused_as_absent(fleet.computer(BYSTANDER)?, owner, "echo")?);
     assert!(refused_as_absent(fleet.computer(late)?, owner, "echo")?);
-    recorded(fleet.computer(OWNER)?, &[bystander, joined], "echo")?;
+    recorded(fleet.computer(OWNER)?, &before, "echo")?;
     assert_eq!(not_exposed(fleet.computer(OWNER)?, subject, "echo")?, 0);
     Ok(())
 }
@@ -231,7 +238,7 @@ fn a_relayed_caller_is_judged_by_its_own_identity_not_the_relays() -> Result<(),
     // Limited to the relay: A, whose session the relay carries, is refused.
     limit(at_c, "echo", port, &[relay])?;
     assert!(refused_as_absent(fleet.computer(1)?, c, "echo")?);
-    recorded(at_c, &[a], "echo")?;
+    recorded(at_c, &[(a, 0)], "echo")?;
     assert_eq!(not_exposed(at_c, relay, "echo")?, 0);
     // Limited to A: A gets in through the same relayed session.
     limit(at_c, "echo", port, &[a])?;
