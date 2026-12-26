@@ -64,6 +64,7 @@ const REQUEST_UNADVERTISE: u8 = 26;
 const REQUEST_BLOCK: u8 = 27;
 const REQUEST_BLOCKED_MEMBERS: u8 = 28;
 const REQUEST_CONNECT_FRAMED: u8 = 29;
+const REQUEST_EXPOSE_ACCESS: u8 = 30;
 /// Largest request frame: a root operation carries at most a signed contact.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -112,6 +113,13 @@ pub enum ControlRequest {
     /// Add or replace an exposure with any target and preamble setting.
     /// Plain loopback exposures keep using `Expose`, which older services read.
     ExposeTarget { exposure: crate::tunnel_policy::Exposure },
+    /// Add or replace an exposure limited to named members, or, with `open`,
+    /// one for every member that lifts any limit it had. A service from
+    /// before limits refuses this request rather than dropping the limit.
+    ExposeAccess {
+        exposure: crate::tunnel_policy::Exposure,
+        open: bool,
+    },
     /// Save tunnel admission and idle limits for the next start of the
     /// service, which the running service owns and would otherwise overwrite.
     TunnelLimits {

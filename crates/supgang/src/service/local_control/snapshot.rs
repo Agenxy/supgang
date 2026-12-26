@@ -221,6 +221,7 @@ impl ControlSnapshot {
                 blocked_members: self.blocked.node_ids(),
                 obeys_remote_signing: true,
                 tunnel_log: self.exposures.log_health(),
+                limited_exposures: self.exposures.limited(),
                 update_notice: current_update_notice(&self.release_identity, &self.connections, &self.directory, now),
             },
         }

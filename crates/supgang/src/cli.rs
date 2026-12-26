@@ -134,23 +134,9 @@ where
         Some(Command::Forward { listen, peer, service }) => {
             crate::cli_tunnel::forward(&state_directory, &listen, &peer, &service, cli.json, output, error)
         }
-        Some(Command::Expose {
-            name,
-            port,
-            unix,
-            identity_preamble,
-        }) => crate::cli_tunnel::expose(
-            &state_directory,
-            &name,
-            crate::cli_tunnel::ExposeTarget {
-                port,
-                unix,
-                identity_preamble,
-            },
-            cli.json,
-            output,
-            error,
-        ),
+        Some(command @ Command::Expose { .. }) => {
+            crate::cli_tunnel::expose_command(&state_directory, command, cli.json, output, error)
+        }
         Some(Command::Unexpose { name }) => {
             crate::cli_tunnel::unexpose(&state_directory, &name, cli.json, output, error)
         }

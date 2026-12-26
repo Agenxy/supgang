@@ -1,8 +1,8 @@
 use std::{fs, os::unix::fs::PermissionsExt};
 
 use super::{
-    Exposure, ExposureChange, ExposureSummary, ExposureTarget, FILE_NAME, TunnelPolicy, UnixTarget, decoded_name,
-    encoded_name, load, save,
+    Exposure, ExposureChange, ExposureSummary, ExposureTarget, FILE_NAME, LIMIT_KEPT, MAX_ONLY_MEMBERS, OnlyMembers,
+    TunnelPolicy, UnixTarget, decoded_name, encoded_name, load, save,
 };
 use crate::{caller_preamble::PreambleVersion, record::ServiceName, state};
 
@@ -65,6 +65,7 @@ fn the_largest_permitted_policy_fits_its_file_bound() -> Result<(), Box<dyn std:
             name: ServiceName::new(format!("service-name-{index:03}"))?,
             target: ExposureTarget::Unix(UnixTarget::new(longest.clone())?),
             identity_preamble: Some(PreambleVersion::V1),
+            only: Some(members(MAX_ONLY_MEMBERS, 0)?),
         })?;
     }
     policy.mapped = (0..super::MAX_MAPPED)
@@ -112,6 +113,7 @@ fn unix_and_preamble_exposures_round_trip_through_protected_state() -> Result<()
         name: ServiceName::new("remap")?,
         target: ExposureTarget::Unix(UnixTarget::new("/Users/owner/Library/Remap/write.sock")?),
         identity_preamble: Some(PreambleVersion::V1),
+        only: None,
     };
     let mut policy = TunnelPolicy::default();
     policy.upsert(exposure.clone())?;
@@ -257,4 +259,96 @@ fn a_unix_target_connects_only_after_its_checks_pass() -> Result<(), Box<dyn std
         let _server = listener.accept().await?;
         Ok::<(), Box<dyn std::error::Error>>(())
     })
+}
+
+/// `count` distinct member IDs, starting from byte `first`.
+fn members(count: usize, first: u8) -> Result<OnlyMembers, Box<dyn std::error::Error>> {
+    let ids = (0..count)
+        .map(|index| u8::try_from(index).map(|index| crate::ids::NodeId::from_bytes([first.wrapping_add(index); 32])))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(OnlyMembers::new(ids)?)
+}
+
+#[test]
+fn a_limit_is_saved_as_full_node_ids_and_its_absence_leaves_the_saved_form_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temporary = crate::storage::test_tempdir()?;
+    let path = temporary.path().join("state");
+    drop(state::initialize(&path)?);
+    let plain = Exposure::loopback(ServiceName::new("ssh")?, 22);
+    assert_eq!(serde_json::to_string(&plain)?, r#"{"name":"ssh","port":22}"#);
+    let limited = Exposure {
+        only: Some(members(2, 1)?),
+        ..Exposure::loopback(ServiceName::new("web")?, 8080)
+    };
+    let mut policy = TunnelPolicy::default();
+    policy.upsert(plain)?;
+    policy.upsert(limited.clone())?;
+    save(&path, &policy)?;
+    assert_eq!(load(&path)?, policy);
+    let stored = fs::read_to_string(path.join(FILE_NAME))?;
+    let (one, two) = ("01".repeat(32), "02".repeat(32));
+    assert!(stored.contains(r#"{"name":"ssh","port":22}"#), "{stored}");
+    assert!(
+        stored.contains(&format!(r#"{{"name":"web","port":8080,"only":["{one}","{two}"]}}"#)),
+        "{stored}"
+    );
+    assert!(limited.admits(&crate::ids::NodeId::from_bytes([1; 32])));
+    assert!(!limited.admits(&crate::ids::NodeId::from_bytes([3; 32])));
+    assert_eq!(ExposureSummary::from(&limited).only, limited.only);
+    Ok(())
+}
+
+#[test]
+fn an_empty_or_oversized_limit_never_loads_as_every_member() -> Result<(), Box<dyn std::error::Error>> {
+    let id = "ab".repeat(32);
+    let many = (0..=MAX_ONLY_MEMBERS)
+        .map(|index| format!(r#""{index:02x}{}""#, "00".repeat(31)))
+        .collect::<Vec<_>>()
+        .join(",");
+    for invalid in [
+        r#"{"name":"ssh","port":22,"only":[]}"#.to_owned(),
+        r#"{"name":"ssh","port":22,"only":null}"#.to_owned(),
+        r#"{"name":"ssh","port":22,"only":["ab"]}"#.to_owned(),
+        format!(r#"{{"name":"ssh","port":22,"only":"{id}"}}"#),
+        format!(r#"{{"name":"ssh","port":22,"only":[{many}]}}"#),
+    ] {
+        assert!(serde_json::from_str::<Exposure>(&invalid).is_err(), "{invalid}");
+    }
+    assert!(OnlyMembers::new(Vec::new()).is_err());
+    assert_eq!(members(3, 9)?.members().len(), 3);
+    // A repeated member counts once.
+    let id = crate::ids::NodeId::from_bytes([5; 32]);
+    assert_eq!(OnlyMembers::new(vec![id, id])?.members(), &[id]);
+    Ok(())
+}
+
+#[test]
+fn only_an_explicit_opening_lifts_a_limit_and_any_change_to_it_ends_open_tunnels()
+-> Result<(), Box<dyn std::error::Error>> {
+    let name = ServiceName::new("web")?;
+    let limited = Exposure {
+        only: Some(members(1, 1)?),
+        ..Exposure::loopback(name.clone(), 8080)
+    };
+    let mut policy = TunnelPolicy::default();
+    ExposureChange::Set(limited.clone()).apply(&mut policy)?;
+    let plain = Exposure::loopback(name.clone(), 8080);
+    assert_eq!(ExposureChange::Set(plain.clone()).apply(&mut policy), Err(LIMIT_KEPT));
+    assert_eq!(policy.exposure(&name), Some(&limited));
+    let widened = Exposure {
+        only: Some(members(2, 1)?),
+        ..limited.clone()
+    };
+    assert!(ExposureChange::Set(widened.clone()).ends_grant(&policy));
+    assert!(!ExposureChange::Set(limited.clone()).ends_grant(&policy));
+    ExposureChange::Set(widened).apply(&mut policy)?;
+    assert!(ExposureChange::Open(plain.clone()).ends_grant(&policy));
+    assert!(ExposureChange::Open(limited).apply(&mut policy).is_err());
+    ExposureChange::Open(plain.clone()).apply(&mut policy)?;
+    assert_eq!(policy.exposure(&name), Some(&plain));
+    // Removed, the name can be exposed again in any form.
+    ExposureChange::Remove(name.clone()).apply(&mut policy)?;
+    assert_eq!(policy.exposure(&name), None);
+    Ok(())
 }

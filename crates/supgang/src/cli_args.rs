@@ -154,6 +154,10 @@ pub enum Command {
     /// first receives one fixed frame naming the authenticated caller. Any
     /// local process can connect to a loopback TCP port and forge that frame;
     /// a server that authorizes by it should listen on a Unix socket.
+    ///
+    /// With `--only`, only the named members may open it; every other member
+    /// is answered as if the service were not exposed. Re-exposing a limited
+    /// service needs `--only` again, or `--everyone` to lift the limit.
     Expose {
         /// Restricted service name, 1 through 16 ASCII bytes.
         name: String,
@@ -166,6 +170,13 @@ pub enum Command {
         /// Write a caller-identity frame of this version before any caller byte.
         #[arg(long, value_name = "VERSION", value_parser = ["v1"])]
         identity_preamble: Option<String>,
+        /// Only this member may open the service: a signed name, tag,
+        /// fingerprint or node ID. Repeat for up to 16 members.
+        #[arg(long, value_name = "MEMBER", conflicts_with = "everyone")]
+        only: Vec<String>,
+        /// Open the service to every member, lifting a limit set with `--only`.
+        #[arg(long)]
+        everyone: bool,
     },
     /// Remove a service exposure and end the tunnels open to it, nothing else.
     Unexpose { name: String },

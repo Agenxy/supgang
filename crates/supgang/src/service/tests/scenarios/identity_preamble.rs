@@ -108,6 +108,7 @@ fn a_unix_socket_target_receives_the_authenticated_caller_before_any_caller_byte
             name: ServiceName::new("remap")?,
             target: ExposureTarget::Unix(path.clone()),
             identity_preamble: Some(PreambleVersion::V1),
+            only: None,
         },
     )?;
     let received = round_trip(&world, "remap", received)?;

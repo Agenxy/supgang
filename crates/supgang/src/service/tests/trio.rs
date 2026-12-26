@@ -65,6 +65,17 @@ pub(super) fn node(fleet: &Fleet, index: usize) -> Result<NodeId, Error> {
 /// Serves `name` on `computer` with a loopback server that echoes every read
 /// at once, for any number of connections, until the test process ends.
 pub(super) fn expose_live_echo(computer: &Computer, name: &str) -> Result<(), Error> {
+    let port = live_echo_port()?;
+    let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
+    match request(&computer.path, ControlRequest::Expose { name, port })? {
+        Some(ControlReply::ExposureChanged) => Ok(()),
+        other => Err(format!("exposure refused: {other:?}").into()),
+    }
+}
+
+/// The port of a loopback server that echoes every read at once, for any
+/// number of connections, until the test process ends.
+pub(super) fn live_echo_port() -> Result<u16, Error> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let _server = thread::spawn(move || {
@@ -83,11 +94,7 @@ pub(super) fn expose_live_echo(computer: &Computer, name: &str) -> Result<(), Er
             });
         }
     });
-    let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
-    match request(&computer.path, ControlRequest::Expose { name, port })? {
-        Some(ControlReply::ExposureChanged) => Ok(()),
-        other => Err(format!("exposure refused: {other:?}").into()),
-    }
+    Ok(port)
 }
 
 /// Opens a tunnel, retrying while the session settles after startup.
