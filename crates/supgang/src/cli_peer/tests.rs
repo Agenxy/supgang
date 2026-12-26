@@ -33,6 +33,7 @@ fn row(name: &str, byte: u8) -> PeerRow {
         addresses: Vec::new(),
         services: Vec::new(),
         release: None,
+        silence: None,
     }
 }
 

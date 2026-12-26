@@ -605,6 +605,22 @@ An exact match wins. A partial name or small typo returns every significant matc
 quality, so a fuzzy lookup never silently hides another candidate. Use `tag PEER TAG` to add a local
 nickname and `untag TAG` to remove it.
 
+`peers`, `status`, `doctor` and the MCP `fleet` tool point out a member this computer has heard
+nothing from for more than 12 hours: no session and no newer record signed by it. Only time this
+computer's own service ran with a network address counts, so a laptop that was asleep or switched
+off does not report everyone at once. They say how long nothing was heard, not whether the member is
+on. Members tagged `away` or `occasional` are never pointed out. Change the limit for the fleet, or
+for one member, with:
+
+```text
+supgang config silence --after-hours 48
+supgang config silence --after-hours 168 --member backup
+supgang config silence --default --member backup
+supgang config silence
+```
+
+The counts and limits stay on this computer, in `member-silence.json` and `silence-limits.json`.
+
 Supgang remembers 16 historical authenticated addresses per peer by default. Change the bounded
 retry budget for the next service start with:
 
