@@ -180,13 +180,9 @@ impl Tunnel {
             None => Ok(()),
             Some(Framing::Ended) => {
                 let mut header = [0; FRAME_HEADER_BYTES];
-                self.stream.read_exact(&mut header).map_err(|error| {
-                    if error.kind() == io::ErrorKind::UnexpectedEof {
-                        unconfirmed()
-                    } else {
-                        error
-                    }
-                })?;
+                self.stream
+                    .read_exact(&mut header)
+                    .map_err(|error| if ended(&error) { unconfirmed() } else { error })?;
                 confirmation(header)
             }
             Some(_) => Err(io::Error::new(
@@ -218,7 +214,10 @@ impl Read for Tunnel {
                 Framing::Ended => return Ok(0),
                 Framing::Header { header, filled } => {
                     let rest = header.get_mut(*filled..).ok_or(io::ErrorKind::InvalidData)?;
-                    let count = self.stream.read(rest)?;
+                    let count = self
+                        .stream
+                        .read(rest)
+                        .map_err(|error| if ended(&error) { interrupted() } else { error })?;
                     if count == 0 {
                         return Err(interrupted());
                     }
@@ -234,7 +233,8 @@ impl Read for Tunnel {
                     let wanted = buffer.len().min(*remaining);
                     let count = self
                         .stream
-                        .read(buffer.get_mut(..wanted).ok_or(io::ErrorKind::InvalidData)?)?;
+                        .read(buffer.get_mut(..wanted).ok_or(io::ErrorKind::InvalidData)?)
+                        .map_err(|error| if ended(&error) { interrupted() } else { error })?;
                     if count == 0 {
                         return Err(interrupted());
                     }
