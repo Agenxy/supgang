@@ -7,11 +7,12 @@ use std::{
     fs::File,
     io,
     os::fd::{AsFd, OwnedFd},
+    sync::atomic::AtomicBool,
 };
 
 use tokio::net::unix::pipe;
 
-use crate::control::tunnel_stream::{self, Sent};
+use crate::control::tunnel_stream::{self, Sent, Watched};
 
 /// Restores a stream's original status flags when the bridge ends. A duplicate
 /// shares its open file description, so the nonblocking flag set here would
@@ -98,32 +99,36 @@ async fn bridge_io(
     framed: bool,
 ) -> io::Result<()> {
     let (mut receive, to_service) = socket.into_split();
-    let stdin_ended = {
-        let outgoing = tunnel_stream::send(&mut input.pipe, to_service);
+    let waiting = AtomicBool::new(false);
+    let outgoing = tunnel_stream::send(Watched::new(&mut input.pipe, &waiting), to_service);
+    tokio::pin!(outgoing);
+    let sent = {
         let incoming = tunnel_stream::deliver(&mut receive, &mut output.pipe, framed);
         tokio::pin!(incoming);
         tokio::select! {
-            sent = outgoing => {
+            sent = &mut outgoing => {
                 let sent = sent?;
                 // The reply decides whether it was cut short, even when the
                 // service closed the tunnel under stdin first.
                 incoming.await?;
-                if sent == Sent::TunnelClosed {
-                    return Err(tunnel_stream::closed_before_the_caller_finished());
-                }
-                true
+                Some(sent)
             }
-            result = &mut incoming => { result?; false }
+            result = &mut incoming => { result?; None }
         }
     };
-    // A reply that ends while stdin is still open ends the bridge, as a
-    // program that answers and closes expects; that confirms only the reply.
+    let sent = match sent {
+        // A program that answers and closes expects the bridge to end while
+        // stdin is open and idle. That confirms only the reply.
+        None if framed => tunnel_stream::unless_idle(outgoing, &waiting).await?,
+        sent => sent,
+    };
     // Once stdin has ended, the exchange is whole only when the service also
     // confirms that everything sent to the peer was acknowledged.
-    if framed && stdin_ended {
-        tunnel_stream::confirmed(&mut receive).await?;
+    match sent {
+        Some(Sent::Finished) if framed => tunnel_stream::confirmed(&mut receive).await,
+        Some(Sent::TunnelClosed) => Err(tunnel_stream::closed_before_the_caller_finished()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -85,11 +85,14 @@ The owner-only control socket already provides the stream endpoint other local t
   between the two means the reply is whole but the caller's bytes are not confirmed: the far side
   stopped reading them, or the tunnel was cut before they were acknowledged. `connect` exits 0 only
   with both markers once its stdin has ended, and 75 without the second; if the reply ends while
-  its stdin is still open it exits at once, which confirms only the reply. `forward` resets a
+  its stdin is open with nothing to send it exits at once, which confirms only the reply. `forward` resets a
   client that had finished sending when the second marker does not come, and any client whose reply
   has not ended when its tunnel closes or `forward` is stopped. When the service closes the socket
   while the caller is still writing, the caller must still read to the end: only the first marker
-  says whether the reply was whole. A service that predates framing answers `0x1d` with the uncoded error
+  says whether the reply was whole. A client of `forward` that is still open when a whole reply ends
+  reads that end, which likewise confirms only the reply: once both directions have ended, TCP has no
+  way left to tell it that a later upload failed. When its tunnel is gone it has 30 seconds to
+  finish before it is reset. A service that predates framing answers `0x1d` with the uncoded error
   `local control request is invalid`; a caller may then fall back to `0x07`, whose abnormal end
   reads as an ordinary end of stream. `supgang connect` and `supgang forward` use `0x1d`.
 - **Bounds.** The peer must have a live authorized session; streams are admitted against the

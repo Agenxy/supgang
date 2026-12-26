@@ -22,11 +22,13 @@ All notable project changes are recorded here.
   Supgang. That proves the other computer's Supgang received the bytes, not that the program
   behind it read them. `supgang connect` exits 0 only with both once its stdin has ended; without
   the second it exits 75 and says the reply arrived whole but the upload was not confirmed. If the
-  reply ends while stdin is still open, `connect` exits as before, which confirms only the reply.
+  reply ends while stdin is open with nothing to send, `connect` exits as before, which confirms only the reply.
   `supgang forward` resets a client that had finished sending when its upload was not confirmed.
   A reply cut short while the caller was still sending is now always reported as a cut: `forward`
   resets the client, where it could read as a clean end with bytes missing, and `connect` exits 75
-  rather than 1. `forward` also resets its clients' unfinished connections when it is stopped.
+  rather than 1. `forward` also resets a client whose tunnel could not be opened, and any
+  unfinished connection when it is stopped. It gives a slow client time to read the end of a whole
+  reply, and no longer keeps a connection open for an idle client whose tunnel is gone.
   Only the local stream between `connect` or `forward` and its own service changes; nothing
   between computers does, and no released version uses the framed stream.
 - `supgang expose NAME PORT --only MEMBER` limits one exposure to named members, with `--unix` and

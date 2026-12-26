@@ -27,11 +27,16 @@
 //! and services that predate framing.
 
 use std::{
+    future::Future,
     io::{self, Read, Write},
     os::unix::net::UnixStream,
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Poll},
+    time::Duration,
 };
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 /// The largest data frame. The service sends at most one read buffer each.
 pub const MAX_FRAME_BYTES: usize = 16 * 1_024;
@@ -329,6 +334,55 @@ where
         }
         if count == 0 {
             return Ok(Sent::Finished);
+        }
+    }
+}
+
+/// How long the caller must have nothing to send before it counts as idle.
+const IDLE: Duration = Duration::from_millis(10);
+
+/// The caller's bytes, noting whether the last read found none yet.
+pub struct Watched<'a, R> {
+    read: R,
+    waiting: &'a AtomicBool,
+}
+
+impl<'a, R> Watched<'a, R> {
+    pub const fn new(read: R, waiting: &'a AtomicBool) -> Self {
+        Self { read, waiting }
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Watched<'_, R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let read = Pin::new(&mut self.read).poll_read(context, buffer);
+        self.waiting.store(read.is_pending(), Ordering::Relaxed);
+        read
+    }
+}
+
+/// After the reply ended, goes on sending what the caller already wrote, so
+/// bytes or an end that were only waiting for a full tunnel are not mistaken
+/// for a caller that is still open. `None` means the caller, read through the
+/// [`Watched`] that shares `waiting`, is open with nothing to send.
+///
+/// # Errors
+///
+/// As [`send`].
+pub async fn unless_idle(
+    mut sending: Pin<&mut impl Future<Output = io::Result<Sent>>>,
+    waiting: &AtomicBool,
+) -> io::Result<Option<Sent>> {
+    loop {
+        if let Ok(sent) = tokio::time::timeout(IDLE, &mut sending).await {
+            return sent.map(Some);
+        }
+        if waiting.load(Ordering::Relaxed) {
+            return Ok(None);
         }
     }
 }
