@@ -192,6 +192,7 @@ async fn a_socket_and_preamble_exposure_is_a_forwarded_mutation_the_snapshot_the
             name: ServiceName::new("remap")?,
             target: ExposureTarget::Unix(UnixTarget::new(socket)?),
             identity_preamble: Some(PreambleVersion::V1),
+            only: None,
         },
     };
     let (publisher, snapshots) = super::ControlPublisher::new();

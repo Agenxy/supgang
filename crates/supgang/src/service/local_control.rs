@@ -408,8 +408,14 @@ async fn handle_control(
             },
         )
         .into_unchanged(),
-        ControlRequest::Expose { .. } | ControlRequest::ExposeTarget { .. } => {
-            Some(tunnel_control::expose(view.tunnels, view.state_directory, &request)).into_unchanged()
+        ControlRequest::Expose { .. } | ControlRequest::ExposeTarget { .. } | ControlRequest::ExposeAccess { .. } => {
+            Some(tunnel_control::expose(
+                view.tunnels,
+                view.state_directory,
+                local_state.revocations(),
+                &request,
+            ))
+            .into_unchanged()
         }
         ControlRequest::Restart => {
             Some(restart_reply(view.instance_id, view.restart_requested, is_supervised())).into_unchanged()

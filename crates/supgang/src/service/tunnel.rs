@@ -99,6 +99,20 @@ impl ExposureView {
     pub(super) fn per_peer_limit(&self) -> usize {
         self.policy.borrow().per_peer
     }
+
+    /// The names of the exposures limited to named members, sorted.
+    pub(super) fn limited(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .policy
+            .borrow()
+            .exposures
+            .iter()
+            .filter(|exposure| exposure.only.is_some())
+            .map(|exposure| exposure.name.as_str().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
 }
 
 impl TunnelRuntime {
@@ -382,7 +396,13 @@ async fn incoming(
         // Only a name that passed the service-name rules reaches the record.
         attempt.name(name.clone());
         let read_exposure = || runtime.policy.borrow().exposure(&name).cloned();
-        let Some((grant, exposure)) = runtime.granted(&name, read_exposure) else {
+        // A member outside an exposure's limit is answered exactly as for a
+        // service that is not exposed, before its server is ever connected.
+        // `caller` is the session's authenticated peer, never a relay's.
+        let Some((grant, exposure)) = runtime
+            .granted(&name, read_exposure)
+            .filter(|(_, exposure)| exposure.admits(&caller.node()))
+        else {
             let _refusal = send.write_all(&[REPLY_REFUSED]).await;
             return Err(Outcome::NotExposed);
         };

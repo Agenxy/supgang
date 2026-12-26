@@ -206,15 +206,92 @@ pub fn connect(directory: &Path, peer: &str, name: &str, json: bool, error: &mut
     }
 }
 
-/// The target and preamble an owner gave `supgang expose`.
+/// The target, preamble and limit an owner gave `supgang expose`.
 #[derive(Clone, Debug, Default)]
 pub struct ExposeTarget {
     pub port: Option<u16>,
     pub unix: Option<std::path::PathBuf>,
     pub identity_preamble: Option<String>,
+    /// Member selectors from `--only`, resolved when the command runs.
+    pub only: Vec<String>,
+    /// `--everyone`: lift any limit the exposure had.
+    pub everyone: bool,
+}
+
+/// Runs `supgang expose` from its parsed arguments.
+pub fn expose_command(
+    directory: &Path,
+    command: crate::cli_args::Command,
+    json: bool,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+) -> ExitCode {
+    let crate::cli_args::Command::Expose {
+        name,
+        port,
+        unix,
+        identity_preamble,
+        only,
+        everyone,
+    } = command
+    else {
+        return render_error(json, "not an expose command", output, error);
+    };
+    let target = ExposeTarget {
+        port,
+        unix,
+        identity_preamble,
+        only,
+        everyone,
+    };
+    expose(directory, &name, target, json, output, error)
+}
+
+/// Resolves each `--only` selector to a current member's full node ID from
+/// one fleet snapshot. An unknown, ambiguous or revoked member fails the
+/// whole command, naming the selector.
+fn resolve_members(directory: &Path, selectors: &[String]) -> Result<Option<tunnel_policy::OnlyMembers>, String> {
+    if selectors.is_empty() {
+        return Ok(None);
+    }
+    if selectors.len() > tunnel_policy::MAX_ONLY_MEMBERS {
+        return Err("an exposure may be limited to at most 16 members".to_owned());
+    }
+    let (peers, book) = cli_control::fleet_snapshot(directory).map_err(|failure| failure.message)?;
+    let members = selectors
+        .iter()
+        .map(|selector| {
+            let node = crate::cli_peer::resolve_peer_selector(&peers.peers, &book, selector)
+                .map_err(|failure| format!("--only {selector}: {}", failure.message))?;
+            let text = node.to_string();
+            match peers.peers.iter().find(|row| row.node_id == text) {
+                Some(row) if row.status == "revoked" => Err(format!("--only {selector}: the member is revoked")),
+                Some(_) => Ok(node),
+                None => Err(format!("--only {selector}: no saved contact names this member")),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    tunnel_policy::OnlyMembers::new(members)
+        .map(Some)
+        .map_err(str::to_owned)
 }
 
 impl ExposeTarget {
+    /// The change this asks for: a limit resolved to full node IDs, an
+    /// explicit opening to every member, or a plain set that never lifts a
+    /// limit.
+    fn change(self, directory: &Path, name: ServiceName) -> Result<tunnel_policy::ExposureChange, String> {
+        let everyone = self.everyone;
+        let only = resolve_members(directory, &self.only)?;
+        let mut exposure = self.exposure(name)?;
+        exposure.only = only;
+        Ok(if everyone {
+            tunnel_policy::ExposureChange::Open(exposure)
+        } else {
+            tunnel_policy::ExposureChange::Set(exposure)
+        })
+    }
+
     fn exposure(self, name: ServiceName) -> Result<tunnel_policy::Exposure, String> {
         let target = match (self.port, self.unix) {
             (Some(port), None) if port != 0 => tunnel_policy::ExposureTarget::Loopback(port),
@@ -237,6 +314,7 @@ impl ExposeTarget {
             name,
             target,
             identity_preamble,
+            only: None,
         })
     }
 }
@@ -251,9 +329,14 @@ pub fn expose(
 ) -> ExitCode {
     let result = (|| {
         let name = ServiceName::new(name).map_err(|_| "service name is invalid")?;
-        let exposure = target.exposure(name)?;
-        let summary = tunnel_policy::ExposureSummary::from(&exposure);
-        change_exposure(directory, tunnel_policy::ExposureChange::Set(exposure))?;
+        let change = target.change(directory, name)?;
+        let summary = match &change {
+            tunnel_policy::ExposureChange::Set(exposure) | tunnel_policy::ExposureChange::Open(exposure) => {
+                tunnel_policy::ExposureSummary::from(exposure)
+            }
+            tunnel_policy::ExposureChange::Remove(_) => return Err("not an exposure".to_owned()),
+        };
+        change_exposure(directory, change)?;
         Ok::<_, String>(summary)
     })();
     match result {
@@ -263,16 +346,27 @@ pub fn expose(
                 "schema": "supgang.exposure/v1",
                 "status": "ok",
                 "identity_preamble": preamble_label(&summary),
+                "only": summary.only.as_ref().map(tunnel_policy::OnlyMembers::members),
             }),
             output,
             error,
         ),
         Ok(summary) => {
-            let mut message = String::from(if summary.unix_socket.is_some() {
-                "Unix socket service exposed to authenticated hive members."
+            let kind = if summary.unix_socket.is_some() {
+                "Unix socket"
             } else {
-                "Loopback service exposed to authenticated hive members."
-            });
+                "Loopback"
+            };
+            let mut message = summary.only.as_ref().map_or_else(
+                || format!("{kind} service exposed to authenticated hive members."),
+                |only| {
+                    let count = only.members().len();
+                    let plural = if count == 1 { "" } else { "s" };
+                    format!(
+                        "{kind} service exposed only to {count} named member{plural}; every other member is refused."
+                    )
+                },
+            );
             if summary.identity_preamble.is_some() {
                 message.push_str(" Each connection first receives the caller-identity preamble.");
                 if summary.unix_socket.is_none() {
@@ -337,16 +431,26 @@ const fn preamble_label(summary: &tunnel_policy::ExposureSummary) -> &'static st
 /// Applies `change` through the running service, else to the saved policy.
 fn change_exposure(directory: &Path, change: tunnel_policy::ExposureChange) -> Result<(), String> {
     // A plain loopback change keeps the original request, which every
-    // running service understands.
+    // running service understands. A limit, or lifting one, uses a request
+    // that a service from before limits refuses instead of dropping it.
     let request = match &change {
         tunnel_policy::ExposureChange::Remove(name) => ControlRequest::Expose {
             name: tunnel_policy::encoded_name(name),
             port: 0,
         },
+        tunnel_policy::ExposureChange::Set(exposure) if exposure.only.is_some() => ControlRequest::ExposeAccess {
+            exposure: exposure.clone(),
+            open: false,
+        },
+        tunnel_policy::ExposureChange::Open(exposure) => ControlRequest::ExposeAccess {
+            exposure: exposure.clone(),
+            open: true,
+        },
         tunnel_policy::ExposureChange::Set(tunnel_policy::Exposure {
             name,
             target: tunnel_policy::ExposureTarget::Loopback(port),
             identity_preamble: None,
+            only: None,
         }) => ControlRequest::Expose {
             name: tunnel_policy::encoded_name(name),
             port: *port,
@@ -355,11 +459,17 @@ fn change_exposure(directory: &Path, change: tunnel_policy::ExposureChange) -> R
             exposure: exposure.clone(),
         },
     };
+    let access = matches!(request, ControlRequest::ExposeAccess { .. });
     let extended = matches!(request, ControlRequest::ExposeTarget { .. });
     match control::request(directory, request)
         .map_err(|error| request_failed(&error, "local service exposure request failed"))?
     {
         Some(ControlReply::ExposureChanged) => Ok(()),
+        Some(ControlReply::Error { message, .. }) if access && message == "local control request is invalid" => Err(
+            "the running service cannot limit an exposure to named members or lift a limit; refresh its installed \
+             artifact"
+                .to_owned(),
+        ),
         Some(ControlReply::Error { message, .. }) if extended && message == "local control request is invalid" => Err(
             "the running service cannot expose a Unix socket or preamble; refresh its installed artifact".to_owned(),
         ),
@@ -427,6 +537,12 @@ pub fn exposures(directory: &Path, json: bool, output: &mut dyn Write, error: &m
                             exposure.name,
                             preamble_label(exposure)
                         )?;
+                        if let Some(only) = &exposure.only {
+                            writeln!(output, "    only these members may open it:")?;
+                            for member in only.members() {
+                                writeln!(output, "      {member}")?;
+                            }
+                        }
                     }
                 }
                 let limits = snapshot.limits;

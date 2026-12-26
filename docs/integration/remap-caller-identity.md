@@ -32,7 +32,8 @@ The socket may be absent when the exposure is saved; Remap can create it later. 
 with mode `0600` (or inside a `0700` directory) under the same user as the Supgang service.
 
 To change or remove it: run `supgang expose` again with the new settings, or
-`supgang unexpose remap`. Either ends existing tunnels before it returns. Callers connect
+`supgang unexpose remap`. Either ends existing tunnels before it returns. An exposure limited
+with `--only` keeps its limit: re-run it with `--only` again, or `--everyone` to lift it. Callers connect
 with `supgang connect TARGET remap` or `supgang forward PORT TARGET remap` as for any
 exposure; they cannot choose or see the socket path.
 
