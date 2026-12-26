@@ -171,6 +171,7 @@ pub(super) fn run(
         },
     });
     let status_response = control::request(state_directory, control::ControlRequest::Status);
+    let running = matches!(&status_response, Ok(Some(control::ControlReply::Status { .. })));
     let live_reachability = match &status_response {
         Ok(Some(control::ControlReply::Status { value })) => Some((
             value.router_mapping.clone(),
@@ -257,6 +258,7 @@ pub(super) fn run(
         ),
     };
     checks.push(state_check);
+    checks.push(local_service_check(state_directory, running));
     checks.push(reachability_check(live_reachability.as_ref()));
     checks.push(release_awareness_check(
         live_running_release.as_ref(),
@@ -336,6 +338,23 @@ fn not_joined(
         render_json(&result, output, error)
     } else {
         render_doctor_human(&result, output)
+    }
+}
+
+/// Whether the background service runs, is held, or is stopped and how to
+/// start it. A note is advice, never a failure.
+fn local_service_check(state_directory: &std::path::Path, running: bool) -> DoctorCheck {
+    use crate::platform_service::local_health;
+    let service = local_health::check(state_directory, running, local_health::Budget::thorough());
+    DoctorCheck {
+        id: "local-service",
+        status: service.level,
+        detail: match &service.start_command {
+            Some(command) if service.level != "ok" || service.state == "held" => {
+                format!("{}; run: {command}", service.detail)
+            }
+            _ => service.detail,
+        },
     }
 }
 

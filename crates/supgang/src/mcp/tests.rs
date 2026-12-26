@@ -318,6 +318,10 @@ async fn modern_tool_calls_without_initialize_are_strict_and_return_structured_l
         Some(&json!("stopped"))
     );
     assert_eq!(
+        status.pointer("/result/structuredContent/local_service/state"),
+        Some(&json!("not-installed"))
+    );
+    assert_eq!(
         response_with_id(&responses, 2)?.pointer("/error/code"),
         Some(&json!(-32602))
     );

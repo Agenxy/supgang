@@ -8,6 +8,7 @@ use crate::{
     VERSION,
     cli::{render_error, render_json},
     control::{self, ControlReply, ControlRequest, ControlStatus},
+    platform_service::local_health::{self, LocalService},
     state,
 };
 
@@ -50,6 +51,9 @@ struct StatusOutput {
     /// Exposures limited to named members; `supgang exposures` lists who.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     limited_exposures: Vec<String>,
+    /// What the background-service manager says, the owner's local hold, and
+    /// the command that starts a stopped service.
+    local_service: LocalService,
 }
 
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
@@ -61,7 +65,10 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
             return render_status(
                 (&value.name, &value.hive_id, &value.node_id),
                 RuntimeView::Running(&value, setting, blocks.err()),
-                warnings,
+                (
+                    warnings,
+                    local_health::check(state_directory, true, local_health::Budget::quick()),
+                ),
                 json,
                 output,
                 error,
@@ -90,7 +97,10 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
                     &node_id.to_string(),
                 ),
                 RuntimeView::Stopped { blocked, setting },
-                warnings,
+                (
+                    warnings,
+                    local_health::check(state_directory, false, local_health::Budget::quick()),
+                ),
                 json,
                 output,
                 error,
@@ -112,11 +122,12 @@ enum RuntimeView<'a> {
 }
 
 /// `who` is the computer's name, hive and node; `limit_warnings` what
-/// [`crate::settings::limit_file_warnings`] says.
+/// [`crate::settings::limit_file_warnings`] says, and `local_service` what
+/// [`local_health::check`] found.
 fn render_status(
     (name, hive_id, node_id): (&str, &str, &str),
     view: RuntimeView<'_>,
-    limit_warnings: Vec<String>,
+    (limit_warnings, local_service): (Vec<String>, LocalService),
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
@@ -158,6 +169,7 @@ fn render_status(
         limit_warnings,
         tunnel_log: runtime.and_then(|value| value.tunnel_log.clone()),
         limited_exposures: runtime.map_or_else(Vec::new, |value| value.limited_exposures.clone()),
+        local_service,
     };
     if json {
         render_json(&result, output, error)
@@ -190,9 +202,13 @@ fn render_status_human(result: &StatusOutput, output: &mut dyn Write) -> ExitCod
         result.hive_id,
         result.name,
         result.node_id.chars().take(8).collect::<String>(),
-        result.service
+        if result.local_service.state == "held" {
+            result.local_service.detail.as_str()
+        } else {
+            result.service
+        }
     );
-    if header.is_err() {
+    if header.is_err() || render_local_service(&result.local_service, output).is_err() {
         return ExitCode::from(EXIT_FAILURE);
     }
     if let Some(notice) = &result.update_notice {
@@ -232,6 +248,19 @@ fn render_status_human(result: &StatusOutput, output: &mut dyn Write) -> ExitCod
         return ExitCode::from(EXIT_FAILURE);
     }
     render_recent_connections(result.recent_connections.as_deref().unwrap_or_default(), output)
+}
+
+/// A warning or note about the background service, with what to run.
+fn render_local_service(service: &LocalService, output: &mut dyn Write) -> std::io::Result<()> {
+    let label = match service.level {
+        "warning" => "Warning",
+        "note" => "Note",
+        _ => return Ok(()),
+    };
+    match &service.start_command {
+        Some(command) => writeln!(output, "{label}: {}. Run: {command}", service.detail),
+        None => writeln!(output, "{label}: {}.", service.detail),
+    }
 }
 
 /// Who is blocked here and whether tunnel use is being recorded.

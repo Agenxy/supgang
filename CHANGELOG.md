@@ -17,6 +17,18 @@ All notable project changes are recorded here.
   exposure uses a new local control request, so an older service refuses it rather than dropping
   the limit, an older client cannot list or replace it, and an older release refuses to start on a
   saved limit.
+- `status`, `doctor` and the MCP `status` tool warn when this computer's background service is
+  stopped or cannot start, with the exact command that starts it: a launchd agent or the boot job
+  that is disabled or not loaded, or a systemd user unit that is inactive, failed or masked. A unit
+  that is not enabled, or a service that is not installed, is a note, not a warning. A manager that
+  cannot be read in time, or without administrator rights, is reported as `unknown`, never as
+  stopped. The check only reads the service definition and asks the manager at most two bounded
+  questions, about three seconds in all for `status` and MCP. JSON adds `local_service`; doctor adds
+  the `local-service` check; no existing field changes.
+- `supgang service stop --hold "<reason>"` records that a stop is deliberate. Status then shows
+  `held: <reason>, since <time>` instead of a warning, and `service start` removes the hold. The
+  hold is kept in its own file, `service-hold.json`, which older releases never read, and the reason
+  is never sent to peers.
 - A manual `Install candidate` workflow builds the macOS `supgang` and `supgang-secure-enclave`
   executables for a commit already on main on a GitHub-hosted runner, and records their SHA-256 and
   a signature-independent code digest in its log beside a 14-day artifact. An owner can sign those

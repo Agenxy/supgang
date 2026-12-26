@@ -63,6 +63,7 @@ pub mod rendezvous;
 pub mod revocation;
 pub mod router_mapping;
 pub mod service;
+pub mod service_hold;
 pub mod session;
 pub mod settings;
 #[cfg(test)]
