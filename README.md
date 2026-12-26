@@ -43,7 +43,12 @@ carries a stable `code` beside its message ([error codes](docs/integration/error
 `--identity-preamble v1` makes the target write one fixed frame naming the authenticated caller
 before any caller byte ([ADR 0015](docs/architecture/0015-caller-identity-preamble.md)). Any local
 process can forge that frame on loopback TCP, so authorize by it only on a Unix socket.
-`supgang exposures` lists named exposures, their preamble setting and tunnel limits without changing policy;
+`--only MEMBER`, repeatable up to 16 times, limits an exposure to the named members; every other member is
+answered as if the service were not exposed, and the attempt is recorded. The members are saved by node ID
+when the command runs, so a member that joins later is not admitted. Re-exposing a limited service needs
+`--only` again, or `--everyone` to open it to every member; changing the list ends the tunnels open under
+the old one.
+`supgang exposures` lists named exposures, their preamble setting, member limit and tunnel limits without changing policy;
 `supgang --json exposures` emits the versioned `supgang.exposures/v1` schema. It reads the
 running service when available and protected saved state otherwise. The listing omits peer
 addresses and owner-mapped endpoints. If the saved total differs from the running admission

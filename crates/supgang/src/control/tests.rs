@@ -175,6 +175,7 @@ fn expose_target_requests_round_trip_and_reject_ambiguous_targets() -> Result<()
         name: ServiceName::new("remap")?,
         target: ExposureTarget::Unix(UnixTarget::new("/Users/owner/Library/Remap/write.sock")?),
         identity_preamble: Some(PreambleVersion::V1),
+        only: None,
     };
     let loopback = Exposure {
         identity_preamble: None,
@@ -198,6 +199,69 @@ fn expose_target_requests_round_trip_and_reject_ambiguous_targets() -> Result<()
     assert!(matches!(altered(28, 1), Err(ControlError::InvalidRequest)));
     assert!(matches!(altered(29, 1), Err(ControlError::InvalidRequest)));
     assert!(matches!(altered(30, b'.'), Err(ControlError::InvalidRequest)));
+    let mut trailing = good;
+    trailing.push(b'x');
+    assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
+    Ok(())
+}
+
+#[test]
+fn limited_exposure_requests_round_trip_and_never_decode_to_every_member() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        record::ServiceName,
+        tunnel_policy::{Exposure, OnlyMembers},
+    };
+    let members = OnlyMembers::new(vec![NodeId::from_bytes([3; 32]), NodeId::from_bytes([4; 32])])?;
+    let limited = Exposure {
+        only: Some(members),
+        ..Exposure::loopback(ServiceName::new("web")?, 8080)
+    };
+    let opened = Exposure::loopback(ServiceName::new("web")?, 8080);
+    for request in [
+        ControlRequest::ExposeAccess {
+            exposure: limited.clone(),
+            open: false,
+        },
+        ControlRequest::ExposeAccess {
+            exposure: opened.clone(),
+            open: true,
+        },
+    ] {
+        assert_eq!(decode_request(&encode_request(request.clone()))?, request);
+    }
+    let good = encode_request(ControlRequest::ExposeAccess {
+        exposure: limited,
+        open: false,
+    });
+    let altered = |offset: usize, value: u8| {
+        let mut bytes = good.clone();
+        if let Some(byte) = bytes.get_mut(offset) {
+            *byte = value;
+        }
+        decode_request(&bytes)
+    };
+    // After the 9-byte header: access, then the member count.
+    for (offset, value) in [(9, 0), (9, 1), (9, 3), (10, 0), (10, 1), (10, 3), (10, 17)] {
+        assert!(
+            matches!(altered(offset, value), Err(ControlError::InvalidRequest)),
+            "{offset} {value}"
+        );
+    }
+    // A limit with no member, and an opening that names one.
+    let empty = encode_request(ControlRequest::ExposeAccess {
+        exposure: opened.clone(),
+        open: false,
+    });
+    assert!(matches!(decode_request(&empty), Err(ControlError::InvalidRequest)));
+    let mut naming = encode_request(ControlRequest::ExposeAccess {
+        exposure: opened,
+        open: true,
+    });
+    if let Some(count) = naming.get_mut(10) {
+        *count = 1;
+    }
+    naming.splice(11..11, [3; 32]);
+    assert!(matches!(decode_request(&naming), Err(ControlError::InvalidRequest)));
     let mut trailing = good;
     trailing.push(b'x');
     assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));

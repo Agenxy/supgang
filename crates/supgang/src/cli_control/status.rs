@@ -47,6 +47,9 @@ struct StatusOutput {
     limit_warnings: Vec<String>,
     /// Whether the running service keeps its tunnel record.
     tunnel_log: Option<crate::tunnel_log::Health>,
+    /// Exposures limited to named members; `supgang exposures` lists who.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    limited_exposures: Vec<String>,
 }
 
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
@@ -154,6 +157,7 @@ fn render_status(
         limit_problems: setting.err().into_iter().chain(list_problem).collect(),
         limit_warnings,
         tunnel_log: runtime.and_then(|value| value.tunnel_log.clone()),
+        limited_exposures: runtime.map_or_else(Vec::new, |value| value.limited_exposures.clone()),
     };
     if json {
         render_json(&result, output, error)
@@ -251,6 +255,13 @@ fn render_access(result: &StatusOutput, output: &mut dyn Write) -> std::io::Resu
             "{requests}: turned off, but the running service is older and still admits them; restart the service"
         )?,
         _ => {}
+    }
+    if !result.limited_exposures.is_empty() {
+        writeln!(
+            output,
+            "Limited to named members: {} (supgang exposures)",
+            result.limited_exposures.join(", ")
+        )?;
     }
     for problem in &result.limit_problems {
         writeln!(output, "Problem: {problem}")?;

@@ -6,13 +6,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{artifact, caller_preamble::PreambleVersion, record::ServiceName, storage};
 
+mod only_members;
 mod unix_target;
+pub use only_members::{MAX_ONLY_MEMBERS, OnlyMembers};
 pub use unix_target::UnixTarget;
 
 pub const FILE_NAME: &str = "tunnels.json";
 /// Sixteen exposures with the longest names and socket paths, every path byte
-/// escaped, plus four mapped endpoints still fit.
-const MAX_BYTES: usize = 8_192;
+/// escaped, each limited to the most members, plus four mapped endpoints
+/// still fit.
+const MAX_BYTES: usize = 32_768;
 pub const MAX_PER_PEER: usize = 64;
 pub const MAX_TOTAL: usize = 128;
 /// Named local exposures one member may offer. The real safety bound is
@@ -29,31 +32,40 @@ pub enum ExposureTarget {
     Unix(UnixTarget),
 }
 
-/// One owner-approved service name, its target, and whether the target first
-/// receives the caller-identity preamble.
+/// One owner-approved service name, its target, whether the target first
+/// receives the caller-identity preamble, and the members it is limited to.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "ExposureRecord", into = "ExposureRecord")]
 pub struct Exposure {
     pub name: ServiceName,
     pub target: ExposureTarget,
     pub identity_preamble: Option<PreambleVersion>,
+    /// The only members that may open it; `None` admits every member.
+    pub only: Option<OnlyMembers>,
 }
 
 impl Exposure {
-    /// A loopback TCP exposure without a preamble, the form every policy
-    /// before the preamble held.
+    /// A loopback TCP exposure without a preamble or a limit, the form every
+    /// policy before the preamble held.
     pub const fn loopback(name: ServiceName, port: u16) -> Self {
         Self {
             name,
             target: ExposureTarget::Loopback(port),
             identity_preamble: None,
+            only: None,
         }
+    }
+
+    /// Whether the authenticated member `caller` may open this exposure.
+    pub fn admits(&self, caller: &crate::ids::NodeId) -> bool {
+        self.only.as_ref().is_none_or(|only| only.contains(caller))
     }
 }
 
-/// The stored form. A loopback exposure without a preamble serializes exactly
-/// as earlier policies did, and a file without the newer fields means a
-/// loopback target with the preamble off.
+/// The stored form. A loopback exposure without a preamble or a limit
+/// serializes exactly as earlier policies did, and a file without the newer
+/// fields means a loopback target with the preamble off and no limit. A
+/// release that predates a field refuses a file that holds it.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ExposureRecord {
@@ -64,6 +76,12 @@ struct ExposureRecord {
     unix: Option<UnixTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity_preamble: Option<PreambleVersion>,
+    #[serde(
+        default,
+        deserialize_with = "only_members::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    only: Option<OnlyMembers>,
 }
 
 impl TryFrom<ExposureRecord> for Exposure {
@@ -79,6 +97,7 @@ impl TryFrom<ExposureRecord> for Exposure {
             name: record.name,
             target,
             identity_preamble: record.identity_preamble,
+            only: record.only,
         })
     }
 }
@@ -94,6 +113,7 @@ impl From<Exposure> for ExposureRecord {
             port,
             unix,
             identity_preamble: exposure.identity_preamble,
+            only: exposure.only,
         }
     }
 }
@@ -111,6 +131,14 @@ pub struct ExposureSummary {
     pub unix_socket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_preamble: Option<PreambleVersion>,
+    /// The full node IDs of the only members that may open it, absent when
+    /// every member may. An older client refuses a reply that holds it.
+    #[serde(
+        default,
+        deserialize_with = "only_members::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub only: Option<OnlyMembers>,
 }
 
 impl From<&Exposure> for ExposureSummary {
@@ -124,6 +152,7 @@ impl From<&Exposure> for ExposureSummary {
             loopback_port,
             unix_socket,
             identity_preamble: exposure.identity_preamble,
+            only: exposure.only.clone(),
         }
     }
 }
@@ -260,11 +289,19 @@ impl TunnelPolicy {
     }
 }
 
+/// Why re-exposing a limited service without a limit is refused.
+pub const LIMIT_KEPT: &str = "this service is limited to named members; give --only to change who may open it, or \
+                              --everyone to open it to every member";
+
 /// One owner change to the exposure allowlist.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExposureChange {
-    /// Add or replace the exposure of this name.
+    /// Add or replace the exposure of this name. It never lifts a limit:
+    /// replacing a limited exposure with an unlimited one is refused.
     Set(Exposure),
+    /// Add or replace the exposure of this name for every member, lifting
+    /// any limit it had. Only an explicit owner choice asks for this.
+    Open(Exposure),
     /// Remove the exposure of this name.
     Remove(ServiceName),
 }
@@ -273,16 +310,16 @@ impl ExposureChange {
     /// The service this change is about.
     pub const fn name(&self) -> &ServiceName {
         match self {
-            Self::Set(exposure) => &exposure.name,
+            Self::Set(exposure) | Self::Open(exposure) => &exposure.name,
             Self::Remove(name) => name,
         }
     }
 
     /// Whether applying the change ends authority that existing tunnels hold:
-    /// a removal, a retarget, or a changed preamble setting.
+    /// a removal, a retarget, a changed preamble setting or a changed limit.
     pub fn ends_grant(&self, policy: &TunnelPolicy) -> bool {
         match self {
-            Self::Set(exposure) => policy
+            Self::Set(exposure) | Self::Open(exposure) => policy
                 .exposure(&exposure.name)
                 .is_some_and(|current| current != exposure),
             Self::Remove(name) => policy.exposure(name).is_some(),
@@ -292,9 +329,35 @@ impl ExposureChange {
     /// Applies the change to `policy`.
     pub fn apply(self, policy: &mut TunnelPolicy) -> Result<(), &'static str> {
         match self {
-            Self::Set(exposure) => policy.upsert(exposure),
+            Self::Set(exposure) => {
+                let limited = policy
+                    .exposure(&exposure.name)
+                    .is_some_and(|current| current.only.is_some());
+                if limited && exposure.only.is_none() {
+                    return Err(LIMIT_KEPT);
+                }
+                policy.upsert(exposure)
+            }
+            Self::Open(exposure) => {
+                if exposure.only.is_some() {
+                    return Err("an exposure opened to every member cannot also name members");
+                }
+                policy.upsert(exposure)
+            }
             Self::Remove(name) => policy.remove(&name),
         }
+    }
+
+    /// Refuses a limit that names a revoked member.
+    pub fn check_members(&self, revocations: &crate::revocation::SignedRevocationList) -> Result<(), &'static str> {
+        let only = match self {
+            Self::Set(exposure) => exposure.only.as_ref(),
+            Self::Open(_) | Self::Remove(_) => None,
+        };
+        if only.is_some_and(|only| only.members().iter().any(|member| revocations.contains(member))) {
+            return Err("an exposure cannot be limited to a revoked member");
+        }
+        Ok(())
     }
 
     /// Checks filesystem state the change depends on, as the user that will
@@ -304,8 +367,12 @@ impl ExposureChange {
             Self::Set(Exposure {
                 target: ExposureTarget::Unix(path),
                 ..
+            })
+            | Self::Open(Exposure {
+                target: ExposureTarget::Unix(path),
+                ..
             }) => path.check_configurable(),
-            Self::Set(_) | Self::Remove(_) => Ok(()),
+            Self::Set(_) | Self::Open(_) | Self::Remove(_) => Ok(()),
         }
     }
 }

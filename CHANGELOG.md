@@ -4,6 +4,19 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- `supgang expose NAME PORT --only MEMBER` limits one exposure to named members, with `--unix` and
+  `--identity-preamble` as before. `--only` takes the usual selectors, may be repeated up to 16
+  times, and is resolved when the command runs; unknown, ambiguous and revoked members are refused.
+  The members are saved by full node ID in `tunnels.json`; an exposure without `--only` is saved
+  exactly as before. The target checks the caller's authenticated identity, the end-to-end one on a
+  relayed session, before it connects to its server. A refused member gets the same answer as for a
+  service that is not exposed, and the target's tunnel record logs it as `not-exposed` with its node
+  ID. Changing the list ends the tunnels open under the old one. Re-running `expose` on a limited
+  service without `--only` is refused; `--everyone` lifts the limit. `exposures` and its JSON list
+  the members, and `status` names the limited exposures (new `limited_exposures` field). A limited
+  exposure uses a new local control request, so an older service refuses it rather than dropping
+  the limit, an older client cannot list or replace it, and an older release refuses to start on a
+  saved limit.
 - A manual `Install candidate` workflow builds the macOS `supgang` and `supgang-secure-enclave`
   executables for a commit already on main on a GitHub-hosted runner, and records their SHA-256 and
   a signature-independent code digest in its log beside a 14-day artifact. An owner can sign those
