@@ -24,6 +24,9 @@ All notable project changes are recorded here.
   the second it exits 75 and says the reply arrived whole but the upload was not confirmed. If the
   reply ends while stdin is still open, `connect` exits as before, which confirms only the reply.
   `supgang forward` resets a client that had finished sending when its upload was not confirmed.
+  A reply cut short while the caller was still sending is now always reported as a cut: `forward`
+  resets the client, where it could read as a clean end with bytes missing, and `connect` exits 75
+  rather than 1. `forward` also resets its clients' unfinished connections when it is stopped.
   Only the local stream between `connect` or `forward` and its own service changes; nothing
   between computers does, and no released version uses the framed stream.
 - `supgang expose NAME PORT --only MEMBER` limits one exposure to named members, with `--unix` and

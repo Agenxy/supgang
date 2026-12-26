@@ -276,14 +276,68 @@ where
     R: AsyncRead + Unpin,
 {
     let mut header = [0; FRAME_HEADER_BYTES];
-    read.read_exact(&mut header).await.map_err(|error| {
-        if error.kind() == io::ErrorKind::UnexpectedEof {
-            unconfirmed()
-        } else {
-            error
-        }
-    })?;
+    read.read_exact(&mut header)
+        .await
+        .map_err(|error| if ended(&error) { unconfirmed() } else { error })?;
     confirmation(header)
+}
+
+/// Whether reading the tunnel socket failed because the service closed it. A
+/// service that closes with the caller's bytes still unread shows as a reset
+/// on some systems, not as an end of stream.
+fn ended(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+    )
+}
+
+/// How sending the caller's bytes to the tunnel ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// The caller finished, and the tunnel was half-closed.
+    Finished,
+    /// The service closed the tunnel first, so not everything was sent. What
+    /// it sent before that may still be unread, and only the end of the
+    /// reply says whether the reply is whole.
+    TunnelClosed,
+}
+
+/// Copies the caller's bytes to a tunnel socket's write half, then
+/// half-closes it.
+///
+/// # Errors
+///
+/// A failure to read the caller's own bytes.
+pub async fn send<R, W>(mut read: R, mut write: W) -> io::Result<Sent>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut bytes = vec![0; MAX_FRAME_BYTES];
+    loop {
+        let count = read.read(&mut bytes).await?;
+        let sent = if count == 0 {
+            write.shutdown().await
+        } else {
+            write
+                .write_all(bytes.get(..count).ok_or(io::ErrorKind::InvalidData)?)
+                .await
+        };
+        if sent.is_err() {
+            return Ok(Sent::TunnelClosed);
+        }
+        if count == 0 {
+            return Ok(Sent::Finished);
+        }
+    }
+}
+
+/// The error for a tunnel that closed before the caller finished, though
+/// its reply was whole.
+#[must_use]
+pub fn closed_before_the_caller_finished() -> io::Error {
+    unconfirmed()
 }
 
 /// Copies the peer's reply from a tunnel socket's read half to `write`, then
@@ -328,13 +382,9 @@ where
     }
     loop {
         let mut header = [0; FRAME_HEADER_BYTES];
-        read.read_exact(&mut header).await.map_err(|error| {
-            if error.kind() == io::ErrorKind::UnexpectedEof {
-                interrupted()
-            } else {
-                error
-            }
-        })?;
+        read.read_exact(&mut header)
+            .await
+            .map_err(|error| if ended(&error) { interrupted() } else { error })?;
         let mut remaining = frame_length(header)?;
         if remaining == 0 {
             return Ok(());
@@ -342,7 +392,8 @@ where
         while remaining > 0 {
             let count = read
                 .read(bytes.get_mut(..remaining).ok_or(io::ErrorKind::InvalidData)?)
-                .await?;
+                .await
+                .map_err(|error| if ended(&error) { interrupted() } else { error })?;
             if count == 0 {
                 return Err(interrupted());
             }

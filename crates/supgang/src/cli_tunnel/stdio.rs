@@ -9,10 +9,9 @@ use std::{
     os::fd::{AsFd, OwnedFd},
 };
 
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::unix::pipe,
-};
+use tokio::net::unix::pipe;
+
+use crate::control::tunnel_stream::{self, Sent};
 
 /// Restores a stream's original status flags when the bridge ends. A duplicate
 /// shares its open file description, so the nonblocking flag set here would
@@ -98,27 +97,22 @@ async fn bridge_io(
     mut output: Output,
     framed: bool,
 ) -> io::Result<()> {
-    let (mut receive, mut send) = socket.into_split();
-    let outgoing = async {
-        let mut bytes = vec![0; 16 * 1_024];
-        loop {
-            let count = input.pipe.read(&mut bytes).await?;
-            if count == 0 {
-                return send.shutdown().await;
-            }
-            send.write_all(
-                bytes
-                    .get(..count)
-                    .ok_or_else(|| io::Error::other("stdin length invalid"))?,
-            )
-            .await?;
-        }
-    };
+    let (mut receive, to_service) = socket.into_split();
     let stdin_ended = {
-        let incoming = crate::control::tunnel_stream::deliver(&mut receive, &mut output.pipe, framed);
+        let outgoing = tunnel_stream::send(&mut input.pipe, to_service);
+        let incoming = tunnel_stream::deliver(&mut receive, &mut output.pipe, framed);
         tokio::pin!(incoming);
         tokio::select! {
-            result = outgoing => { result?; incoming.await?; true }
+            sent = outgoing => {
+                let sent = sent?;
+                // The reply decides whether it was cut short, even when the
+                // service closed the tunnel under stdin first.
+                incoming.await?;
+                if sent == Sent::TunnelClosed {
+                    return Err(tunnel_stream::closed_before_the_caller_finished());
+                }
+                true
+            }
             result = &mut incoming => { result?; false }
         }
     };
@@ -127,7 +121,7 @@ async fn bridge_io(
     // Once stdin has ended, the exchange is whole only when the service also
     // confirms that everything sent to the peer was acknowledged.
     if framed && stdin_ended {
-        crate::control::tunnel_stream::confirmed(&mut receive).await?;
+        tunnel_stream::confirmed(&mut receive).await?;
     }
     Ok(())
 }

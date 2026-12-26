@@ -14,7 +14,11 @@ use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::{
     cli::{render_error, render_json},
-    cli_control, control,
+    cli_control,
+    control::{
+        self,
+        tunnel_stream::{self, Sent},
+    },
     ids::NodeId,
     record::ServiceName,
     transport, tunnel_policy,
@@ -84,17 +88,30 @@ pub async fn serve(
             let Ok(mut tunnel) = tokio::net::UnixStream::from_std(stream) else {
                 return;
             };
-            let mut client = client;
-            if let Err(cut) = relay(&mut client, &mut tunnel, framed).await
-                && cut.kind() == std::io::ErrorKind::ConnectionAborted
-            {
-                // The client reads a reset, not an end, so a short answer is
-                // never taken for a whole one.
-                let _reset = client.set_zero_linger();
-            }
+            let mut client = Client {
+                stream: client,
+                ended: false,
+            };
+            let _ended = relay(&mut client, &mut tunnel, framed).await;
         });
     }
     connections.shutdown().await;
+}
+
+/// A forwarded client. Unless its reply was ended, it reads a reset when it
+/// is dropped, however that came about: a cut tunnel, an error, or `forward`
+/// itself stopping. So a short answer is never taken for a whole one.
+struct Client {
+    stream: tokio::net::TcpStream,
+    ended: bool,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if !self.ended {
+            let _reset = self.stream.set_zero_linger();
+        }
+    }
 }
 
 /// Carries one forwarded connection both ways until each side has ended.
@@ -105,36 +122,48 @@ pub async fn serve(
 /// confirm that everything the client sent was acknowledged. When the client
 /// had already finished, its end of the reply waits for that confirmation, so
 /// a client that is reset instead can tell.
-async fn relay(
-    client: &mut tokio::net::TcpStream,
-    tunnel: &mut tokio::net::UnixStream,
-    framed: bool,
-) -> std::io::Result<()> {
+async fn relay(client: &mut Client, tunnel: &mut tokio::net::UnixStream, framed: bool) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
-    let (mut from_client, mut to_client) = client.split();
-    let (mut from_peer, mut to_peer) = tunnel.split();
-    let sending = async {
-        tokio::io::copy(&mut from_client, &mut to_peer).await?;
-        to_peer.shutdown().await
-    };
+    let Client { stream, ended } = client;
+    let (from_client, mut to_client) = stream.split();
+    let (mut from_peer, to_peer) = tunnel.split();
+    let sending = tunnel_stream::send(from_client, to_peer);
     tokio::pin!(sending);
-    let client_ended = {
-        let reply = control::tunnel_stream::deliver_unended(&mut from_peer, &mut to_client, framed);
+    let sent = {
+        let reply = tunnel_stream::deliver_unended(&mut from_peer, &mut to_client, framed);
         tokio::pin!(reply);
         tokio::select! {
-            result = &mut sending => { result?; reply.await?; true }
-            result = &mut reply => { result?; false }
+            sent = &mut sending => {
+                let sent = sent?;
+                // The reply decides whether it was cut short, even when the
+                // service closed the tunnel under the client first.
+                reply.await?;
+                Some(sent)
+            }
+            result = &mut reply => { result?; None }
         }
     };
-    if !client_ended {
-        to_client.shutdown().await?;
-        sending.await?;
-    }
-    if framed {
-        control::tunnel_stream::confirmed(&mut from_peer).await?;
-    }
-    if client_ended {
-        to_client.shutdown().await?;
+    match sent {
+        Some(Sent::Finished) => {
+            if framed {
+                tunnel_stream::confirmed(&mut from_peer).await?;
+            }
+            to_client.shutdown().await?;
+            *ended = true;
+        }
+        Some(Sent::TunnelClosed) if !framed => {
+            // An unframed reply cannot say whether it was whole.
+            return Err(tunnel_stream::closed_before_the_caller_finished());
+        }
+        still_sending => {
+            // The reply is whole, so the client gets its end now.
+            to_client.shutdown().await?;
+            *ended = true;
+            if still_sending.is_none() && sending.await? == Sent::Finished && framed {
+                // The client may still be there to learn of a failed upload.
+                *ended = tunnel_stream::confirmed(&mut from_peer).await.is_ok();
+            }
+        }
     }
     Ok(())
 }

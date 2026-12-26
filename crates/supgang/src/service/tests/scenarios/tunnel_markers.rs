@@ -511,3 +511,99 @@ fn a_caller_that_leaves_mid_reply_is_recorded_as_a_cut_and_frees_its_slot() -> R
     assert!(sent.starts_with("stopped"), "the server sent everything: {sent}");
     Ok(())
 }
+
+/// Cuts a tunnel by a block while most of a large reply is unread, and then
+/// writes once more, so the caller's side meets the closed tunnel first. The
+/// failed write must not hide that the reply was cut.
+fn cut_under_a_sender(world: &World, writer: &mut dyn std::io::Write) -> Result<(), Error> {
+    let (solis, laptop) = (world.fleet.computer(SOLIS)?, world.fleet.computer(LAPTOP)?);
+    thread::sleep(Duration::from_secs(1));
+    request(
+        &solis.path,
+        ControlRequest::Block {
+            target: laptop.node,
+            blocked: true,
+            lost: crate::settings::LostLimits::Refuse,
+        },
+    )?;
+    freed(laptop)?;
+    writer.write_all(b"more")?;
+    thread::sleep(Duration::from_millis(500));
+    Ok(())
+}
+
+#[test]
+fn forward_resets_a_client_that_was_still_sending_when_its_reply_was_cut() -> Result<(), Error> {
+    let world = world(0x0125_2051)?;
+    let (solis, laptop) = (world.fleet.computer(SOLIS)?, world.fleet.computer(LAPTOP)?);
+    let (served, _go) = expose(solis, Server::Streams)?;
+    let (address, stop) = forwarding(laptop, solis.node)?;
+    let mut client = std::net::TcpStream::connect(address)?;
+    client.set_read_timeout(Some(Duration::from_secs(30)))?;
+    client.write_all(b"request")?;
+    cut_under_a_sender(&world, &mut client)?;
+    let mut received = Vec::new();
+    let ended = client.read_to_end(&mut received);
+    stop();
+    assert!(received.len() < UPLOAD, "the reply was not cut");
+    assert_eq!(
+        ended.map_err(|error| error.kind()).err(),
+        Some(std::io::ErrorKind::ConnectionReset),
+        "a reply cut after {} of {UPLOAD} bytes read as a clean end",
+        received.len()
+    );
+    let _server = served.join();
+    Ok(())
+}
+
+#[test]
+fn connect_exits_75_when_its_reply_was_cut_while_stdin_was_open() -> Result<(), Error> {
+    let world = world(0x0125_2052)?;
+    let (solis, laptop) = (world.fleet.computer(SOLIS)?, world.fleet.computer(LAPTOP)?);
+    let (served, _go) = expose(solis, Server::Streams)?;
+    let (stdin, mut input) = UnixStream::pair()?;
+    let (stdout, mut output) = UnixStream::pair()?;
+    let bridge = connect_bridge(laptop, solis.node, stdin, stdout)?;
+    input.write_all(b"request")?;
+    cut_under_a_sender(&world, &mut input)?;
+    output.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut received = Vec::new();
+    output.read_to_end(&mut received)?;
+    assert!(received.len() < UPLOAD, "the reply was not cut");
+    let failure = bridge
+        .join()
+        .map_err(|_| "bridge panicked")?
+        .err()
+        .ok_or("connect exited 0 for a cut reply")?;
+    let reported = crate::cli_tunnel::bridge_failure(&failure);
+    assert_eq!(reported.message, crate::control::tunnel_stream::TUNNEL_INTERRUPTED);
+    assert_eq!(
+        crate::cli_tunnel::connect_failure_code(&reported),
+        std::process::ExitCode::from(75)
+    );
+    let _server = served.join();
+    Ok(())
+}
+
+#[test]
+fn stopping_forward_in_the_middle_of_a_reply_resets_its_client() -> Result<(), Error> {
+    let world = world(0x0125_2053)?;
+    let (solis, laptop) = (world.fleet.computer(SOLIS)?, world.fleet.computer(LAPTOP)?);
+    let (served, _go) = expose(solis, Server::Streams)?;
+    let (address, stop) = forwarding(laptop, solis.node)?;
+    let mut client = std::net::TcpStream::connect(address)?;
+    client.set_read_timeout(Some(Duration::from_secs(30)))?;
+    client.write_all(b"request")?;
+    thread::sleep(Duration::from_secs(1));
+    stop();
+    let mut received = Vec::new();
+    let ended = client.read_to_end(&mut received);
+    assert!(received.len() < UPLOAD, "the reply was not cut");
+    assert_eq!(
+        ended.map_err(|error| error.kind()).err(),
+        Some(std::io::ErrorKind::ConnectionReset),
+        "a reply cut by stopping forward read as a clean end"
+    );
+    let _server = served.join();
+    Ok(())
+}
