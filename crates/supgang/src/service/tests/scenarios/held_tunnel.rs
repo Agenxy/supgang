@@ -46,6 +46,9 @@ enum Ending {
     Cut(String),
     /// A clean end with the wrong length or hash: the failure #125 is about.
     Incomplete { received: usize },
+    /// The caller was told its upload was whole, but the target did not get
+    /// all of it: the same failure, seen from the caller.
+    ToldWhole { target: String },
 }
 
 fn runs() -> usize {
@@ -94,7 +97,14 @@ fn expose_target(computer: &Computer, flow: Flow, reply: Vec<u8>) -> Result<Targ
                 stream
                     .shutdown(std::net::Shutdown::Write)
                     .map_err(|error| error.to_string())?;
-                stream.read_to_end(&mut received).map_err(|error| error.to_string())?;
+                let mut chunk = vec![0; 16 * 1024];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(count) => received.extend_from_slice(chunk.get(..count).unwrap_or_default()),
+                        Err(error) => return Err(format!("{error} after {} bytes", received.len())),
+                    }
+                }
             }
         }
         Ok(received)
@@ -181,8 +191,11 @@ fn transfer(seed: u64, flow: Flow, size: usize) -> Result<(Ending, Option<String
                 (Err(error), _) => Ending::Cut(error.to_string()),
                 // The caller was told it finished, but the target did not
                 // get everything: the silent loss.
-                (Ok(_), Ending::Cut(_)) => Ending::Incomplete { received: 0 },
-                (Ok(_), incomplete) => incomplete,
+                (Ok(_), Ending::Cut(target)) => Ending::ToldWhole { target },
+                (Ok(_), Ending::Incomplete { received }) => Ending::ToldWhole {
+                    target: format!("clean end after {received} bytes"),
+                },
+                (Ok(_), told) => told,
             }
         }
     };
