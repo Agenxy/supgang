@@ -4,6 +4,20 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- `peers`, `fleet`, `status`, `doctor` and the MCP `fleet` tool point out a member this computer
+  has heard nothing from for longer than a limit: no authenticated session and no newer, unexpired
+  record signed by that member. The running service counts only its own running time in which this
+  computer had a network address, so a computer that was stopped, asleep or just started does not
+  report everyone at once, and changing the clock changes no count. The text says how long nothing
+  was heard, never that a member is online or offline. The limit is twice the 6-hour record
+  lifetime, 12 hours, unless `supgang config silence --after-hours N` (1 to 720) sets one for the
+  fleet or, with `--member`, for one member; `--default` removes it. Members tagged `away` or
+  `occasional`, blocked members and revoked members are never pointed out. JSON adds `silence` to
+  each peer row, `silent_members` to `status` and the `silent-members` doctor check; no existing
+  field changes. Nothing new is sent between computers. The counts and limits are kept in their own
+  files, `member-silence.json` and `silence-limits.json`, which older releases never read: an older
+  release starts with them in place and shows nothing about silence.
+
 - `supgang expose NAME PORT --only MEMBER` limits one exposure to named members, with `--unix` and
   `--identity-preamble` as before. `--only` takes the usual selectors, may be repeated up to 16
   times, and is resolved when the command runs; unknown, ambiguous and revoked members are refused.

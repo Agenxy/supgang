@@ -39,6 +39,28 @@ pub struct PeerRow {
     /// Release identity reported on the live authenticated session (or compiled locally).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<crate::release::ReleaseInfo>,
+    /// How long this computer has heard nothing from the member, counted only
+    /// while its own service ran. Absent before anything was counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silence: Option<PeerSilence>,
+}
+
+/// How long nothing was heard from a member, and whether that passes the
+/// owner's limit. Says nothing about whether the member is on or off.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PeerSilence {
+    /// Seconds of this computer's service running time, with a network
+    /// address, in which neither a session nor a newer record signed by the
+    /// member arrived.
+    pub unheard_seconds: u64,
+    /// The owner's limit for this member, in seconds.
+    pub silent_after_seconds: u64,
+    /// Whether `unheard_seconds` passed the limit and the member is not exempt.
+    pub silent: bool,
+    /// Why the member is never flagged: blocked here, or tagged `away` or
+    /// `occasional`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exempt: Option<String>,
 }
 
 /// The actual socket used by an authenticated connection at the time of the read.

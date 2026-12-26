@@ -268,6 +268,7 @@ pub(super) fn run(
         checks.push(peer_endpoint_check(state_directory, peer));
     }
     checks.push(limit_files_check(state_directory));
+    checks.push(silence_check(state_directory));
     checks.push(DoctorCheck {
         id: "key-provider",
         status: "warning",
@@ -370,6 +371,63 @@ fn limit_files_check(state_directory: &std::path::Path) -> DoctorCheck {
         } else {
             warnings.join("; ")
         },
+    }
+}
+
+/// Members heard from by nobody here for longer than the owner's limit,
+/// counted only while this computer's service ran. A warning, never an error:
+/// it says how long nothing was heard, not whether a member is up.
+fn silence_check(state_directory: &std::path::Path) -> DoctorCheck {
+    use crate::member_silence;
+    let check = |status, detail: String| DoctorCheck {
+        id: "silent-members",
+        status,
+        detail,
+    };
+    let counted = member_silence::load_ledger(state_directory);
+    let problems = [
+        counted.as_ref().err().cloned(),
+        member_silence::load_limits(state_directory).err(),
+    ];
+    let problems = problems.into_iter().flatten().collect::<Vec<_>>();
+    if !problems.is_empty() {
+        return check("warning", problems.join("; "));
+    }
+    if !matches!(counted, Ok(Some(_))) {
+        return check(
+            "ok",
+            "nothing counted yet; the service counts how long each member is unheard while it runs".to_owned(),
+        );
+    }
+    let peers = match crate::cli_control::peers_snapshot(state_directory) {
+        Ok(peers) => peers,
+        Err(failure) => return check("warning", format!("the fleet could not be read: {}", failure.message)),
+    };
+    let silent = member_silence::silent(&peers)
+        .into_iter()
+        .map(|row| {
+            let unheard = row.silence.as_ref().map_or(0, |silence| silence.unheard_seconds);
+            format!(
+                "{} ({})",
+                row.gang_name.as_deref().unwrap_or(&row.name),
+                member_silence::human_duration(unheard)
+            )
+        })
+        .collect::<Vec<_>>();
+    if silent.is_empty() {
+        check(
+            "ok",
+            "no member is past its silence limit, counting only while this computer's service ran".to_owned(),
+        )
+    } else {
+        check(
+            "warning",
+            format!(
+                "nothing heard for longer than their limit, while this computer's service ran: {}; tag a member \
+                 away or occasional, or change its limit with supgang config silence",
+                silent.join(", ")
+            ),
+        )
     }
 }
 

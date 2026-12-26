@@ -4,7 +4,7 @@
 # dependencies = []
 # ///
 """Prove that an older release refuses to start while an owner limit is set,
-and ignores a service hold marker. GPL-3.0-or-later.
+and ignores a service hold marker and the silence counts and limits. GPL-3.0-or-later.
 
 Runs the older binary on a throwaway identity in a temporary directory, with a
 settings file or tunnel policy that the newer binary wrote. The runs without a
@@ -216,6 +216,7 @@ def prove(root: Path, old: Path, new: Path, checks: str) -> None:
         prove_settings(owner)
     prove_hold_ignored(owner, old, new)
     prove_exposure_limit(owner)
+    prove_silence_ignored(owner)
 
 
 def prove_settings(owner: Owner) -> None:
@@ -281,6 +282,29 @@ def prove_exposure_limit(owner: Owner) -> None:
     if "web" in (owner.state / "tunnels.json").read_text(encoding="utf-8"):
         raise Failure("the older service saved the exposure without its limit")
     print("ok: the older service saved nothing", flush=True)
+
+
+def prove_silence_ignored(owner: Owner) -> None:
+    """The silence counts and limits are local display state in files of their
+    own: an older release must start with them and not read them."""
+    old, new = owner.old, owner.new
+    member = json.loads(owner.command(new, "peers"))["peers"][0]["node_id"]
+    owner.command(new, "config", "silence", "--after-hours", "24")
+    owner.command(new, "config", "silence", "--after-hours", "48", "--member", member)
+    with owner.serving(new):
+        pass
+    for name in ("member-silence.json", "silence-limits.json"):
+        if not (owner.state / name).is_file():
+            raise Failure(f"this release did not save {name}")
+    owner.must_start("with saved silence counts and limits")
+    peers = json.loads(owner.command(old, "peers"))
+    if any("silence" in row for row in peers["peers"]):
+        raise Failure(f"the older release reported silence: {peers}")
+    print("ok: with saved silence counts and limits: the older release's peers are unchanged", flush=True)
+    silence = json.loads(owner.command(new, "peers"))["peers"][0].get("silence", {})
+    if silence.get("silent_after_seconds") != 48 * 3600:
+        raise Failure(f"this release did not read the limits it saved: {silence}")
+    print("ok: with saved silence counts and limits: this release reports them", flush=True)
 
 
 def main() -> int:

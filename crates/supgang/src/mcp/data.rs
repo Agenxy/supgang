@@ -42,10 +42,15 @@ pub(super) fn fleet_data(state_directory: &Path) -> Result<cli_peer::PeersOutput
         Ok(Some(ControlReply::Peers { value })) => Ok(value),
         Ok(Some(ControlReply::Error { message, .. })) => Err(message),
         Ok(Some(_)) => Err("Supgang's local service returned an unexpected response".to_owned()),
-        Ok(None) => return cli_peer::peers_read_only(state_directory),
+        Ok(None) => {
+            let mut fleet = cli_peer::peers_read_only(state_directory)?;
+            crate::member_silence::apply(state_directory, &mut fleet);
+            return Ok(fleet);
+        }
         Err(error) => Err(error.to_string()),
     }?;
     cli_peer::apply_tags(state_directory, &mut fleet)?;
+    crate::member_silence::apply(state_directory, &mut fleet);
     cli_peer::apply_gang_names(&cli_peer::gang_name_book(state_directory)?, &mut fleet);
     Ok(fleet)
 }

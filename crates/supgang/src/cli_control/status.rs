@@ -8,6 +8,7 @@ use crate::{
     VERSION,
     cli::{render_error, render_json},
     control::{self, ControlReply, ControlRequest, ControlStatus},
+    member_silence::human_duration,
     platform_service::local_health::{self, LocalService},
     state,
 };
@@ -54,12 +55,48 @@ struct StatusOutput {
     /// What the background-service manager says, the owner's local hold, and
     /// the command that starts a stopped service.
     local_service: LocalService,
+    /// Members this computer has heard nothing from for longer than the
+    /// owner's limit, counted only while its service ran.
+    silent_members: Vec<SilentMember>,
+}
+
+/// A member past its silence limit. Says how long nothing was heard, never
+/// whether the member is on or off.
+#[derive(Debug, Serialize)]
+struct SilentMember {
+    name: String,
+    node_id: String,
+    unheard_seconds: u64,
+    silent_after_seconds: u64,
+}
+
+/// The silent members, or none when the fleet cannot be read: status reports
+/// that failure elsewhere, and silence is never worth failing for.
+fn silent_members(state_directory: &Path) -> Vec<SilentMember> {
+    let Ok(peers) = super::peers_snapshot(state_directory) else {
+        return Vec::new();
+    };
+    crate::member_silence::silent(&peers)
+        .into_iter()
+        .filter_map(|row| {
+            let silence = row.silence.as_ref()?;
+            Some(SilentMember {
+                name: row.gang_name.as_deref().unwrap_or(&row.name).to_owned(),
+                node_id: row.node_id.clone(),
+                unheard_seconds: silence.unheard_seconds,
+                silent_after_seconds: silence.silent_after_seconds,
+            })
+        })
+        .collect()
 }
 
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
     let setting = crate::settings::load_or_explain(state_directory).map(crate::settings::Settings::remote_signing);
     let blocks = crate::member_block::load(state_directory);
-    let warnings = crate::settings::limit_file_warnings(state_directory);
+    let warnings = (
+        crate::settings::limit_file_warnings(state_directory),
+        silent_members(state_directory),
+    );
     match control::request(state_directory, ControlRequest::Status) {
         Ok(Some(ControlReply::Status { value })) => {
             return render_status(
@@ -122,12 +159,12 @@ enum RuntimeView<'a> {
 }
 
 /// `who` is the computer's name, hive and node; `limit_warnings` what
-/// [`crate::settings::limit_file_warnings`] says, and `local_service` what
-/// [`local_health::check`] found.
+/// [`crate::settings::limit_file_warnings`] says, with the silent members,
+/// and `local_service` what [`local_health::check`] found.
 fn render_status(
     (name, hive_id, node_id): (&str, &str, &str),
     view: RuntimeView<'_>,
-    (limit_warnings, local_service): (Vec<String>, LocalService),
+    ((limit_warnings, silent_members), local_service): ((Vec<String>, Vec<SilentMember>), LocalService),
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
@@ -170,6 +207,7 @@ fn render_status(
         tunnel_log: runtime.and_then(|value| value.tunnel_log.clone()),
         limited_exposures: runtime.map_or_else(Vec::new, |value| value.limited_exposures.clone()),
         local_service,
+        silent_members,
     };
     if json {
         render_json(&result, output, error)
@@ -290,6 +328,18 @@ fn render_access(result: &StatusOutput, output: &mut dyn Write) -> std::io::Resu
             output,
             "Limited to named members: {} (supgang exposures)",
             result.limited_exposures.join(", ")
+        )?;
+    }
+    if !result.silent_members.is_empty() {
+        let names = result
+            .silent_members
+            .iter()
+            .map(|member| format!("{} ({})", member.name, human_duration(member.unheard_seconds)))
+            .collect::<Vec<_>>();
+        writeln!(
+            output,
+            "Nothing heard for longer than their limit, while this computer's service ran: {} (supgang peers)",
+            names.join(", ")
         )?;
     }
     for problem in &result.limit_problems {

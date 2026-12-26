@@ -1,0 +1,234 @@
+//! Counts, for each member, the service's own running time in which nothing
+//! was heard from it (#120), and saves the counts for local status commands.
+//!
+//! Time is measured with the monotonic clock between turns of the service
+//! loop, which wakes at least once a second. A turn adds at most
+//! [`MAX_STEP`], so a loop that stalled, or a clock that kept counting through
+//! sleep, adds no more than that; the monotonic clocks Supgang runs on do not
+//! advance while the computer sleeps. Nothing is added while this computer has
+//! no network address but loopback, while the member is blocked here, or
+//! before the first turn: a service that just started, or came back after
+//! being stopped, resumes the saved counts without adding the time it was
+//! away. The time of day is used only to tell whether a newer record from the
+//! member is still unexpired, so changing the clock changes no count.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use tokio::time::Instant;
+
+use super::{active::ActiveConnection, blocks::Blocks};
+use crate::{
+    ids::NodeId,
+    member_silence::{self, Ledger, Unheard},
+    network::InterfaceNetwork,
+    peer_directory::PeerDirectory,
+    state::MAX_HIVE_MEMBERS,
+};
+
+/// Most one turn of the loop adds to a count.
+pub(super) const MAX_STEP: Duration = Duration::from_secs(10);
+/// How often changed counts are saved: a status command may show a count up
+/// to this much behind.
+#[cfg(not(test))]
+const SAVE_INTERVAL: Duration = Duration::from_mins(5);
+#[cfg(test)]
+const SAVE_INTERVAL: Duration = Duration::from_secs(1);
+/// How soon a member heard again after silence is saved.
+#[cfg(not(test))]
+const PROMPT_SAVE: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const PROMPT_SAVE: Duration = Duration::ZERO;
+
+/// One member as the loop sees it in one turn.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Member {
+    pub node: NodeId,
+    pub generation: u64,
+    pub sequence: u64,
+    /// The member's current record has not expired.
+    pub fresh: bool,
+    /// An authenticated session with the member is open.
+    pub connected: bool,
+    pub blocked: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Count {
+    unheard: Duration,
+    generation: u64,
+    sequence: u64,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct UnheardWatch {
+    /// Where the counts are saved, also when the service stops; none in tests
+    /// of the counting alone.
+    state_directory: Option<PathBuf>,
+    counts: BTreeMap<NodeId, Count>,
+    last_turn: Option<Instant>,
+    saved_at: Option<Instant>,
+    changed: bool,
+    /// A member was heard again after a count that was saved; say so soon.
+    heard_again: bool,
+}
+
+impl UnheardWatch {
+    /// Resumes the saved counts; starts from none if they are missing or
+    /// unusable, which never stops the service.
+    pub(super) fn load(state_directory: &Path) -> Self {
+        let ledger = member_silence::load_ledger(state_directory)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let mut watch = Self::from_ledger(&ledger);
+        watch.state_directory = Some(state_directory.to_path_buf());
+        watch
+    }
+
+    pub(super) fn from_ledger(ledger: &Ledger) -> Self {
+        let counts = ledger
+            .members
+            .iter()
+            .take(MAX_HIVE_MEMBERS)
+            .map(|(node, unheard)| {
+                let count = Count {
+                    unheard: Duration::from_secs(unheard.seconds),
+                    generation: unheard.generation,
+                    sequence: unheard.sequence,
+                };
+                (*node, count)
+            })
+            .collect();
+        let mut watch = Self::default();
+        watch.counts = counts;
+        watch
+    }
+
+    /// One turn of the service loop: counts, then saves if it is time.
+    pub(super) fn observe_service(
+        &mut self,
+        (active, directory, networks): (&BTreeMap<NodeId, ActiveConnection>, &PeerDirectory, &[InterfaceNetwork]),
+        blocks: &Blocks,
+        now: Instant,
+    ) {
+        // Without a time of day no record counts as fresh; sessions still do.
+        let unix = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let members = directory
+            .entries()
+            .iter()
+            .filter(|(node, _entry)| !directory.is_revoked(node))
+            .map(|(node, entry)| {
+                let record = &entry.current().endpoint.record;
+                Member {
+                    node: *node,
+                    generation: record.generation,
+                    sequence: record.sequence,
+                    fresh: unix < record.expires_at,
+                    connected: active.contains_key(node),
+                    blocked: blocks.contains(node),
+                }
+            });
+        let networked = networks.iter().any(|network| !network.address().is_loopback());
+        self.observe(now, networked, members);
+        if self.save_due(now) {
+            self.save(now);
+        }
+    }
+
+    /// Counts one turn. `networked` is whether this computer has an address
+    /// a member could reach it at.
+    pub(super) fn observe(&mut self, now: Instant, networked: bool, members: impl Iterator<Item = Member>) {
+        let step = self
+            .last_turn
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last).min(MAX_STEP));
+        self.last_turn = Some(now);
+        let step = if networked { step } else { Duration::ZERO };
+        let mut present = BTreeSet::new();
+        for member in members.take(MAX_HIVE_MEMBERS) {
+            present.insert(member.node);
+            let count = self.counts.entry(member.node).or_insert_with(|| {
+                self.changed = true;
+                Count {
+                    unheard: Duration::ZERO,
+                    generation: member.generation,
+                    sequence: member.sequence,
+                }
+            });
+            let newer = (member.generation, member.sequence) > (count.generation, count.sequence);
+            if newer {
+                count.generation = member.generation;
+                count.sequence = member.sequence;
+                self.changed = true;
+            }
+            if member.connected || (newer && member.fresh) {
+                if count.unheard >= Duration::from_secs(1) {
+                    self.heard_again = true;
+                    self.changed = true;
+                }
+                count.unheard = Duration::ZERO;
+            } else if !member.blocked && !step.is_zero() {
+                count.unheard = count.unheard.saturating_add(step);
+                self.changed = true;
+            }
+        }
+        let before = self.counts.len();
+        self.counts.retain(|node, _count| present.contains(node));
+        self.changed |= self.counts.len() != before;
+    }
+
+    fn save_due(&self, now: Instant) -> bool {
+        let wait = if self.heard_again { PROMPT_SAVE } else { SAVE_INTERVAL };
+        self.changed
+            && self
+                .saved_at
+                .is_none_or(|saved| now.saturating_duration_since(saved) >= wait)
+    }
+
+    /// Saves the counts now. A failed save is retried at the next interval;
+    /// only local status commands read the file.
+    fn save(&mut self, now: Instant) {
+        self.saved_at = Some(now);
+        let Some(state_directory) = &self.state_directory else {
+            return;
+        };
+        if member_silence::save_ledger(state_directory, &self.ledger()).is_ok() {
+            self.changed = false;
+            self.heard_again = false;
+        }
+    }
+
+    pub(super) fn ledger(&self) -> Ledger {
+        Ledger {
+            members: self
+                .counts
+                .iter()
+                .map(|(node, count)| {
+                    let unheard = Unheard {
+                        seconds: count.unheard.as_secs(),
+                        generation: count.generation,
+                        sequence: count.sequence,
+                    };
+                    (*node, unheard)
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The service saves what it counted when it stops, however it stops.
+impl Drop for UnheardWatch {
+    fn drop(&mut self) {
+        if self.changed {
+            self.save(Instant::now());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
