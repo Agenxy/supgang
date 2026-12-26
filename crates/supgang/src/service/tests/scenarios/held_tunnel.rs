@@ -181,21 +181,21 @@ fn transfer(seed: u64, flow: Flow, size: usize) -> Result<(Ending, Option<String
             held.write_all(&data)?;
             held.shutdown(std::net::Shutdown::Write)?;
             let mut reply = Vec::new();
-            // The caller must learn the outcome: a clean end here says the
-            // whole upload arrived.
-            let caller = held.read_to_end(&mut reply);
+            // The caller must learn the outcome: the reply's end and then the
+            // confirmation say the whole upload arrived.
+            let caller = held.read_to_end(&mut reply).and_then(|_| held.confirm_upload());
             let arrived = target.join().map_err(|_| "target panicked")?;
             let expected = [b"held".as_slice(), &data].concat();
             match (caller, judge(arrived, &expected)) {
-                (Ok(_), Ending::Whole) => Ending::Whole,
+                (Ok(()), Ending::Whole) => Ending::Whole,
                 (Err(error), _) => Ending::Cut(error.to_string()),
                 // The caller was told it finished, but the target did not
                 // get everything: the silent loss.
-                (Ok(_), Ending::Cut(target)) => Ending::ToldWhole { target },
-                (Ok(_), Ending::Incomplete { received }) => Ending::ToldWhole {
+                (Ok(()), Ending::Cut(target)) => Ending::ToldWhole { target },
+                (Ok(()), Ending::Incomplete { received }) => Ending::ToldWhole {
                     target: format!("clean end after {received} bytes"),
                 },
-                (Ok(_), told) => told,
+                (Ok(()), told) => told,
             }
         }
     };
@@ -236,7 +236,7 @@ fn every_run_is_whole(flow: Flow) -> Result<(), Error> {
 }
 
 /// Every tunnel this computer holds right now, whatever its peer.
-fn active_tunnels(computer: &Computer) -> Result<Option<usize>, Error> {
+pub(super) fn active_tunnels(computer: &Computer) -> Result<Option<usize>, Error> {
     match super::super::sim_harness::request(&computer.path, crate::control::ControlRequest::Exposures)? {
         Some(crate::control::ControlReply::Exposures { value }) => Ok(value.limits.active_tunnels),
         other => Err(format!("no exposures reply: {other:?}").into()),
@@ -257,7 +257,7 @@ fn a_tunnel_held_across_a_replacement_delivers_a_large_upload_whole() -> Result<
 /// beyond the acknowledgement limit, and the tunnel ends as a cut: recorded
 /// so, and an error for the caller. When the target's end waits, the caller
 /// learns of the cut by the stream reset once the path works again; when
-/// the caller's own end waits, it never receives the end frame.
+/// the caller's own end waits, it never receives the upload's confirmation.
 #[test]
 fn a_peer_that_stops_acknowledging_a_reply_gets_a_cut_not_a_clean_end() -> Result<(), Error> {
     stops_acknowledging(Flow::TargetToCaller)
@@ -330,6 +330,12 @@ fn stops_acknowledging(flow: Flow) -> Result<(), Error> {
         tunnel.shutdown(std::net::Shutdown::Write)?;
     }
     target_ready.recv_timeout(Duration::from_secs(20))?;
+    let mut received = Vec::new();
+    if matches!(flow, Flow::CallerToTarget) {
+        // The target ended its reply at once; that end arrives whole before
+        // the target goes silent, so only the upload is left unconfirmed.
+        tunnel.read_to_end(&mut received)?;
+    }
     // Nothing the silent computer sends, acknowledgements included, arrives.
     world.network.set_host_family_silent(quiet.host, IpFamily::V4, true)?;
     world.network.set_host_family_silent(quiet.host, IpFamily::V6, true)?;
@@ -355,13 +361,25 @@ fn stops_acknowledging(flow: Flow) -> Result<(), Error> {
     );
     world.network.set_host_family_silent(quiet.host, IpFamily::V4, false)?;
     world.network.set_host_family_silent(quiet.host, IpFamily::V6, false)?;
-    let mut received = Vec::new();
-    let read = tunnel.read_to_end(&mut received);
-    assert!(
-        read.is_err(),
-        "the caller saw a clean end ({} bytes back) of a transfer the peer never acknowledged",
-        received.len()
-    );
+    match flow {
+        Flow::TargetToCaller => {
+            let read = tunnel.read_to_end(&mut received);
+            assert!(
+                read.is_err(),
+                "the caller saw a clean end ({} bytes back) of a reply the peer never acknowledged",
+                received.len()
+            );
+        }
+        Flow::CallerToTarget => {
+            let confirmed = tunnel.confirm_upload();
+            assert!(
+                confirmed
+                    .as_ref()
+                    .is_err_and(crate::control::tunnel_stream::is_unconfirmed),
+                "the caller was told an upload the peer never acknowledged arrived: {confirmed:?}"
+            );
+        }
+    }
     let cut = eventually(Duration::from_secs(10), || {
         let records = crate::tunnel_log::read(&waiter.path)?.records;
         Ok(records

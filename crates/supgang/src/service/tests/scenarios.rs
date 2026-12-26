@@ -296,6 +296,7 @@ mod lan_path_recovery;
 mod lan_path_triggers;
 mod moved;
 mod same_subnet;
+mod tunnel_markers;
 mod tunnel_setup;
 
 /// A refused tunnel says which limit or state refused it and what to do, so

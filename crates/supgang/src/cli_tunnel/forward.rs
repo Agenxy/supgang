@@ -98,19 +98,44 @@ pub async fn serve(
 }
 
 /// Carries one forwarded connection both ways until each side has ended.
+///
+/// A reply that ends while the client is still sending is ended to the client
+/// at once, since a client that waits for that end before it finishes would
+/// otherwise wait forever. A framed tunnel then waits for the service to
+/// confirm that everything the client sent was acknowledged. When the client
+/// had already finished, its end of the reply waits for that confirmation, so
+/// a client that is reset instead can tell.
 async fn relay(
     client: &mut tokio::net::TcpStream,
     tunnel: &mut tokio::net::UnixStream,
     framed: bool,
 ) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
-    let (mut from_client, to_client) = client.split();
-    let (from_peer, mut to_peer) = tunnel.split();
+    let (mut from_client, mut to_client) = client.split();
+    let (mut from_peer, mut to_peer) = tunnel.split();
     let sending = async {
         tokio::io::copy(&mut from_client, &mut to_peer).await?;
         to_peer.shutdown().await
     };
-    tokio::try_join!(sending, control::tunnel_stream::deliver(from_peer, to_client, framed))?;
+    tokio::pin!(sending);
+    let client_ended = {
+        let reply = control::tunnel_stream::deliver_unended(&mut from_peer, &mut to_client, framed);
+        tokio::pin!(reply);
+        tokio::select! {
+            result = &mut sending => { result?; reply.await?; true }
+            result = &mut reply => { result?; false }
+        }
+    };
+    if !client_ended {
+        to_client.shutdown().await?;
+        sending.await?;
+    }
+    if framed {
+        control::tunnel_stream::confirmed(&mut from_peer).await?;
+    }
+    if client_ended {
+        to_client.shutdown().await?;
+    }
     Ok(())
 }
 

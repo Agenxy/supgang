@@ -75,11 +75,18 @@ The owner-only control socket already provides the stream endpoint other local t
 - **Framed peer bytes.** The request byte `0x1d` in place of `0x07` asks for the same stream, but
   with the peer's bytes framed so that the caller can tell a whole answer from one cut short. The
   caller still writes raw bytes and half-closes as before. After `connected`, the service sends
-  frames of a 4-byte big-endian length from 1 to 16384, then that many bytes. A frame of length 0
-  means the whole exchange ended cleanly: the peer finished, and it acknowledged every byte the
-  caller sent. An end of stream before that frame means the tunnel ended
-  abnormally: the session, the peer or a policy change cut it short, and what arrived may be
-  incomplete. A service that predates framing answers `0x1d` with the uncoded error
+  frames of a 4-byte big-endian length from 1 to 16384, then that many bytes. The first frame of
+  length 0 means the peer finished its reply and all of it arrived; the service sends it as soon as
+  that is true, whatever the caller is still doing. A second frame of length 0 means that every
+  byte the caller sent, through its half-close, was acknowledged by the other computer's Supgang.
+  That proves the other computer's Supgang received the bytes, not that the program behind it read
+  them. An end of stream before the first marker means the tunnel ended abnormally: the session,
+  the peer or a policy change cut it short, and what arrived may be incomplete. An end of stream
+  between the two means the reply is whole but the caller's bytes are not confirmed: the far side
+  stopped reading them, or the tunnel was cut before they were acknowledged. `connect` exits 0 only
+  with both markers once its stdin has ended, and 75 without the second; if the reply ends while
+  its stdin is still open it exits at once, which confirms only the reply. `forward` resets a
+  client that had finished sending when the second marker does not come. A service that predates framing answers `0x1d` with the uncoded error
   `local control request is invalid`; a caller may then fall back to `0x07`, whose abnormal end
   reads as an ordinary end of stream. `supgang connect` and `supgang forward` use `0x1d`.
 - **Bounds.** The peer must have a live authorized session; streams are admitted against the

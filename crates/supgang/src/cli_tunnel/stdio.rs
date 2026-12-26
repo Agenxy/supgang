@@ -73,11 +73,23 @@ impl Output {
 }
 
 /// Carries stdin to the tunnel and the peer's bytes to stdout. A framed
-/// tunnel cut short is an error of kind [`io::ErrorKind::ConnectionAborted`].
+/// tunnel cut short, or whose stdin was not confirmed once it ended, is an
+/// error of kind [`io::ErrorKind::ConnectionAborted`].
 pub(super) async fn bridge(socket: tokio::net::UnixStream, framed: bool) -> io::Result<()> {
     let input = Input::new(std::io::stdin())?;
     let output = Output::new(std::io::stdout())?;
     bridge_io(socket, input, output, framed).await
+}
+
+/// [`bridge`], over the given descriptors in place of the process's own.
+#[cfg(test)]
+pub async fn bridge_fds(
+    socket: tokio::net::UnixStream,
+    input: impl AsFd,
+    output: impl AsFd,
+    framed: bool,
+) -> io::Result<()> {
+    bridge_io(socket, Input::new(input)?, Output::new(output)?, framed).await
 }
 
 async fn bridge_io(
@@ -102,12 +114,22 @@ async fn bridge_io(
             .await?;
         }
     };
-    let incoming = crate::control::tunnel_stream::deliver(&mut receive, &mut output.pipe, framed);
-    tokio::pin!(incoming);
-    tokio::select! {
-        result = outgoing => { result?; incoming.await }
-        result = &mut incoming => result,
+    let stdin_ended = {
+        let incoming = crate::control::tunnel_stream::deliver(&mut receive, &mut output.pipe, framed);
+        tokio::pin!(incoming);
+        tokio::select! {
+            result = outgoing => { result?; incoming.await?; true }
+            result = &mut incoming => { result?; false }
+        }
+    };
+    // A reply that ends while stdin is still open ends the bridge, as a
+    // program that answers and closes expects; that confirms only the reply.
+    // Once stdin has ended, the exchange is whole only when the service also
+    // confirms that everything sent to the peer was acknowledged.
+    if framed && stdin_ended {
+        crate::control::tunnel_stream::confirmed(&mut receive).await?;
     }
+    Ok(())
 }
 
 #[cfg(test)]

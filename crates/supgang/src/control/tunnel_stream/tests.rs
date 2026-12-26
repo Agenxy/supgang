@@ -117,3 +117,68 @@ fn delivery_ends_its_writer_only_after_a_clean_end() -> Result<(), Box<dyn std::
         Ok(())
     })
 }
+
+#[test]
+fn a_second_empty_frame_confirms_the_upload_and_its_absence_does_not() -> std::io::Result<()> {
+    let mut reply = frame(b"answer");
+    reply.extend(frame(b""));
+    for (sent, confirmed) in [([reply.clone(), frame(b"")].concat(), true), (reply.clone(), false)] {
+        let mut tunnel = tunnel_reading(&sent)?;
+        let mut received = Vec::new();
+        tunnel.read_to_end(&mut received)?;
+        assert_eq!(received, b"answer", "the reply is whole either way");
+        let confirmation = tunnel.confirm_upload();
+        if confirmed {
+            confirmation?;
+        } else {
+            assert!(
+                confirmation.as_ref().is_err_and(super::is_unconfirmed),
+                "a missing confirmation read as {confirmation:?}"
+            );
+        }
+    }
+    let mut early = tunnel_reading(&reply)?;
+    assert_eq!(
+        early.confirm_upload().map_err(|error| error.kind()),
+        Err(ErrorKind::InvalidData),
+        "a confirmation was read before the reply ended"
+    );
+    let mut trailing = tunnel_reading(&[reply, frame(b"late")].concat())?;
+    trailing.read_to_end(&mut Vec::new())?;
+    assert_eq!(
+        trailing.confirm_upload().map_err(|error| error.kind()),
+        Err(ErrorKind::InvalidData)
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unconfirmed_upload_is_told_apart_from_a_cut_reply() -> Result<(), Box<dyn std::error::Error>> {
+    crate::transport::build_runtime()?.block_on(async {
+        let mut reply = frame(b"answer");
+        reply.extend(frame(b""));
+        for (sent, confirmed) in [([reply.clone(), frame(b"")].concat(), true), (reply.clone(), false)] {
+            let (mut ours, mut theirs) = tokio::net::UnixStream::pair()?;
+            tokio::io::AsyncWriteExt::write_all(&mut theirs, &sent).await?;
+            drop(theirs);
+            let (mut output, _reader) = tokio::net::UnixStream::pair()?;
+            deliver(&mut ours, &mut output, true).await?;
+            let confirmation = super::confirmed(&mut ours).await;
+            assert_eq!(confirmation.is_ok(), confirmed);
+            if !confirmed {
+                assert!(confirmation.as_ref().is_err_and(super::is_unconfirmed));
+            }
+        }
+        let cut = deliver(tunnel_cut()?, tokio::io::sink(), true).await;
+        assert!(cut.as_ref().is_err_and(|error| !super::is_unconfirmed(error)));
+        Ok(())
+    })
+}
+
+fn tunnel_cut() -> std::io::Result<tokio::net::UnixStream> {
+    let (ours, mut theirs) = UnixStream::pair()?;
+    theirs.write_all(&frame(b"part"))?;
+    drop(theirs);
+    ours.set_nonblocking(true)?;
+    tokio::net::UnixStream::from_std(ours)
+}

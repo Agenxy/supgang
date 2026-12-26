@@ -9,13 +9,23 @@ All notable project changes are recorded here.
   the replaced session, which drains until its last tunnel ends, could be closed while those bytes
   were still in flight. **Releases before the framed tunnel stream made such a reply end early and
   look complete:** the caller read an ordinary end of stream with bytes missing. Later releases
-  reported the cut, but still lost the bytes. A tunnel now keeps its slot until the peer has
-  acknowledged every byte, and only then does `supgang connect` receive the end of the exchange. A
-  slow path that keeps acknowledging is never cut for being slow. If no acknowledgement at all
-  arrives for 45 seconds (QUIC's own idle limit), the tunnel ends as a cut: its stream is reset, the
-  caller gets an error, and the tunnel record shows it closed `failed`. Any tunnel that ends without
-  finishing cleanly is now recorded that way, not as `closed`. Revocation, blocking, unexposing and
-  shutdown still end a tunnel at once. Nothing on the wire changes.
+  reported a cut reply, but still lost the bytes, and an upload cut after the server had finished
+  its reply still looked complete to the caller. A tunnel now keeps its slot until the peer has
+  acknowledged every byte. A slow path that keeps acknowledging is never cut for being slow. If no
+  acknowledgement at all arrives for 45 seconds (QUIC's own idle limit), the tunnel ends as a cut:
+  its stream is reset, the caller gets an error, and the tunnel record shows it closed `failed`.
+  Any tunnel that ends without both directions arriving whole is now recorded that way, not as
+  `closed`. Revocation, blocking, unexposing and shutdown still end a tunnel at once.
+- The framed tunnel stream now carries two end markers. The first says the peer's reply ended
+  whole, and comes as soon as it did, whatever the caller is still doing. The second says that
+  everything the caller sent, through its half-close, was acknowledged by the other computer's
+  Supgang. That proves the other computer's Supgang received the bytes, not that the program
+  behind it read them. `supgang connect` exits 0 only with both once its stdin has ended; without
+  the second it exits 75 and says the reply arrived whole but the upload was not confirmed. If the
+  reply ends while stdin is still open, `connect` exits as before, which confirms only the reply.
+  `supgang forward` resets a client that had finished sending when its upload was not confirmed.
+  Only the local stream between `connect` or `forward` and its own service changes; nothing
+  between computers does, and no released version uses the framed stream.
 - `supgang expose NAME PORT --only MEMBER` limits one exposure to named members, with `--unix` and
   `--identity-preamble` as before. `--only` takes the usual selectors, may be repeated up to 16
   times, and is resolved when the command runs; unknown, ambiguous and revoked members are refused.
