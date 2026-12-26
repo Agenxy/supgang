@@ -29,7 +29,8 @@ pub fn run(
     }
 }
 
-async fn shutdown() {
+/// Resolves when this process is interrupted or asked to terminate.
+pub async fn shutdown() {
     let termination = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
     if let Ok(mut termination) = termination {
         tokio::select! {

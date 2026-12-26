@@ -52,7 +52,9 @@ async fn the_command_filters_by_peer_and_time_and_limits_from_the_newest() -> Re
     let (one, other) = (NodeId::from_bytes([0xab; 32]), NodeId::from_bytes([0xcd; 32]));
     let log = TunnelLog::start(&state_path);
     let ssh = ServiceName::new("ssh")?;
-    drop(log.attempt(one, Direction::Inbound, Some(ssh.clone())).open());
+    let mut open = log.attempt(one, Direction::Inbound, Some(ssh.clone())).open();
+    open.ended_cleanly();
+    drop(open);
     log.attempt(other, Direction::Outbound, Some(ssh))
         .refuse(Outcome::NotExposed);
     log.session_refused(one, Direction::Inbound, Outcome::Blocked);

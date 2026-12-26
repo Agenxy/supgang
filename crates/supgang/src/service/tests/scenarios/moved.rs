@@ -20,7 +20,14 @@ pub(super) fn travel(world: &World, spec: SiteSpec) -> Result<Vec<ConnectionEven
     let away = world.network.add_site(spec)?;
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
-    let before = connection(laptop, solis.node)?.ok_or("not connected before travelling")?;
+    let Some(before) = connection(laptop, solis.node)? else {
+        return Err(format!(
+            "not connected before travelling; laptop history: {:?}; solis history: {:?}",
+            connection_history(laptop)?,
+            connection_history(solis)?
+        )
+        .into());
+    };
     let before_history = connection_history(laptop)?;
     let before_changes = world.fleet.interface_changes(LAPTOP)?;
     world.network.move_host(laptop.host, Some(away))?;

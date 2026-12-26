@@ -24,10 +24,13 @@ async fn an_attempt_is_recorded_however_it_ends() -> Result<(), Error> {
     drop(crate::state::initialize(&path)?);
     let log = TunnelLog::start(&path);
     let attempt = |name: &str| Ok::<_, Error>(log.attempt(PEER, Direction::Inbound, Some(ServiceName::new(name)?)));
-    let open = attempt("ssh")?.open();
+    let mut open = attempt("ssh")?.open();
     attempt("web")?.refuse(Outcome::NotExposed);
     drop(attempt("gone")?);
+    open.ended_cleanly();
     drop(open);
+    // Dropped without ending cleanly: cut short.
+    drop(attempt("ssh")?.open());
     log.close().await;
     let view = read(&path)?;
     let seen = view
@@ -42,6 +45,8 @@ async fn an_attempt_is_recorded_however_it_ends() -> Result<(), Error> {
             (Event::Refused, Outcome::NotExposed, None),
             (Event::Refused, Outcome::Failed, None),
             (Event::Closed, Outcome::Closed, Some(1)),
+            (Event::Opened, Outcome::Opened, Some(2)),
+            (Event::Closed, Outcome::Failed, Some(2)),
         ]
     );
     assert_eq!(

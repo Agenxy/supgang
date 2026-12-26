@@ -176,12 +176,12 @@ peer's authenticated node ID, the service name and the outcome:
 
 | Outcome | Meaning |
 | --- | --- |
-| `opened`, `closed` | The tunnel opened; it closed, with how long it was open. A number pairs the two. |
+| `opened`, `closed` | The tunnel opened; it closed with both directions whole, with how long it was open. A number pairs the two. Whole means every byte this computer sent was acknowledged by the other computer's Supgang, and every byte it received was delivered. A local program that leaves after that does not make it a cut. |
 | `not-exposed` | The answering computer does not expose that service. |
 | `at-capacity` | A tunnel limit was reached. |
 | `upstream-unavailable` | The exposed service's own server did not answer. |
 | `blocked` | The member is blocked here. With scope `session`, a whole session was refused. |
-| `failed` | The attempt ended before it was admitted or refused. |
+| `failed` | The attempt ended before it was admitted or refused. On a `closed` event: the open tunnel was cut short, by an error, a lost or silent peer, a side that stopped reading before everything arrived, or a deliberate end such as a block. |
 
 It never holds an address, a port, tunnel bytes, a secret or text a peer chose freely. A name from
 a peer is recorded only after it passes the rules for service names (1 to 16 lowercase letters,

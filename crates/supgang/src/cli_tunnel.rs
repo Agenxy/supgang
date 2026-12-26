@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub mod forward;
-mod stdio;
+pub mod stdio;
 
 pub use forward::forward;
 
@@ -119,6 +119,19 @@ fn awaits_reconnect(failure: &CommandError) -> bool {
     )
 }
 
+/// What `connect` reports when its bridge failed. A tunnel cut short, or one
+/// whose stdin was not confirmed, can be retried once the session is back,
+/// so it exits as a session failure does.
+pub fn bridge_failure(failure: &std::io::Error) -> CommandError {
+    if control::tunnel_stream::is_unconfirmed(failure) {
+        CommandError::new(ErrorClass::SessionFailed, control::tunnel_stream::UPLOAD_UNCONFIRMED)
+    } else if failure.kind() == std::io::ErrorKind::ConnectionAborted {
+        CommandError::new(ErrorClass::SessionFailed, control::tunnel_stream::TUNNEL_INTERRUPTED)
+    } else {
+        CommandError::from("service tunnel ended with an I/O failure")
+    }
+}
+
 /// `EX_TEMPFAIL` is reserved for conditions a later attempt can resolve.
 pub fn connect_failure_code(failure: &CommandError) -> ExitCode {
     if awaits_reconnect(failure)
@@ -186,15 +199,9 @@ pub fn connect(directory: &Path, peer: &str, name: &str, json: bool, error: &mut
         let runtime = transport::build_runtime().map_err(|_| "service transport runtime setup failed")?;
         runtime.block_on(async {
             let socket = tokio::net::UnixStream::from_std(stream).map_err(|_| "local tunnel socket setup failed")?;
-            stdio::bridge(socket, framed).await.map_err(|failure| {
-                // Cut short, the exchange can be retried once the session
-                // is back, so it exits as a session failure does.
-                if failure.kind() == std::io::ErrorKind::ConnectionAborted {
-                    CommandError::new(ErrorClass::SessionFailed, control::tunnel_stream::TUNNEL_INTERRUPTED)
-                } else {
-                    CommandError::from("service tunnel ended with an I/O failure")
-                }
-            })
+            stdio::bridge(socket, framed)
+                .await
+                .map_err(|failure| bridge_failure(&failure))
         })
     })();
     match result {

@@ -290,11 +290,13 @@ fn publish_forward(world: &World) -> Result<(), Error> {
     wait_mapped(&world.fleet, LAPTOP, SOLIS, mapped)
 }
 
+mod held_tunnel;
 mod identity_preamble;
 mod lan_path_recovery;
 mod lan_path_triggers;
 mod moved;
 mod same_subnet;
+mod tunnel_markers;
 mod tunnel_setup;
 
 /// A refused tunnel says which limit or state refused it and what to do, so
@@ -369,10 +371,21 @@ fn assert_tunnel(world: &World) -> Result<(), Error> {
     let payload = (0..64 * 1024)
         .map(|index| u8::try_from(index % 251).unwrap_or(0))
         .collect::<Vec<_>>();
-    let returned = tunnel_round_trip(laptop, solis.node, "ssh", &payload)?;
-    echo.join().map_err(|_| "echo server panicked")??;
-    assert_eq!(returned, payload, "the tunnel altered or truncated the bytes");
-    Ok(())
+    let round = tunnel_round_trip(laptop, solis.node, "ssh", &payload);
+    let echoed = echo.join().map_err(|_| "echo server panicked")?;
+    if round.as_ref().is_ok_and(|returned| *returned == payload) && echoed.is_ok() {
+        return Ok(());
+    }
+    // Which session carried the tunnel, and why it ended, is the evidence a
+    // cut needs (issue #125).
+    Err(format!(
+        "the tunnel did not carry the bytes whole: round trip {:?}, echo {echoed:?}; laptop history: {:?}; solis \
+         history: {:?}",
+        round.map(|returned| (returned.len(), returned == payload)),
+        connection_history(laptop)?,
+        connection_history(solis)?
+    )
+    .into())
 }
 
 fn assert_unreachable(world: &World) -> Result<(), Error> {

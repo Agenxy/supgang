@@ -213,7 +213,8 @@ impl Attempt {
         }
     }
 
-    /// The tunnel opened; it is recorded as closed when the result is dropped.
+    /// The tunnel opened; it is recorded as closed when the result is dropped,
+    /// as cut short unless [`OpenTunnel::ended_cleanly`] was called.
     #[must_use]
     pub fn open(mut self) -> OpenTunnel {
         let what = self.what.take();
@@ -228,6 +229,7 @@ impl Attempt {
             what,
             tunnel,
             opened: Instant::now(),
+            clean: false,
         }
     }
 }
@@ -246,6 +248,16 @@ pub struct OpenTunnel {
     what: Option<Occurrence>,
     tunnel: Option<u64>,
     opened: Instant,
+    clean: bool,
+}
+
+impl OpenTunnel {
+    /// Records that both directions ended and every byte was acknowledged.
+    /// A tunnel dropped without this was cut short: by an error, a lost or
+    /// silent peer, or a deliberate end such as a revocation.
+    pub const fn ended_cleanly(&mut self) {
+        self.clean = true;
+    }
 }
 
 impl Drop for OpenTunnel {
@@ -254,7 +266,8 @@ impl Drop for OpenTunnel {
             let seconds = self.opened.elapsed().as_secs();
             shared.add(|state, clock| {
                 state.open = state.open.saturating_sub(1);
-                state.intake.closed(clock, what, self.tunnel, seconds);
+                let outcome = if self.clean { Outcome::Closed } else { Outcome::Failed };
+                state.intake.closed(clock, (what, outcome), self.tunnel, seconds);
             });
         }
     }

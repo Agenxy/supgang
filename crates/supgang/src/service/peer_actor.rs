@@ -300,7 +300,11 @@ async fn peer_actor(context: PeerActorContext) -> &'static [u8] {
                             send,
                             receive,
                             runtime,
-                            super::tunnel::IncomingSession { authorization: authorization.clone(), caller: caller.clone() },
+                            super::tunnel::IncomingSession {
+                                authorization: authorization.clone(),
+                                caller: caller.clone(),
+                                connection: connection.clone(),
+                            },
                             &tunnel_admission,
                             &mut tunnels,
                             &mut tunnel_refusals,

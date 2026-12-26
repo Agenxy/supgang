@@ -3,18 +3,25 @@
 //! TCP client reaches it as if it were local. Nothing listens beyond loopback.
 
 use std::{
+    future::Future,
     io::Write,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
+    pin::Pin,
     process::ExitCode,
     sync::Arc,
+    time::Duration,
 };
 
 use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::{
     cli::{render_error, render_json},
-    cli_control, control,
+    cli_control,
+    control::{
+        self,
+        tunnel_stream::{self, Reads, Sent, Watched},
+    },
     ids::NodeId,
     record::ServiceName,
     transport, tunnel_policy,
@@ -62,7 +69,8 @@ pub async fn serve(
             accepted = listener.accept() => accepted,
             Some(_finished) = connections.join_next(), if !connections.is_empty() => continue,
         };
-        let Ok((client, _)) = accepted else { continue };
+        let Ok((stream, _)) = accepted else { continue };
+        let mut client = Client { stream, ended: false };
         let Ok(permit) = Arc::clone(&admission).try_acquire_owned() else {
             report("forward is at its connection limit; a connection was closed");
             continue;
@@ -71,6 +79,9 @@ pub async fn serve(
         let report = Arc::clone(&report);
         connections.spawn(async move {
             let _permit = permit;
+            // Owned here from the start, so a client is reset, not ended, when
+            // its tunnel cannot be opened or `forward` stops first.
+            let client = &mut client;
             let opened = tokio::task::spawn_blocking(move || control::connect_tunnel(&directory, target, name)).await;
             let (stream, framed) = match opened {
                 Ok(Ok(tunnel)) => tunnel.into_parts(),
@@ -84,34 +95,146 @@ pub async fn serve(
             let Ok(mut tunnel) = tokio::net::UnixStream::from_std(stream) else {
                 return;
             };
-            let mut client = client;
-            if let Err(cut) = relay(&mut client, &mut tunnel, framed).await
-                && cut.kind() == std::io::ErrorKind::ConnectionAborted
-            {
-                // The client reads a reset, not an end, so a short answer is
-                // never taken for a whole one.
-                let _reset = client.set_zero_linger();
-            }
+            let _ended = relay(client, &mut tunnel, framed).await;
         });
     }
     connections.shutdown().await;
 }
 
+/// A forwarded client. Unless its reply was ended, it reads a reset when it
+/// is dropped, however that came about: a tunnel that could not be opened or was
+/// cut, an error, or `forward` itself stopping. So a short answer is never taken for a whole one.
+struct Client {
+    stream: tokio::net::TcpStream,
+    ended: bool,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if !self.ended {
+            let _reset = self.stream.set_zero_linger();
+        }
+    }
+}
+
+/// How long a client that was sending when its reply ended may take to show
+/// that it had already finished.
+const FINISH_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a client may keep its connection once its tunnel is gone. Closing
+/// at once, with the client's bytes unread, would make the system discard the
+/// end of a whole reply that a slow client has yet to read.
+const LINGER: Duration = if cfg!(test) {
+    Duration::from_secs(4)
+} else {
+    Duration::from_secs(30)
+};
+
+/// Discards what the client still sends until it finishes or leaves. `false`
+/// means it was still connected after `limit`.
+async fn finishes<R: tokio::io::AsyncRead + Unpin>(client: &mut R, limit: Duration) -> bool {
+    tokio::time::timeout(limit, tokio::io::copy(client, &mut tokio::io::sink()))
+        .await
+        .is_ok()
+}
+
+/// Waits for a client whose reply has ended, while its tunnel lasts. `true`
+/// means it finished and everything it sent was acknowledged; `false`, that
+/// the tunnel is gone. The service closes the tunnel when the upload fails,
+/// which an idle client alone would never show.
+async fn open_client<R: tokio::io::AsyncRead + Unpin>(
+    sending: Pin<&mut impl Future<Output = std::io::Result<Sent>>>,
+    from_peer: R,
+) -> std::io::Result<bool> {
+    let confirmed = tunnel_stream::confirmed(from_peer);
+    tokio::pin!(confirmed);
+    tokio::select! {
+        sent = sending => {
+            if sent? == Sent::TunnelClosed {
+                return Ok(false);
+            }
+            confirmed.await?;
+            Ok(true)
+        }
+        result = &mut confirmed => Ok(result.is_ok()),
+    }
+}
+
 /// Carries one forwarded connection both ways until each side has ended.
-async fn relay(
-    client: &mut tokio::net::TcpStream,
-    tunnel: &mut tokio::net::UnixStream,
-    framed: bool,
-) -> std::io::Result<()> {
+///
+/// A client that finished sending before its reply ended gets that end only
+/// once the service confirms that everything it sent was acknowledged;
+/// otherwise it is reset. A client that is still open when a whole reply
+/// ends gets the end at once if it is idle, since one that waits for it before
+/// it finishes would otherwise wait forever, and within [`FINISH_WAIT`] twice
+/// over if it goes on sending. That end confirms only the reply. Once the
+/// tunnel is gone such a client has [`LINGER`] to finish.
+async fn relay(client: &mut Client, tunnel: &mut tokio::net::UnixStream, framed: bool) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
-    let (mut from_client, to_client) = client.split();
-    let (from_peer, mut to_peer) = tunnel.split();
-    let sending = async {
-        tokio::io::copy(&mut from_client, &mut to_peer).await?;
-        to_peer.shutdown().await
+    let Client { stream, ended } = client;
+    let (mut from_client, mut to_client) = stream.split();
+    let (mut from_peer, to_peer) = tunnel.split();
+    let reads = Reads::default();
+    let mut sending = Box::pin(tunnel_stream::send(Watched::new(&mut from_client, &reads), to_peer));
+    let sent = {
+        let reply = tunnel_stream::deliver_unended(&mut from_peer, &mut to_client, framed);
+        tokio::pin!(reply);
+        tokio::select! {
+            sent = &mut sending => {
+                let sent = sent?;
+                // The reply decides whether it was cut short, even when the
+                // service closed the tunnel under the client first.
+                reply.await?;
+                Some(sent)
+            }
+            result = &mut reply => { result?; None }
+        }
     };
-    tokio::try_join!(sending, control::tunnel_stream::deliver(from_peer, to_client, framed))?;
-    Ok(())
+    let sent = match sent {
+        // What the client already sent, its end included, may only be waiting
+        // for a full tunnel. A client that keeps sending gets its end anyway.
+        None if framed => {
+            let settled = tunnel_stream::unless_idle(sending.as_mut(), &reads);
+            tokio::time::timeout(FINISH_WAIT, settled).await.unwrap_or(Ok(None))?
+        }
+        sent => sent,
+    };
+    match sent {
+        Some(Sent::Finished) => {
+            if framed {
+                tunnel_stream::confirmed(&mut from_peer).await?;
+            }
+            to_client.shutdown().await?;
+            *ended = true;
+            return Ok(());
+        }
+        Some(Sent::TunnelClosed) => {
+            drop(sending);
+            // An unframed reply cannot say whether it was whole. A client that
+            // had finished must learn that its bytes did not all arrive.
+            if !framed || finishes(&mut from_client, FINISH_WAIT).await {
+                return Err(tunnel_stream::closed_before_the_caller_finished());
+            }
+            to_client.shutdown().await?;
+            *ended = true;
+        }
+        None => {
+            to_client.shutdown().await?;
+            *ended = true;
+            if !framed {
+                sending.await?;
+                return Ok(());
+            }
+            if open_client(sending.as_mut(), &mut from_peer).await? {
+                return Ok(());
+            }
+            drop(sending);
+        }
+    }
+    // The client has its reply and that reply's end, so it is closed, not
+    // reset, even at the limit: a slow one may still be reading.
+    let _left = finishes(&mut from_client, LINGER).await;
+    Err(tunnel_stream::closed_before_the_caller_finished())
 }
 
 pub fn forward(
@@ -169,9 +292,8 @@ pub fn forward(
         directory.to_path_buf(),
         target,
         tunnel_policy::encoded_name(&name),
-        async {
-            let _interrupted = tokio::signal::ctrl_c().await;
-        },
+        // Stopped either way, clients whose reply has not ended are reset.
+        crate::cli_ssh_agent::shutdown(),
         |message| {
             // Reasons are fixed service messages; no peer address is included.
             let _written = writeln!(std::io::stderr(), "supgang forward: {message}");
@@ -181,33 +303,4 @@ pub fn forward(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::loopback_listen;
-
-    #[test]
-    fn only_loopback_sockets_and_bare_ports_are_accepted() {
-        assert_eq!(
-            loopback_listen("14331").map(|a| a.to_string()),
-            Ok("127.0.0.1:14331".to_owned())
-        );
-        assert_eq!(
-            loopback_listen("127.0.0.1:8080").map(|a| a.to_string()),
-            Ok("127.0.0.1:8080".to_owned())
-        );
-        assert_eq!(
-            loopback_listen("[::1]:8080").map(|a| a.to_string()),
-            Ok("[::1]:8080".to_owned())
-        );
-        for refused in [
-            "0.0.0.0:8080",
-            "192.168.1.5:80",
-            "[::]:80",
-            "localhost:80",
-            "0",
-            "127.0.0.1:0",
-            "",
-        ] {
-            assert!(loopback_listen(refused).is_err(), "{refused}");
-        }
-    }
-}
+mod tests;
