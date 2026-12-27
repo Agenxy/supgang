@@ -607,4 +607,4 @@ pub(super) fn schedule_rendezvous_offers(
 }
 
 #[cfg(test)]
-mod session_tests;
+pub(super) mod session_tests;

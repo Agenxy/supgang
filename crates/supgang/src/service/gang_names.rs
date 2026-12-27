@@ -102,15 +102,22 @@ pub(super) fn spawn_serve(
     });
 }
 
-/// One fetched map and the session it came from.
-pub(super) struct Fetched {
+/// One finished fetch: the peer's map, or `None` if it did not arrive.
+struct Fetched {
     signed: Option<SignedGangNameMap>,
+}
+
+/// What a fetch in flight is for, and the session it uses.
+struct Wanted {
+    peer: NodeId,
+    serial: u64,
+    connection: usize,
 }
 
 /// Bounded, rate-limited fetches of announced newer maps.
 pub(super) struct GangNameFetches {
     tasks: tokio::task::JoinSet<Fetched>,
-    in_flight: HashMap<tokio::task::Id, NodeId>,
+    in_flight: HashMap<tokio::task::Id, Wanted>,
     last: BTreeMap<NodeId, tokio::time::Instant>,
     /// Newer serials announced while a fetch from that peer was busy or rate
     /// limited, retried on a later service turn rather than dropped until the
@@ -163,7 +170,7 @@ impl GangNameFetches {
             self.deferred.remove(&peer);
             return false;
         }
-        if self.in_flight.values().any(|busy| *busy == peer)
+        if self.in_flight.values().any(|busy| busy.peer == peer)
             || self.in_flight.len() >= MAX_FETCHES
             || self
                 .last
@@ -182,6 +189,7 @@ impl GangNameFetches {
                 .retain(|_, last| now.saturating_duration_since(*last) < PEER_FETCH_INTERVAL);
         }
         self.last.insert(peer, now);
+        let used = connection.stable_id();
         let connection = connection.clone();
         let handle = self.tasks.spawn(async move {
             let signed = tokio::time::timeout(FETCH_TIMEOUT, crate::sync::fetch_gang_names(&connection))
@@ -191,38 +199,55 @@ impl GangNameFetches {
                 .flatten();
             Fetched { signed }
         });
-        self.in_flight.insert(handle.id(), peer);
+        let wanted = Wanted {
+            peer,
+            serial: announced,
+            connection: used,
+        };
+        self.in_flight.insert(handle.id(), wanted);
         true
     }
 
     /// Verifies and merges every completed fetch. A map that fails
     /// verification, equivocates, or rolls back is ignored and the local map
     /// stays; only a failure to persist stops the service.
-    fn merge_ready(&mut self, local_state: &mut LocalState) -> Result<bool, ServiceError> {
-        let mut changed = false;
+    ///
+    /// A fetch that failed on a session the peer has since replaced is asked
+    /// for again on its current one: the peer may have announced there while
+    /// this fetch was still busy, and would not again for minutes. Each retry
+    /// needs another replaced session, so a peer that cannot answer is not
+    /// asked in a loop.
+    fn merge_ready(
+        &mut self,
+        local_state: &mut LocalState,
+        active: &BTreeMap<NodeId, super::ActiveConnection>,
+    ) -> Result<(), ServiceError> {
         while let Some(result) = self.tasks.try_join_next_with_id() {
-            let fetched = match result {
-                Ok((id, fetched)) => {
-                    self.in_flight.remove(&id);
-                    fetched
-                }
-                Err(error) => {
-                    self.in_flight.remove(&error.id());
-                    continue;
-                }
+            let (id, signed) = match result {
+                Ok((id, fetched)) => (id, fetched.signed),
+                Err(error) => (error.id(), None),
             };
-            let Some(signed) = fetched.signed else {
+            let wanted = self.in_flight.remove(&id);
+            let Some(signed) = signed else {
+                if let Some(wanted) = wanted
+                    && active
+                        .get(&wanted.peer)
+                        .is_some_and(|current| current.stable_id() != wanted.connection)
+                {
+                    let serial = self.deferred.entry(wanted.peer).or_insert(wanted.serial);
+                    *serial = (*serial).max(wanted.serial);
+                }
                 continue;
             };
             match local_state.merge_gang_names(signed) {
-                Ok(merged) => changed |= merged,
+                Ok(_changed) => {}
                 Err(error @ (StateError::Journal(_) | StateError::Storage(_) | StateError::ReadOnlySnapshot)) => {
                     return Err(error.into());
                 }
                 Err(_) => {}
             }
         }
-        Ok(changed)
+        Ok(())
     }
 
     /// Runs after each batch of peer events: merges finished fetches, retries
@@ -234,7 +259,7 @@ impl GangNameFetches {
         active: &BTreeMap<NodeId, super::ActiveConnection>,
         share: &tokio::sync::watch::Sender<GangNameShare>,
     ) -> Result<(), ServiceError> {
-        self.merge_ready(local_state)?;
+        self.merge_ready(local_state, active)?;
         let local_serial = local_state.gang_names().map(|signed| signed.map.serial);
         let deferred: Vec<(NodeId, u64)> = self.deferred.iter().map(|(peer, serial)| (*peer, *serial)).collect();
         for (peer, serial) in deferred {
@@ -255,5 +280,54 @@ impl GangNameFetches {
         }
         publish(share, local_state);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+
+    use super::{super::live_session::session_tests::connection_pair, GangNameFetches, channel};
+    use crate::{
+        ids::NodeId,
+        record::Capabilities,
+        service::active::{ActiveConnection, SessionAuthorization},
+        transport::{self, TransportIdentity},
+    };
+
+    #[test]
+    fn a_fetch_lost_with_its_session_is_asked_for_on_the_next_one() -> Result<(), Box<dyn std::error::Error>> {
+        transport::build_runtime()?.block_on(async {
+            let temporary = crate::storage::test_tempdir()?;
+            let mut local = crate::state::initialize(temporary.path().join("state"))?;
+            let share = channel(&local);
+            let identity = TransportIdentity::generate()?;
+            let loopback = SocketAddr::from(([127, 0, 0, 1], 0));
+            let server = quinn::Endpoint::server(identity.server_config()?, loopback)?;
+            let client = quinn::Endpoint::server(identity.server_config()?, loopback)?;
+            let peer = NodeId::from_bytes([7; 32]);
+            let (old, _old_remote) = connection_pair(&server, &client, identity.key_id()).await?;
+            let (new, _new_remote) = connection_pair(&server, &client, identity.key_id()).await?;
+            let authorization = SessionAuthorization::new(60, 1).ok_or("expired")?;
+            let replacement = new.stable_id();
+            old.close(0_u8.into(), b"session replaced");
+            for (current, asked_again) in [(old.clone(), false), (new, true)] {
+                let mut fetches = GangNameFetches::new();
+                let earlier = tokio::time::Instant::now() - 2 * super::PEER_FETCH_INTERVAL;
+                assert!(fetches.request(peer, &old, 2, Some(1), earlier));
+                let current = ActiveConnection::new(current, authorization.clone(), Capabilities::NONE);
+                let active = BTreeMap::from([(peer, current)]);
+                let on_replacement = |fetches: &GangNameFetches| {
+                    let mut wanted = fetches.in_flight.values();
+                    wanted.any(|wanted| wanted.connection == replacement && wanted.serial == 2)
+                };
+                while !fetches.in_flight.is_empty() && !on_replacement(&fetches) {
+                    fetches.after_events(&mut local, &active, &share)?;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(on_replacement(&fetches), asked_again);
+            }
+            Ok(())
+        })
     }
 }

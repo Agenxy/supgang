@@ -3,7 +3,10 @@
 
 use std::{net::Ipv4Addr, time::Duration};
 
-use super::sim_harness::{Error, Fleet, eventually, wait_connected};
+use super::{
+    sim_harness::{Error, Fleet, eventually, wait_connected},
+    trio::recent_connections,
+};
 use crate::{
     cli,
     simnet::{Network, SiteSpec, V4Access},
@@ -105,7 +108,13 @@ fn a_root_assigned_gang_name_reaches_another_member_and_routes_there() -> Result
     eventually(PROPAGATION, || {
         Ok(member_serial(&member.path)?.filter(|serial| *serial == 2))
     })?
-    .ok_or("the removal never reached the other member")?;
+    .ok_or_else(|| {
+        format!(
+            "the removal never reached the other member; founder {:?}; member {:?}",
+            recent_connections(founder),
+            recent_connections(member)
+        )
+    })?;
     let listed = eventually(PROPAGATION, || listed_with_status(&member.path, "removed"))?
         .ok_or("the running service never listed the gang name as removed")?;
     assert_eq!(listed.pointer("/names/0/node_id"), Some(&serde_json::Value::Null));

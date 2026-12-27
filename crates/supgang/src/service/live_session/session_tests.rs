@@ -131,7 +131,7 @@ fn network_change_keeps_only_replacements_begun_on_a_network_still_attached() ->
     })
 }
 
-async fn connection_pair(
+pub(in crate::service) async fn connection_pair(
     server: &Endpoint,
     client: &Endpoint,
     server_key: crate::ids::TransportKeyId,
