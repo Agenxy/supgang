@@ -236,6 +236,8 @@ def ssh(vault: Vault) -> None:
     agent = subprocess.Popen(
         vault.line("ssh-agent", "--socket", str(socket), "--key", "login"),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        # sudo passes on a signal only when it comes from another group.
+        start_new_session=True,
     )
     try:
         wait("the SSH agent", socket.exists)
@@ -249,7 +251,7 @@ def ssh(vault: Vault) -> None:
             check=True, input=message.read_bytes(), capture_output=True, timeout=COMMAND_SECONDS,
         )
     finally:
-        agent.terminate()
+        sudo("kill", str(agent.pid))
         agent.wait(timeout=READY_SECONDS)
     ok("ssh-keygen signs through the agent and verifies the result")
 
@@ -301,6 +303,8 @@ def main() -> int:
         root = Path(directory)
         seeds = root / "tpm"
         seeds.mkdir()
+        # The swtpm package's AppArmor profile wants its owner to run it.
+        sudo("chown", "root", str(seeds))
         vault, tpm = Vault(program, root), SoftwareTpm(seeds)
         try:
             no_access(vault, tpm)
