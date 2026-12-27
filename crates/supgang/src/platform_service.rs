@@ -25,6 +25,8 @@ mod refresh;
 pub mod replace;
 #[cfg(target_os = "macos")]
 mod system_boot;
+#[cfg(any(target_os = "linux", test))]
+mod user_session;
 
 const SERVICE_NAME: &str = "supgang";
 /// The launchd label of the service, and the prefix of its boot job.
@@ -125,6 +127,17 @@ pub enum ServiceError {
     InvalidEndpoints,
     #[error("the background service directory or definition is unsafe")]
     UnsafeDefinition,
+    /// The text names the folder and the command that fixes it.
+    #[error("{0}")]
+    UnsafeDirectory(String),
+    #[cfg(target_os = "linux")]
+    #[error(
+        "systemd runs nothing for this account now, because the account is not logged in; log in to it, or let it run without a login: sudo loginctl enable-linger {0}"
+    )]
+    NoUserManager(String),
+    #[cfg(target_os = "linux")]
+    #[error("this computer was not started by systemd, which Supgang's background service needs on Linux")]
+    NoSystemd,
     #[error("the background service is not installed; run `supgang service install`")]
     NotInstalled,
     #[error("Supgang is already running outside the background manager; stop it before installing or starting")]
@@ -193,7 +206,10 @@ pub fn validate_state(state_directory: &Path) -> Result<(), ServiceError> {
 }
 
 fn validate_owner_files(state_directory: &Path) -> Result<(), ServiceError> {
-    storage::validate_directory(state_directory).map_err(|_| ServiceError::InvalidState)?;
+    storage::validate_directory(state_directory).map_err(|error| match error {
+        storage::StorageError::WritableDirectory(problem) => ServiceError::UnsafeDirectory(problem),
+        _ => ServiceError::InvalidState,
+    })?;
     let state = crate::state::open_read_only(state_directory).map_err(|_| ServiceError::InvalidState)?;
     if state.revocations().contains(&state.identity().device.node_id()) {
         return Err(ServiceError::InvalidState);
@@ -205,20 +221,26 @@ fn validate_owner_files(state_directory: &Path) -> Result<(), ServiceError> {
 }
 
 fn owner_home() -> Result<PathBuf, ServiceError> {
-    #[cfg(target_os = "macos")]
-    {
-        let owner = nix::unistd::User::from_uid(nix::unistd::getuid())
-            .map_err(io::Error::other)?
-            .ok_or(ServiceError::UnsafeDefinition)?;
-        storage::validate_trusted_owner_directory(&owner.dir).map_err(|_| ServiceError::UnsafeDefinition)
-    }
+    // Other systems follow HOME, as their default state directory does, and
+    // ask the account database only when it is unset.
     #[cfg(not(target_os = "macos"))]
-    {
-        let home = std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .ok_or(ServiceError::UnsafeDefinition)?;
-        storage::validate_trusted_owner_directory(&PathBuf::from(home)).map_err(|_| ServiceError::UnsafeDefinition)
+    if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+        return trusted_directory(Path::new(&home));
     }
+    let owner = nix::unistd::User::from_uid(nix::unistd::getuid())
+        .map_err(io::Error::other)?
+        .ok_or(ServiceError::UnsafeDefinition)?;
+    trusted_directory(&owner.dir)
+}
+
+fn trusted_directory(path: &Path) -> Result<PathBuf, ServiceError> {
+    storage::validate_trusted_owner_directory(path).map_err(|error| match error {
+        storage::StorageError::WritableDirectory(problem) => ServiceError::UnsafeDirectory(problem),
+        error => ServiceError::UnsafeDirectory(format!(
+            "the background service cannot use the folder {}: {error}",
+            path.display()
+        )),
+    })
 }
 
 fn ensure_child_directory(parent: &Path, name: &str) -> Result<PathBuf, ServiceError> {
@@ -239,9 +261,7 @@ fn ensure_child_directory(parent: &Path, name: &str) -> Result<PathBuf, ServiceE
 }
 
 fn validate_owner_directory(path: &Path) -> Result<(), ServiceError> {
-    storage::validate_trusted_owner_directory(path)
-        .map(|_| ())
-        .map_err(|_| ServiceError::UnsafeDefinition)
+    trusted_directory(path).map(drop)
 }
 
 fn validate_definition(path: &Path) -> Result<bool, ServiceError> {
@@ -256,7 +276,7 @@ fn validate_definition(path: &Path) -> Result<bool, ServiceError> {
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file()
         || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o022 != 0
+        || storage::Access::of(&metadata).lets_others_write()
         || supgang_acl::reject_non_owner_grants(&file).is_err()
     {
         return Err(ServiceError::UnsafeDefinition);
@@ -431,6 +451,7 @@ mod linux {
     const UNIT: &str = "supgang.service";
 
     pub(super) fn perform(state_directory: &Path, action: Action<'_>) -> Result<Report, ServiceError> {
+        super::user_session::require_manager()?;
         let service_definition = definition_path(matches!(action, Action::Install { .. }))?;
         match action {
             Action::Install {
@@ -493,6 +514,7 @@ mod linux {
 
     /// Requires an installed unit that systemd is not running or about to run.
     pub(super) fn require_unloaded(_state_directory: &Path) -> Result<(), ServiceError> {
+        super::user_session::require_manager()?;
         if !validate_definition(&definition_path(false)?)? {
             return Err(ServiceError::NotInstalled);
         }

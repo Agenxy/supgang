@@ -353,6 +353,170 @@ jobs:
           fi
           printf 'Ubuntu split gate passed: core=%s heavy=%s package=%s\n' "$CORE_RESULT" "$HEAVY_RESULT" "$PACKAGE_RESULT"
 
+  quality-core-ubuntu-arm64:
+    name: Quality core (ubuntu-24.04-arm)
+    needs: changes
+    if: needs.changes.outputs.full_gate == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Python script runner
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+          python-version: "3.15.2"
+          enable-cache: false
+      - name: Install the pinned Python interpreter
+        run: uv python install 3.15.2
+      - name: Fetch and verify the published netwatch archive
+        run: |
+          archive="${CARGO_HOME:-$HOME/.cargo}/registry/cache/index.crates.io-1949cf8c6b5b557f/netwatch-0.20.2.crate"
+          mkdir -p "$(dirname "$archive")"
+          curl --fail --location --show-error --silent \
+            https://static.crates.io/crates/netwatch/netwatch-0.20.2.crate \
+            --output "$archive"
+          printf '%s  %s\n' \
+            2acf7a1ca9205d7c1fc9a1595193a8cbaa7537b4a07dca93c6ae3de7c8d0e597 \
+            "$archive" | shasum -a 256 -c -
+      - name: Fetch and verify the published portmapper archive
+        run: |
+          archive="${CARGO_HOME:-$HOME/.cargo}/registry/cache/index.crates.io-1949cf8c6b5b557f/portmapper-0.20.2.crate"
+          mkdir -p "$(dirname "$archive")"
+          curl --fail --location --show-error --silent \
+            https://static.crates.io/crates/portmapper/portmapper-0.20.2.crate \
+            --output "$archive"
+          printf '%s  %s\n' \
+            d36ce759df600731dd2511cd2d640bd551086b2f7b68bceb9bbcfd8c7ff86053 \
+            "$archive" | shasum -a 256 -c -
+      - name: Restore the Cargo build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ubuntu-24.04-arm-core
+      - name: Run core repository gate
+        env:
+          SUPGANG_QUALITY_CACHE: off
+        run: cargo run --locked --package supgang-quality -- ci-core
+
+  quality-heavy-ubuntu-arm64:
+    name: Heavy tests (ubuntu-24.04-arm)
+    needs: changes
+    if: needs.changes.outputs.full_gate == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the Cargo build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ubuntu-24.04-arm-heavy
+      - name: Run heavy split tests and release build
+        env:
+          SUPGANG_QUALITY_CACHE: off
+        run: cargo run --locked --package supgang-quality -- ci-heavy
+
+  quality-package-ubuntu-arm64:
+    name: Package verify (ubuntu-24.04-arm)
+    needs: changes
+    if: needs.changes.outputs.full_gate == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the Cargo registry cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ubuntu-24.04-arm-registry
+          cache-targets: false
+      - name: Verify packaged workspace and dependency graph
+        env:
+          SUPGANG_QUALITY_CACHE: off
+        run: cargo run --locked --package supgang-quality -- ci-package
+
+  quality-ubuntu-arm64:
+    name: Quality (ubuntu-24.04-arm)
+    needs: [changes, quality-core-ubuntu-arm64, quality-heavy-ubuntu-arm64, quality-package-ubuntu-arm64]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify the arm64 split jobs passed, or that only documentation changed
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CORE_RESULT: ${{ needs.quality-core-ubuntu-arm64.result }}
+          HEAVY_RESULT: ${{ needs.quality-heavy-ubuntu-arm64.result }}
+          PACKAGE_RESULT: ${{ needs.quality-package-ubuntu-arm64.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            printf 'changes job did not succeed: %s\n' "$CHANGES_RESULT" >&2
+            exit 1
+          fi
+          # The documentation gate is the same on every system and runs in the two older jobs.
+          if [ "$DOCS_ONLY" = "true" ]; then
+            printf 'Only documentation changed; there is nothing to build for arm64.\n'
+            exit 0
+          fi
+          if [ "$CORE_RESULT" != "success" ] || [ "$HEAVY_RESULT" != "success" ] || [ "$PACKAGE_RESULT" != "success" ]; then
+            printf 'arm64 split gate failed: core=%s heavy=%s package=%s\n' "$CORE_RESULT" "$HEAVY_RESULT" "$PACKAGE_RESULT" >&2
+            exit 1
+          fi
+          printf 'arm64 split gate passed: core=%s heavy=%s package=%s\n' "$CORE_RESULT" "$HEAVY_RESULT" "$PACKAGE_RESULT"
+
+  linux-service:
+    name: Linux service under systemd
+    needs: changes
+    if: needs.changes.outputs.full_gate == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Python script runner
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+          python-version: "3.15.2"
+          enable-cache: false
+      - name: Install the pinned Python interpreter
+        run: uv python install 3.15.2
+      - name: Restore the Cargo build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ubuntu-24.04-linux-service
+      - name: Install Supgang as an owner does, then again from another commit
+        # `make install` never downloads, so the packages come first. The empty
+        # commit gives the second build another identity to replace the first.
+        run: |
+          cargo fetch --locked
+          umask 0002
+          make install INSTALL_ROOT="$RUNNER_TEMP/first"
+          git -c user.name=ci -c user.email=ci@example.invalid commit --quiet --allow-empty --message second
+          make install INSTALL_ROOT="$RUNNER_TEMP/second"
+      - name: Install an SSH server and firewalld, and leave the firewall off
+        # Two things make the hosted image unlike a fresh Ubuntu, and Supgang
+        # rightly refuses them: an access control list on /home, and settings
+        # in /etc/environment that point every account at the runner's home.
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --quiet --yes openssh-server firewalld acl
+          sudo systemctl stop firewalld
+          sudo systemctl start ssh
+          sudo setfacl --remove-all /home
+          echo 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"' | sudo tee /etc/environment
+      - name: Drive the service through systemd, SSH and two firewalls
+        timeout-minutes: 30
+        run: |
+          uv run --offline --script tools/accept_linux_service.py --disposable-machine \
+            --program "$RUNNER_TEMP/first/bin/supgang" --second "$RUNNER_TEMP/second/bin/supgang"
+
   quality-core-riscv64:
     name: riscv64 (k3)
     needs: changes

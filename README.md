@@ -446,7 +446,7 @@ On macOS it refuses guarded paths for service state and endpoint files. Service 
 reports manager enablement, manager and socket PIDs, and running/client versions separately.
 An owner-disabled launchd job is refused without changing the owner's setting. On Linux,
 installation starts the user unit but leaves login enablement and lingering unchanged.
-To opt into login startup, run `systemctl --user enable supgang.service` explicitly.
+See [Linux: start at boot, and the firewall](#linux-start-at-boot-and-the-firewall) for those.
 See the [installation conformance record](docs/architecture/supgang-installation-conformance.md)
 for the remaining verification limits.
 
@@ -475,6 +475,49 @@ If startup migration fails, its previous startup configuration is restored where
 The separately approved certificate trust and firewall entries remain, and the script says so.
 Recovery copies are kept outside directories that launchd scans. Physical signed-update
 acceptance still needs a connection through the firewall after the runtime moves to a new slot.
+
+### Linux: start at boot, and the firewall
+
+After `supgang service install`, Supgang runs, but Linux stops it when you log out and does not
+start it again after a restart. `supgang status` and `supgang doctor` say so and name the
+commands. To do all of it at once, look at the plan and then apply it from a Supgang checkout:
+
+```text
+uv run --script tools/setup_linux.py
+uv run --script tools/setup_linux.py --apply
+```
+
+Run it as your own account, without `sudo`. It does up to three things, prints each command before
+it runs, and asks for the administrator password only through `sudo`:
+
+1. `sudo loginctl enable-linger NAME`, so that your services start at boot and stay after logout.
+2. `systemctl --user enable supgang.service`, so that Supgang is one of them.
+3. If ufw or firewalld is active, it allows Supgang's own UDP port there (44330, or the port in the
+   service's endpoint file). It never turns a firewall on, and it never edits nftables or iptables
+   rules. If neither is active, it changes nothing and says what to add if you filter another way.
+
+If a step fails, the steps before it are undone. `--stop` stops Supgang and keeps it stopped after a
+restart. `--uninstall` undoes only what the tool itself changed: lingering that was already on, or
+a firewall rule of your own, stays. It keeps the service; `supgang service uninstall` removes that.
+
+- **A home directory that unlocks at login** (fscrypt, eCryptfs or systemd-homed) holds Supgang's
+  program and keys, so nothing can start before that login. The tool then leaves lingering off and
+  says so. A fully encrypted disk is different: it asks for its passphrase during boot, and
+  Supgang starts after that.
+- **Folders that your group can write to** are normal on Ubuntu. Supgang accepts
+  them only when the group is your account's own and nobody else is in it. Otherwise it stops, names
+  the folder and gives the `chmod` command.
+- **Over SSH**, `~/.local/bin` is often not in `PATH`. Call `~/.local/bin/supgang`.
+- **A TPM** that your account may not open is only reported. Supgang does not need it.
+
+`tools/setup_fleet.py --peer ACCOUNT@HOST` runs the setup on this computer and on one more over SSH.
+It asks the other computer which system it runs and uses the setup for that one. The certificate
+options are needed only when one of the two is a Mac.
+
+A build for Linux that you did not make yourself comes from the `Install candidate` workflow, for
+amd64 and arm64. It needs glibc 2.34 or newer (RHEL 9, Ubuntu 22.04, Debian 12, Fedora 35 or later). Linux
+does not check who made a program, so compare its SHA-256 with the one in the workflow's log, then
+put it in `~/.local/bin` with mode 0755 and run `supgang service install`.
 
 On a trusted network, explicitly allow a PCP or NAT-PMP request to the attached gateway:
 
@@ -520,8 +563,7 @@ reported as connected.
 The default macOS service runs in the owner's login session. The optional owner-approved boot
 setup described above is required to start before login. The service restarts after a failure
 and uses the exact Supgang binary and state directory selected during installation. On Linux,
-staying active after logout also depends on the computer's systemd user-session policy. Stop,
-restart, or remove only the background definition with:
+staying active after logout needs lingering, as described above. Stop, restart, or remove only the background definition with:
 
 ```text
 supgang service stop
@@ -540,8 +582,8 @@ supgang service stop --hold "moving house"
 Status then shows `held: moving house, since <time>` instead. The reason is kept in
 `service-hold.json` in the state directory and never leaves this computer. `service start`,
 `restart`, `refresh` and `install` remove it once the service is running. A held computer is still
-silent to its peers. On Linux, a unit that is not enabled with `systemctl --user enable
-supgang.service` is reported as a note: Supgang does not enable it itself.
+silent to its peers. On Linux, a unit that is not enabled and an account that does not linger are
+reported as a note, with the commands: `supgang service install` changes neither.
 
 Uninstalling the service does not delete the hive identity, peer history, tags, or settings. For a
 temporary foreground session instead, use:
