@@ -3,7 +3,7 @@
 use std::{io::Write, path::Path, process::ExitCode};
 
 use super::{
-    AgentPolicy, KeygenKind, KeygenOptions, SecureEnclave, remote_keygen, show_public, show_ssh_public, vault,
+    AgentPolicy, KeygenKind, KeygenOptions, PlatformVaultKey, remote_keygen, show_public, show_ssh_public, vault,
 };
 use crate::error_class::CommandError;
 
@@ -52,7 +52,7 @@ pub(super) fn with_terminal(
                 if !options.members.is_empty() {
                     return Err("--member requires at least one --context".into());
                 }
-                vault::keygen(state_directory, &SecureEnclave, name, note)
+                vault::keygen(state_directory, &PlatformVaultKey, name, note)
             } else {
                 let mut contexts = options.contexts;
                 contexts.sort();
@@ -64,7 +64,7 @@ pub(super) fn with_terminal(
                     Some(members)
                 };
                 let policy = AgentPolicy::new(contexts, members).map_err(|error| error.to_string())?;
-                vault::keygen_agent(state_directory, &SecureEnclave, name, note, &policy)
+                vault::keygen_agent(state_directory, &PlatformVaultKey, name, note, &policy)
             }
             .map_err(|error| error.to_string())?;
             Ok(show_public(name, &identity, options.json, output)?)
@@ -74,7 +74,7 @@ pub(super) fn with_terminal(
                 return Err("SSH keys do not accept agent signing contexts or members".into());
             }
             let identity =
-                vault::ssh_keygen(state_directory, &SecureEnclave, name, note).map_err(|error| error.to_string())?;
+                vault::ssh_keygen(state_directory, &PlatformVaultKey, name, note).map_err(|error| error.to_string())?;
             Ok(show_ssh_public(name, &identity, options.json, output, error)?)
         }
         None => Err("choose exactly one key kind: --signing ed25519 or --ssh ed25519".into()),

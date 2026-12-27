@@ -4,6 +4,18 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- `supgang vault`, `sign`, `vault keygen` and `ssh-agent` now work on Linux, with the vault key in
+  the computer's TPM 2.0 (part of #131). Supgang talks to the kernel's `/dev/tpmrm0` itself, with
+  no new dependency and no native library. The key cannot leave the TPM, and there is no fallback
+  to a file. What the TPM returns while a secret is read is encrypted between the TPM and Supgang.
+  Messages tell apart no TPM, a TPM 1.2 or one without P-256, no permission to use it (with the
+  group to join), a TPM with an owner password, and a TPM that was cleared or replaced. Supgang
+  never clears the TPM, writes to its storage or changes its passwords.
+  Weaker than on a Mac: no hardware can confirm that the owner is present, so the LMS roots are
+  refused on Linux, and `supgang doctor` says so in a new `vault-hardware` check. A vault file
+  copied from a Mac is refused on Linux, and the reverse, with a message that says which hardware
+  sealed it. `--from-keychain` stays on macOS. Nothing changes on a Mac.
+
 - A tunnel held across a session replacement no longer loses the end of a large transfer (#125).
   Finishing a stream only queues its last bytes, but a tunnel used to count as ended at once, so
   the replaced session, which drains until its last tunnel ends, could be closed while those bytes

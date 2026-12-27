@@ -495,6 +495,41 @@ jobs:
             uv run --offline --script tools/older_release_refuses.py --checks exposure-limit \
             --old older-release-exposures/target/debug/supgang --new target/debug/supgang
 
+  vault-tpm:
+    name: Vault on a software TPM 2.0
+    needs: changes
+    if: needs.changes.outputs.full_gate == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Python script runner
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+          python-version: "3.15.2"
+          enable-cache: false
+      - name: Install the pinned Python interpreter
+        run: uv python install 3.15.2
+      - name: Install the software TPM and the kernel's proxy driver for it
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes swtpm "linux-modules-extra-$(uname -r)"
+      - name: Restore the Cargo build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ubuntu-24.04-tpm
+      - name: Test the TPM protocol and the vault against the software TPM
+        # A missing swtpm fails these tests; nothing here skips.
+        run: cargo run --locked --package supgang-quality -- ci-tpm
+      - name: Run the vault commands on /dev/tpmrm0
+        run: |
+          cargo build --locked --package supgang
+          uv run --offline --script tools/tpm_vault_end_to_end.py --supgang target/debug/supgang
+
   advisories:
     name: RustSec advisories
     runs-on: ubuntu-24.04
