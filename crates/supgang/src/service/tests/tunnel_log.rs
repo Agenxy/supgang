@@ -4,7 +4,9 @@ use std::path::Path;
 
 use super::{
     sim_harness::{Computer, Error, eventually, open_tunnel, request},
-    trio::{BYSTANDER, OWNER, PROMPT, SUBJECT, connected_trio, echoes, ends, expose_live_echo, node, open_settled},
+    trio::{
+        BYSTANDER, OWNER, PROMPT, SUBJECT, connected_trio, echoes, ends, expose_live_echo, node, open_settled, refused,
+    },
 };
 use crate::{
     control::{ControlReply, ControlRequest},
@@ -68,8 +70,8 @@ fn both_ends_record_what_opened_what_was_refused_and_who_was_blocked() -> Result
     request(&at_owner.path, dead)?.ok_or("no exposure")?;
 
     let mut tunnel = open_settled(at_subject, owner, "echo")?;
-    assert!(open_tunnel(at_subject, owner, "absent").is_err());
-    assert!(open_tunnel(at_subject, owner, "dead").is_err());
+    refused(at_subject, owner, "absent")?;
+    refused(at_subject, owner, "dead")?;
     block(at_owner, subject, true)?;
     assert!(ends(&mut tunnel));
     assert!(open_tunnel(at_owner, subject, "echo").is_err());
@@ -123,21 +125,21 @@ fn a_flood_of_refused_tunnels_adds_a_few_lines_and_counts_the_rest() -> Result<(
     drop(open_settled(fleet.computer(BYSTANDER)?, owner, "echo")?);
     for index in 0..FLOOD {
         let name = format!("absent-{}", index % 50);
-        assert!(open_tunnel(fleet.computer(SUBJECT)?, owner, &name).is_err());
+        refused(fleet.computer(SUBJECT)?, owner, &name)?;
     }
     // Stopping writes the counts that were not due yet.
     fleet.stop(OWNER)?;
     let path = &fleet.computer(OWNER)?.path;
     let records = eventually(PROMPT, || {
         let records = tunnel_log::read(path)?.records;
-        let refused = count(
+        let written = count(
             &records,
             subject,
             Direction::Inbound,
             Scope::Tunnel,
             Outcome::NotExposed,
         );
-        Ok((refused >= FLOOD).then_some(records))
+        Ok((written >= FLOOD).then_some(records))
     })?
     .ok_or("refusals went missing")?;
     let theirs = records
