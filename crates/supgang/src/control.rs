@@ -446,7 +446,7 @@ pub enum ErrorCode {
 #[derive(Debug, Error)]
 pub enum ControlError {
     /// Protected state-directory validation failed.
-    #[error("local control state directory failed validation")]
+    #[error("local control state directory failed validation{}", .0.folder_advice())]
     Storage(#[from] storage::StorageError),
     /// Socket filesystem or stream operation failed.
     #[error("local control socket operation failed")]
