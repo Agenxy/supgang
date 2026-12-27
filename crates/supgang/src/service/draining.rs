@@ -25,6 +25,12 @@ const MAX_SUPERSEDED: usize = MAX_ANCHOR_PEERS;
 /// exchange before it either admits that connection or abandons it.
 const HANDOVER_LIMIT: Duration = Duration::from_secs(super::CONNECT_TIMEOUT_SECONDS + super::SESSION_TIMEOUT_SECONDS);
 
+/// How long a replaced connection stays open once the peer was seen using its
+/// successor. The first exchange there can still be the peer proving the
+/// successor (`replacement_proof`), just before it registers it and publishes
+/// that; closing at once made the peer report a disconnection in between.
+pub(super) const SWITCH_GRACE: Duration = Duration::from_secs(2);
+
 struct Superseded {
     peer: NodeId,
     connection: ActiveConnection,
@@ -197,14 +203,16 @@ impl DrainingConnections {
         });
     }
 
-    /// The peer sent on its connection `connection_id`, which its actor does
-    /// only once it has admitted that connection: a connection this end
-    /// replaced with it is no longer the peer's connection and ends, once
-    /// published.
+    /// The peer sent on its connection `connection_id`, which it does only
+    /// when it has admitted that connection or is about to: a connection this
+    /// end replaced with it ends [`SWITCH_GRACE`] later.
     pub(super) fn successor_in_use(&mut self, peer: NodeId, connection_id: usize) {
-        self.release_where(Instant::now(), |held| {
-            held.published && held.peer == peer && held.awaiting == connection_id
-        });
+        let soon = Instant::now() + SWITCH_GRACE;
+        for held in &mut self.superseded {
+            if held.peer == peer && held.awaiting == connection_id {
+                held.deadline = held.deadline.min(soon);
+            }
+        }
     }
 
     pub(super) fn reap(&mut self, revocations: &SignedRevocationList, now: Instant) {

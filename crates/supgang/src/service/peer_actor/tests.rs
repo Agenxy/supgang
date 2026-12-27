@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use super::super::draining::SWITCH_GRACE;
 use super::{
     ConnectionAdmission, CurrentConnection, OfferedConnection, PeerActorContext, PeerActorRegistry,
     connection_admission, offered_connection, register_connection, send_closed_event, supervise_connection,
@@ -433,10 +434,11 @@ impl HandoverEnd {
 fn the_first_end_to_switch_keeps_the_fallback_until_the_peer_switches() -> Result<(), Box<dyn std::error::Error>> {
     crate::transport::build_runtime()?.block_on(async {
         let root = RootIdentity::generate()?;
+        let revocations = SignedRevocationList::empty(&root, 1)?;
         let page = SyncPage {
             contacts: Vec::new(),
             reachability: Vec::new(),
-            revocations: SignedRevocationList::empty(&root, 1)?,
+            revocations: revocations.clone(),
         };
         // Lower dials the preferred connection; higher dials the fallback.
         let mut lower = HandoverEnd::new(NodeId::from_bytes([1; 32]), page.clone())?;
@@ -478,6 +480,12 @@ fn the_first_end_to_switch_keeps_the_fallback_until_the_peer_switches() -> Resul
         lower
             .await_peer_activity(higher.node, preferred_lower.stable_id())
             .await?;
+        // That exchange may have been the peer's proof, just before it
+        // publishes its switch, so the fallback outlives it for a moment.
+        let now = tokio::time::Instant::now();
+        lower.draining.reap(&revocations, now);
+        assert!(fallback_lower.close_reason().is_none());
+        lower.draining.reap(&revocations, now + SWITCH_GRACE);
         tokio::time::timeout(Duration::from_secs(5), fallback_higher.closed())
             .await
             .map_err(|_| "the fallback stayed open after both ends switched")?;
@@ -538,6 +546,9 @@ fn a_tunnel_opened_on_a_held_fallback_completes_after_the_peer_switches() -> Res
         lower
             .await_peer_activity(higher.node, preferred_lower.stable_id())
             .await?;
+        lower
+            .draining
+            .reap(&revocations, tokio::time::Instant::now() + SWITCH_GRACE);
         assert!(
             tokio::time::timeout(Duration::from_millis(500), fallback_higher.closed())
                 .await

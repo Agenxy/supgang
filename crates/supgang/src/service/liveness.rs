@@ -58,6 +58,17 @@ pub async fn is_live(connection: &Connection) -> bool {
     false
 }
 
+/// Whether moving a session from `existing` to `offered` gives up a direct
+/// path for a relayed one, or a private one for the internet.
+pub(super) fn is_worse_path(existing: SocketAddr, offered: SocketAddr) -> bool {
+    let relayed = crate::relay_flow::socket::is_flow_address;
+    match (relayed(existing), relayed(offered)) {
+        (true, _) => false,
+        (false, true) => true,
+        (false, false) => super::live_session::path_class::is_downgrade(existing.ip(), offered.ip()),
+    }
+}
+
 /// The registered connection a newly authenticated one supersedes, if the
 /// peer has one over a different path that went silent or is much slower.
 pub(super) async fn superseded(
@@ -138,4 +149,30 @@ pub(super) async fn superseded(
         id: existing.stable_id(),
         old_live: existing.close_reason().is_none(),
     })
+}
+
+#[cfg(test)]
+mod path_tests {
+    use std::net::SocketAddr;
+
+    use super::is_worse_path;
+
+    #[test]
+    fn a_direct_path_is_never_given_up_for_a_relay_nor_a_lan_for_the_internet() {
+        let lan = SocketAddr::from(([192, 168, 1, 20], 44_330));
+        let internet = SocketAddr::from(([203, 0, 113, 20], 44_330));
+        let relayed = crate::relay_flow::socket::flow_address(1);
+        for (existing, offered, worse) in [
+            (lan, internet, true),
+            (lan, relayed, true),
+            (internet, relayed, true),
+            (internet, lan, false),
+            (relayed, internet, false),
+            (relayed, lan, false),
+            (relayed, relayed, false),
+            (internet, internet, false),
+        ] {
+            assert_eq!(is_worse_path(existing, offered), worse, "{existing} to {offered}");
+        }
+    }
 }

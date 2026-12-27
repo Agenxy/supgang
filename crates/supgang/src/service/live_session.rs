@@ -225,11 +225,14 @@ impl LiveSessionState<'_> {
         // direction ranks the same on both ends. Each end may already hold
         // the fallback while the other has moved to the preferred one, so
         // closing the preferred one here, or dropping the fallback before the
-        // peer is known to have the preferred one, could end both.
+        // peer is known to have the preferred one, could end both. A worse
+        // path is no such pair: only a dead session gives way to it.
         let preferred_over_fallback = current
-            .filter(|_| {
+            .filter(|current| {
                 self.noncanonical_outbound.contains(&exchange.peer)
                     && super::peer_actor::is_preferred(self.local_node, exchange.peer, origin)
+                    && (current.close_reason().is_some()
+                        || !super::liveness::is_worse_path(current.remote_address(), connection.remote_address()))
             })
             .map(|current| super::liveness::Superseded {
                 id: current.stable_id(),
