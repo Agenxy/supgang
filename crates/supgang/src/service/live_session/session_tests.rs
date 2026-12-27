@@ -312,8 +312,8 @@ impl RejectedDurableSnapshot {
 }
 
 #[test]
-fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() -> Result<(), Box<dyn std::error::Error>>
-{
+fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
+-> Result<(), Box<dyn std::error::Error>> {
     transport::build_runtime()?.block_on(async {
         let temporary = crate::storage::test_tempdir()?;
         let state_path = temporary.path().join("state");
@@ -477,6 +477,44 @@ fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() ->
             Some(existing_id)
         );
         before.assert_unchanged(&local_state, &directory, &config, &local_contact, &peer_journal)?;
+        // Dials crossed: whether or not this end already held the fallback
+        // when the preferred connection began, it keeps the fallback until
+        // the peer proves it has the preferred one too, and closes neither.
+        for registered_old in [None, Some((existing_id, true))] {
+            let (preferred, _remote) = connection_pair(&server, &client, server_identity.key_id()).await?;
+            LiveSessionState {
+                update: None,
+                local_node: local_state.identity().device.node_id(),
+                local_state: &mut local_state,
+                directory: &mut directory,
+                config: &mut config,
+                local_contact: &mut local_contact,
+                active: &mut active,
+                draining: &mut draining,
+                replacements: &mut replacements,
+                replacement_tasks: &mut replacement_tasks,
+                quality: &mut quality,
+                noncanonical_outbound: &mut noncanonical_outbound,
+                known_networks: &[],
+                page_sender: &page_sender,
+                event_sender: &event_sender,
+                actor_tasks: &mut actor_tasks,
+                gossip_cursor: &mut gossip_cursor,
+            }
+            .finish_authenticated(
+                preferred.clone(),
+                exchange(),
+                (preferred_origin, super::Footing::default()),
+                None,
+                registered_old,
+            )?;
+            let held = active.get(&peer.node_id()).ok_or("fallback dropped before proof")?;
+            assert_eq!(held.stable_id(), existing_id);
+            assert!(held.close_reason().is_none() && preferred.close_reason().is_none());
+            assert!(replacements.remove(&peer.node_id()).is_some());
+            replacement_tasks.shutdown().await;
+            before.assert_unchanged(&local_state, &directory, &config, &local_contact, &peer_journal)?;
+        }
         noncanonical_outbound.remove(&peer.node_id());
         LiveSessionState {
             update: None,

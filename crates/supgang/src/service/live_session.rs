@@ -219,8 +219,23 @@ impl LiveSessionState<'_> {
             connection.close(2_u8.into(), b"stale candidate lost admission race");
             return Ok(());
         }
+        // Dials that crossed leave two sessions, and only the preferred
+        // direction ranks the same on both ends. Each end may already hold
+        // the fallback while the other has moved to the preferred one, so
+        // closing the preferred one here, or dropping the fallback before the
+        // peer is known to have the preferred one, could end both.
+        let preferred_over_fallback = current
+            .filter(|_| {
+                self.noncanonical_outbound.contains(&exchange.peer)
+                    && super::peer_actor::is_preferred(self.local_node, exchange.peer, origin)
+            })
+            .map(|current| super::liveness::Superseded {
+                id: current.stable_id(),
+                old_live: current.close_reason().is_none(),
+            });
         if registered_old.is_some_and(|(old, _)| current.is_some_and(|current| current.stable_id() == old))
             && superseded.is_none()
+            && preferred_over_fallback.is_none()
         {
             #[cfg(test)]
             super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::AdmissionRejected);
@@ -234,6 +249,7 @@ impl LiveSessionState<'_> {
                     old_live: true,
                 })
             })
+            .or(preferred_over_fallback)
             .filter(|stale| {
                 self.active
                     .get(&exchange.peer)
