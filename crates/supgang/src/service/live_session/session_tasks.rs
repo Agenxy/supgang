@@ -8,12 +8,22 @@
 //! peer proving a session this end has dropped: the peer then backs off, and
 //! its per-source handshake allowance is spent on nothing.
 
-use std::{collections::HashMap, net::IpAddr};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::IpAddr,
+};
 
 use tokio::task::{AbortHandle, Id, JoinError};
 
 use super::{OutboundDials, SessionTaskResult, finishing::Finishing};
-use crate::{ids::NodeId, network::InterfaceNetwork};
+use crate::{
+    ids::NodeId,
+    network::InterfaceNetwork,
+    service::{
+        active::ActiveConnection,
+        retry_schedule::{should_attempt_peer, wants_on_link_path},
+    },
+};
 
 /// The networks this computer was on when an attempt began.
 #[derive(Clone, Debug, Default)]
@@ -49,11 +59,19 @@ impl Footing {
     }
 }
 
+/// A tracked direct dial.
+pub(super) struct Dial {
+    pub(super) peer: NodeId,
+    /// Whether it holds the round's slot.
+    pub(super) claims_round: bool,
+    /// Tells a dial begun without a direct session that one now exists.
+    pub(super) yields: Option<tokio::sync::watch::Sender<bool>>,
+}
+
 struct Attempt {
     handle: AbortHandle,
     footing: Footing,
-    /// The peer of a tracked direct dial, and whether it holds the round's slot.
-    dial: Option<(NodeId, bool)>,
+    dial: Option<Dial>,
 }
 
 /// One pool of session attempts. The callers bound its length.
@@ -69,7 +87,7 @@ impl SessionTasks {
     pub(super) fn spawn(
         &mut self,
         footing: Footing,
-        dial: Option<(NodeId, bool)>,
+        dial: Option<Dial>,
         attempt: impl Future<Output = SessionTaskResult> + Send + 'static,
     ) {
         let handle = self.tasks.spawn(attempt);
@@ -91,6 +109,31 @@ impl SessionTasks {
         }
     }
 
+    /// Tells the dials that a peer's own connection has overtaken to yield.
+    ///
+    /// A first packet sent before the peer was listening is repeated a second
+    /// or more later, long after the peer connected by itself. Left alone it
+    /// makes a second session that replaces the first one just as tunnels
+    /// start on it. A dial that can reach the peer on an attached network
+    /// goes on while the session does not use one.
+    pub(in crate::service) fn yield_to_sessions(&self, active: &BTreeMap<NodeId, ActiveConnection>) {
+        let networks = crate::network::interface_networks().unwrap_or_default();
+        for attempt in self.wanted.values() {
+            let Some((peer, yields)) = attempt
+                .dial
+                .as_ref()
+                .and_then(|dial| Some((dial.peer, dial.yields.as_ref()?)))
+            else {
+                continue;
+            };
+            if !should_attempt_peer(active, peer)
+                && (attempt.footing.links.is_empty() || !wants_on_link_path(active, peer, &networks))
+            {
+                yields.send_replace(true);
+            }
+        }
+    }
+
     /// Waits until an attempt has finished, without taking its result.
     pub(super) async fn finished(&mut self) {
         self.tasks.finished().await;
@@ -103,8 +146,8 @@ impl SessionTasks {
             let holds = attempt.footing.holds(networks);
             if !holds {
                 attempt.handle.abort();
-            } else if let Some((peer, claims_round)) = attempt.dial {
-                dials.start(peer, claims_round);
+            } else if let Some(dial) = &attempt.dial {
+                dials.start(dial.peer, dial.claims_round);
             }
             holds
         });
@@ -118,7 +161,7 @@ impl SessionTasks {
 
 #[cfg(test)]
 mod tests {
-    use super::{Footing, OutboundDials, SessionTaskResult, SessionTasks};
+    use super::{Dial, Footing, OutboundDials, SessionTaskResult, SessionTasks};
     use crate::{ids::NodeId, network::InterfaceNetwork};
     use std::net::IpAddr;
 
@@ -155,7 +198,11 @@ mod tests {
                 dials.start(peer, claims_round);
                 tasks.spawn(
                     Footing::on(vec![on], []),
-                    Some((peer, claims_round)),
+                    Some(Dial {
+                        peer,
+                        claims_round,
+                        yields: None,
+                    }),
                     std::future::pending::<SessionTaskResult>(),
                 );
             }

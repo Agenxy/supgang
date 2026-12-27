@@ -525,6 +525,7 @@ async fn service_loop(
             &mut gossip_cursor,
         )?;
         fresh_peers.observe(directory, &active);
+        outbound_tasks.yield_to_sessions(&active);
         let retry_interval = config.retry_interval;
         let mut live = LiveSessionState {
             update: Some(&update_context),

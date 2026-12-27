@@ -9,6 +9,7 @@ use super::{
     Footing, LiveSessionState, OutboundDials, RememberedPeerSchedule, SessionTaskResult, SessionTasks, completed,
     path_class,
     recovery::{on_link_bypass_candidates, recovery_candidates},
+    session_tasks::Dial,
 };
 use crate::{
     contact::PeerContact,
@@ -122,7 +123,13 @@ pub(super) fn spawn_dial(
     let capped_address = live.quality.capped_address(target);
     dials.start(target, claims_outbound_slot);
     let footing = Footing::now(candidates.iter().map(|(_, address)| address.ip()));
-    tasks.spawn(footing, Some((target, claims_outbound_slot)), async move {
+    let (yields, yielding) = tokio::sync::watch::channel(false);
+    let dial = Dial {
+        peer: target,
+        claims_round: claims_outbound_slot,
+        yields: should_attempt_peer(live.active, target).then_some(yields),
+    };
+    tasks.spawn(footing, Some(dial), async move {
         let authenticated = dial_peer(
             &endpoint,
             &SessionAuthentication {
@@ -135,6 +142,7 @@ pub(super) fn spawn_dial(
             },
             &candidates,
             capped_address,
+            Some(yielding),
         )
         .await;
         let result = completed(
