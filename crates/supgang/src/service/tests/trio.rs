@@ -129,23 +129,26 @@ pub(super) fn open_settled(computer: &Computer, target: NodeId, name: &str) -> R
     Ok(stream)
 }
 
+/// Session changes one refused tunnel may meet; more would mean the sessions
+/// keep replacing each other.
+const MAX_INTERRUPTIONS: usize = 3;
+
 /// Asks for a tunnel the target must refuse, and asks again while the answer
 /// is only that the session changed meanwhile, as `connect` does: such an
 /// attempt may never have reached the target.
 pub(super) fn refused(computer: &Computer, target: NodeId, name: &str) -> Result<(), Error> {
-    eventually(PAIRING, || {
+    for _ in 0..MAX_INTERRUPTIONS {
         match super::sim_harness::open_tunnel(computer, target, name) {
-            Ok(_) => Err(format!("{name} was opened").into()),
-            Err(error) => Ok((error.to_string() != crate::control::PEER_SESSION_FAILED).then_some(())),
+            Ok(_) => return Err(format!("{name} was opened").into()),
+            Err(error) if error.to_string() == crate::control::PEER_SESSION_FAILED => {}
+            Err(_) => return Ok(()),
         }
-    })?
-    .ok_or_else(|| {
-        format!(
-            "{name} never got an answer; connections {:?}",
-            recent_connections(computer)
-        )
-        .into()
-    })
+    }
+    Err(format!(
+        "{name} never got an answer; connections {:?}",
+        recent_connections(computer)
+    )
+    .into())
 }
 
 /// The computer's recent connection events, for a failure message.

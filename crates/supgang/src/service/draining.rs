@@ -62,12 +62,12 @@ impl DrainingConnections {
     /// since the peer may not have switched yet and may still open tunnels
     /// on it.
     pub(super) fn begin(&mut self, peer: NodeId, connection: ActiveConnection, successor: usize, now: Instant) {
-        if let Some(previous) = self.slots.remove(&peer) {
-            previous.connection.invalidate(b"newer tunnel drain replaced old drain");
-        }
         if !connection.has_tunnels() {
             self.supersede_until_switch(peer, connection, b"superseded path has no tunnels", successor, now);
             return;
+        }
+        if let Some(previous) = self.slots.remove(&peer) {
+            previous.connection.invalidate(b"newer tunnel drain replaced old drain");
         }
         self.drain(peer, connection, now);
     }
@@ -135,14 +135,9 @@ impl DrainingConnections {
         successor: usize,
         now: Instant,
     ) {
-        // One handover per peer: a newer one replaces the older outright.
-        self.superseded.retain(|held| {
-            let older = held.peer == peer;
-            if older {
-                held.connection.invalidate(held.reason);
-            }
-            !older
-        });
+        // One handover per peer: a newer one ends the older, whose tunnels
+        // still drain if the slot is free.
+        self.release_where(now, |held| held.peer == peer);
         self.hold(peer, connection, reason, successor, now);
     }
 

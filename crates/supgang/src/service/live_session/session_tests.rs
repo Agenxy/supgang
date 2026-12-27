@@ -25,30 +25,6 @@ use crate::{
 };
 
 #[test]
-fn simultaneous_replacement_proofs_choose_the_same_preferred_connection() {
-    let lower = NodeId::from_bytes([1; 32]);
-    let higher = NodeId::from_bytes([2; 32]);
-    assert!(super::super::peer_actor::preferred_over_pending(
-        lower,
-        higher,
-        ConnectionOrigin::Inbound,
-        ConnectionOrigin::Outbound,
-    ));
-    assert!(super::super::peer_actor::preferred_over_pending(
-        higher,
-        lower,
-        ConnectionOrigin::Outbound,
-        ConnectionOrigin::Inbound,
-    ));
-    assert!(!super::super::peer_actor::preferred_over_pending(
-        lower,
-        higher,
-        ConnectionOrigin::Outbound,
-        ConnectionOrigin::Inbound,
-    ));
-}
-
-#[test]
 fn network_change_drains_obsolete_handshakes_in_every_lane() -> Result<(), Box<dyn std::error::Error>> {
     transport::build_runtime()?.block_on(async {
         let mut tasks = super::SessionTasks::default();
@@ -441,10 +417,10 @@ fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
         let mut replacement_tasks = super::Finishing::default();
         let mut quality = super::super::path_quality::PathQualityWatch::default();
         noncanonical_outbound.insert(peer.node_id());
-        let preferred_origin = if local_state.identity().device.node_id() < peer.node_id() {
-            ConnectionOrigin::Outbound
+        let (preferred_origin, fallback_origin) = if local_state.identity().device.node_id() < peer.node_id() {
+            (ConnectionOrigin::Outbound, ConnectionOrigin::Inbound)
         } else {
-            ConnectionOrigin::Inbound
+            (ConnectionOrigin::Inbound, ConnectionOrigin::Outbound)
         };
         LiveSessionState {
             update: None,
@@ -468,7 +444,7 @@ fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
         .finish_authenticated(
             stale,
             exchange(),
-            (preferred_origin, super::Footing::default()),
+            (fallback_origin, super::Footing::default()),
             None,
             Some((existing_id.wrapping_add(1), true)),
         )?;
@@ -478,9 +454,15 @@ fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
         );
         before.assert_unchanged(&local_state, &directory, &config, &local_contact, &peer_journal)?;
         // Dials crossed: whether or not this end already held the fallback
-        // when the preferred connection began, it keeps the fallback until
-        // the peer proves it has the preferred one too, and closes neither.
-        for registered_old in [None, Some((existing_id, true))] {
+        // when the preferred connection began, and whether or not an earlier
+        // session had just ended, it keeps the fallback until the peer proves
+        // it has the preferred one too, and closes neither.
+        for registered_old in [
+            None,
+            Some((existing_id, true)),
+            Some((existing_id.wrapping_add(1), false)),
+            Some((existing_id.wrapping_add(1), true)),
+        ] {
             let (preferred, _remote) = connection_pair(&server, &client, server_identity.key_id()).await?;
             LiveSessionState {
                 update: None,

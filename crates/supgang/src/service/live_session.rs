@@ -26,6 +26,7 @@ use super::{
 use super::make_local_contact;
 
 mod completion;
+mod crossed;
 mod dials;
 mod direct;
 mod finishing;
@@ -171,6 +172,13 @@ impl LiveSessionState<'_> {
         self.blocks().contains(peer).then_some(b"authentication failed")
     }
 
+    /// Whether replacing the peer's session would need its one drain slot
+    /// while that still holds the tunnels of an earlier one. A session
+    /// without tunnels needs no slot.
+    fn needs_taken_drain_slot(&self, peer: NodeId) -> bool {
+        self.draining.contains(peer) && self.active.get(&peer).is_some_and(ActiveConnection::has_tunnels)
+    }
+
     fn snapshot(&self, device: &Arc<DeviceIdentity>) -> SessionSnapshot {
         SessionSnapshot {
             device: Arc::clone(device),
@@ -206,54 +214,56 @@ impl LiveSessionState<'_> {
             return Ok(());
         }
         let current = self.active.get(&exchange.peer);
-        let raced = registered_old.and_then(|(old, was_active)| {
-            current
-                .filter(|current| current.stable_id() != old)
-                .map(|current| (was_active, current))
+        let live = |current: &ActiveConnection| super::liveness::Superseded {
+            id: current.stable_id(),
+            old_live: current.close_reason().is_none(),
+        };
+        let preferred = super::peer_actor::is_preferred(self.local_node, exchange.peer, origin);
+        let fallback = self.noncanonical_outbound.contains(&exchange.peer);
+        let kept = current.and_then(|current| {
+            crossed::kept(
+                (current.remote_address(), !fallback),
+                (connection.remote_address(), preferred),
+            )
         });
-        if raced.is_some_and(|(was_active, current)| {
-            was_active
-                || crate::candidate::canonical_socket_address(current.remote_address())
-                    != crate::candidate::canonical_socket_address(connection.remote_address())
-        }) {
+        // This attempt began before the current session existed, so nothing
+        // compared the two yet: the dials crossed. Each end may already hold
+        // either one, so both keep the same one by `crossed::kept`, and the
+        // old one lasts until the peer is known to have the new one.
+        let unseen = current.filter(|current| registered_old.is_none_or(|(old, _)| old != current.stable_id()));
+        let crossed = unseen
+            .filter(|current| current.close_reason().is_some() || kept == Some(crossed::Kept::Offered))
+            .map(live);
+        let raced = unseen.filter(|_| crossed.is_none()).and_then(|current| {
+            let (_, was_active) = registered_old?;
+            Some((was_active, current))
+        });
+        if unseen.is_some() && crossed.is_none() && kept == Some(crossed::Kept::Existing)
+            || raced.is_some_and(|(was_active, current)| {
+                was_active
+                    || crate::candidate::canonical_socket_address(current.remote_address())
+                        != crate::candidate::canonical_socket_address(connection.remote_address())
+            })
+        {
             #[cfg(test)]
             super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::AdmissionRejected);
             connection.close(2_u8.into(), b"stale candidate lost admission race");
             return Ok(());
         }
-        // Dials that crossed leave two sessions, and only the preferred
-        // direction ranks the same on both ends. Each end may already hold
-        // the fallback while the other has moved to the preferred one, so
-        // closing the preferred one here, or dropping the fallback before the
-        // peer is known to have the preferred one, could end both. A worse
-        // path is no such pair: only a dead session gives way to it.
+        // The peer may have dialled this one before it saw the fallback this
+        // end already held.
         let preferred_over_fallback = current
-            .filter(|current| {
-                self.noncanonical_outbound.contains(&exchange.peer)
-                    && super::peer_actor::is_preferred(self.local_node, exchange.peer, origin)
-                    && (current.close_reason().is_some()
-                        || !super::liveness::is_worse_path(current.remote_address(), connection.remote_address()))
-            })
-            .map(|current| super::liveness::Superseded {
-                id: current.stable_id(),
-                old_live: current.close_reason().is_none(),
-            });
-        if registered_old.is_some_and(|(old, _)| current.is_some_and(|current| current.stable_id() == old))
-            && superseded.is_none()
-            && preferred_over_fallback.is_none()
-        {
+            .filter(|_| fallback && preferred && kept == Some(crossed::Kept::Offered))
+            .map(live);
+        if current.is_some() && unseen.is_none() && superseded.is_none() && preferred_over_fallback.is_none() {
             #[cfg(test)]
             super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::AdmissionRejected);
             connection.close(2_u8.into(), b"established path kept over duplicate");
             return Ok(());
         }
-        let selected_old = superseded
-            .or_else(|| {
-                raced.map(|(_, current)| super::liveness::Superseded {
-                    id: current.stable_id(),
-                    old_live: true,
-                })
-            })
+        let selected_old = crossed
+            .or(superseded)
+            .or_else(|| raced.map(|(_, current)| live(current)))
             .or(preferred_over_fallback)
             .filter(|stale| {
                 self.active
@@ -273,10 +283,7 @@ impl LiveSessionState<'_> {
         if !old.old_live {
             return self.admit_authenticated(connection, exchange, origin, Some(old.id), VecDeque::new());
         }
-        // A drain slot holds tunnels from a replaced session. It blocks only a
-        // further replacement of a session that is still active: with none,
-        // the newcomer evicts nothing and must not wait for the drain.
-        if (self.draining.contains(exchange.peer) && self.active.contains_key(&exchange.peer))
+        if self.needs_taken_drain_slot(exchange.peer)
             || (self.replacements.len() >= self.config.max_active_peers
                 && !self.replacements.contains_key(&exchange.peer))
         {
@@ -285,13 +292,17 @@ impl LiveSessionState<'_> {
         }
         let peer = exchange.peer;
         if let Some(pending) = self.replacements.get(&peer) {
-            if !super::peer_actor::preferred_over_pending(self.local_node, peer, pending.origin, origin)
-                || pending.old_id != old.id
+            if !crossed::beats_pending(
+                self.local_node,
+                peer,
+                (pending.connection.remote_address(), pending.origin),
+                (connection.remote_address(), origin),
+            ) || pending.old_id != old.id
             {
                 connection.close(2_u8.into(), b"replacement already in progress");
                 return Ok(());
             }
-            // Prefer the same connection direction on both peers when
+            // Prefer the same connection on both peers when
             // simultaneous dials start proof on different paths.
             if let Some(fallback) = self.replacements.remove(&peer) {
                 fallback
@@ -357,7 +368,7 @@ impl LiveSessionState<'_> {
                 .get(&exchange.peer)
                 .is_some_and(|active| active.stable_id() == *stale)
         });
-        if selected_old.is_some() && self.draining.contains(exchange.peer) {
+        if selected_old.is_some() && self.needs_taken_drain_slot(exchange.peer) {
             // One drain slot per peer: keep the already-held tunnels instead
             // of evicting them for another quality migration.
             connection.close(2_u8.into(), b"previous tunnel drain in progress");
@@ -404,6 +415,9 @@ impl LiveSessionState<'_> {
             },
         );
         if let Some(replaced) = replaced_fallback {
+            if let Some(active) = self.active.get_mut(&exchange.peer) {
+                active.inherit_peer_release(&replaced);
+            }
             self.draining
                 .supersede_fallback(exchange.peer, replaced, connection_id, tokio::time::Instant::now());
         }

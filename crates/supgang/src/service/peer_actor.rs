@@ -26,8 +26,8 @@ use super::{
 };
 
 mod admission;
+pub(super) use admission::is_preferred;
 use admission::{ConnectionAdmission, CurrentConnection, OfferedConnection, connection_admission, offered_connection};
-pub(super) use admission::{is_preferred, preferred_over_pending};
 
 const CLOSED_EVENT_TIMEOUT: Duration = Duration::from_secs(1);
 
