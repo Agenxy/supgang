@@ -1,4 +1,4 @@
-use super::{classify, disabled_field, launchd_field, systemd_field, version_note};
+use super::{classify, disabled_field, launchd_field, systemd_blocked, systemd_field, version_note};
 
 #[test]
 fn status_only_inventory_is_discarded_while_captured_output_stays_bounded() -> Result<(), Box<dyn std::error::Error>> {
@@ -117,4 +117,19 @@ fn an_older_or_unversioned_service_names_the_mismatch_and_refresh_remedy() -> Re
     }
     assert_eq!(version_note(crate::VERSION), None);
     Ok(())
+}
+
+#[test]
+fn a_unit_that_is_only_not_enabled_is_not_disabled_by_the_owner() {
+    // `supgang service install` starts the unit and leaves it not enabled.
+    let mut report = super::super::report("systemd-user", true, true, true);
+    report.observation.manager_pid = Some(41);
+    report.observation.socket_pid = Some(42);
+    report.observation.socket_parent_pid = Some(41);
+    classify(&mut report, true, systemd_blocked("disabled"));
+    assert_eq!(report.state, "running");
+    for enablement in ["enabled", "enabled-runtime", "linked", "static", "", "disabled"] {
+        assert!(!systemd_blocked(enablement), "{enablement}");
+    }
+    assert!(systemd_blocked("masked") && systemd_blocked("masked-runtime"));
 }

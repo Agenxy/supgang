@@ -26,12 +26,28 @@ owner-directory and symlink validation remains in force.
 | Duty | Verdict | Code and remaining work |
 |---|---|---|
 | Installed versus running identity | Cannot yet fully prove attribution | `Observation` reports the protected installed path, definition path, manager program when available, manager PID and kernel-observed socket PID separately. `classify` distinguishes an answering socket without an active manager. The OS parent PID distinguishes a supervisor child from an unrelated process even while the manager is active. If parent evidence is unavailable it reports `different-pids-ownership-unverified`. Comparing the actual loaded executable to installed bytes still needs OS executable evidence; equal version strings and paths cannot prove it. Status is a point-in-time observation, not an atomic process snapshot. |
-| Persistent manager state | Fixed | `launchd_disabled` parses the exact owner's label in `print-disabled`, accepting both boolean and enabled/disabled spellings. `observe_systemd` reports `UnitFileState` and `loginctl show-user` lingering. Unavailable lingering is null, not false. Definition files alone are never treated as enablement evidence. |
+| Persistent manager state | Fixed | `launchd_disabled` parses the exact owner's label in `print-disabled`, accepting both boolean and enabled/disabled spellings. `observe_systemd` reports `UnitFileState`, and lingering from `/var/lib/systemd/linger`, which can be read without a login. Only a masked unit counts as disabled by the owner. Unavailable lingering is null, not false. Definition files alone are never treated as enablement evidence. |
 | No incidental persistent manager changes | Fixed for ordinary service operations | `macos::bootstrap` no longer enables the job and refuses an owner-disabled label. Linux install starts the unit without enabling it or changing lingering; masked units are refused. To opt into Linux login startup, the owner runs `systemctl --user enable supgang.service`. Uninstall removes the unit's enablement as part of the explicitly requested removal. The separate privileged helper explicitly plans boot enablement or persistent disablement for owner approval. |
 | Display identities | Conforms | `definition::render_launchd` fixes `org.agenxy.supgang`; `boot_definition` adds the owner UID. `render_systemd` sets the unit description and `SyslogIdentifier=supgang`. Both renderers explicitly discard stdout/stderr; status names that destination instead of implying an empty log file proves readiness. |
 | Daemon configuration validation before install | Fixed for static configuration; cannot yet guarantee every startup condition | `validate_state` replays protected identity/journal, refuses local revocation, and validates settings and profile; `validated_endpoints` applies the daemon's `EndpointConfig::read`; `validate_policy` rejects fixed endpoints plus router mapping. Renderers reject relative/non-Unicode paths, control characters and invalid XML characters. Dynamic interface discovery, socket availability, journal/runtime races and transport-key availability still require actual startup and its bounded readiness check. A fully shared read-only daemon preflight is not yet implemented. |
 | Minimal privilege and exact approval | Conforms within the existing boot setup boundary | `system_boot::perform` refuses install/stop/uninstall as `BootApprovalRequired`. Runtime work remains owner-only. `tools/setup_macos.py::main` presents the explicit action before elevation; `validate_installed` and `approve_runtime` verify the fixed owner artifact and signing identity. The privileged subprocess deliberately uses isolated system Python, rather than resolving an owner-writable interpreter as root. |
 | Local stopped-service warning | Conforms | `platform_service::local_health` reads the definition and asks the manager only when it names this state directory: `launchctl print-disabled` and `print` for the `gui`/`user` agent or the `system` boot job, or one `systemctl --user show`, each bounded and within about three seconds in all for `status` and MCP. It never starts, enables or loads anything, and reports `unknown` rather than `stopped` when the manager cannot be read. An owner's `service stop --hold` reason is kept in `service-hold.json`, never in `settings.toml` or a record that an older release parses; tests never ask the real manager. |
+
+## Linux under real systemd
+
+`tools/accept_linux_service.py` runs in the CI job `Linux service under systemd`. It installs with
+`make install` and umask 0002, then uses two throwaway accounts over SSH. It covers install, status,
+doctor, stop, hold, start, restart, refresh, replacement by a second build, the return of a killed
+supervisor and a killed payload, a start with nobody logged in, two paired members, 1 MiB through
+an exposure, an address that appears and disappears, 90 frozen seconds, the owner setup with no
+firewall, ufw and firewalld, masking, and uninstall. A check that does not run fails the job.
+
+On 2026-12-27 the same tool ran by hand in a Fedora 45 container (systemd 262) whose `/home` is a
+link to `/var/home`: 24 of 25 checks passed. The other one needs ufw, which does not work in that
+container; the firewalld check passed.
+
+It does not cover a real restart, a real suspend, a lid, a Wi-Fi change, SELinux in enforcing mode,
+or other distributions in CI. Those need a physical computer.
 
 ## Tests and static enforcement
 

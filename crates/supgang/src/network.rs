@@ -120,9 +120,12 @@ fn is_automatic_interface(name: &str) -> bool {
         "flannel",
         "gif",
         "ifb",
+        "incusbr",
         "ipsec",
         "kube",
         "llw",
+        "lxcbr",
+        "lxdbr",
         "nan",
         "p2p",
         "podman",
@@ -131,12 +134,19 @@ fn is_automatic_interface(name: &str) -> bool {
         "tap",
         "tun",
         "utun",
+        "vboxnet",
         "veth",
         "virbr",
+        "vmnet",
+        "vnet",
         "wg",
         "zt",
     ];
-    !VIRTUAL_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+    // Docker names the bridge of each extra network after its 12-digit ID.
+    let docker_network = name
+        .strip_prefix("br-")
+        .is_some_and(|id| id.len() == 12 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    !docker_network && !VIRTUAL_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// Returns whether an address shares a directly attached prefix with this host.
@@ -310,11 +320,33 @@ mod tests {
     #[test]
     fn automatic_discovery_excludes_overlay_and_virtual_interfaces() {
         for physical in [
-            "en0", "en1", "eth0", "wlan0", "wlp2s0", "wwan0", "bond0", "bridge0", "br-lan",
+            "en0",
+            "en1",
+            "eth0",
+            "wlan0",
+            "wlp2s0",
+            "wwan0",
+            "bond0",
+            "bridge0",
+            "br-lan",
+            "br-guestfloor12",
         ] {
             assert!(is_automatic_interface(physical), "{physical}");
         }
-        for virtual_name in ["awdl0", "docker0", "ipsec0", "tailscale0", "utun4", "veth1234", "wg0"] {
+        for virtual_name in [
+            "awdl0",
+            "br-0a1b2c3d4e5f",
+            "docker0",
+            "incusbr0",
+            "ipsec0",
+            "lxdbr0",
+            "tailscale0",
+            "utun4",
+            "vboxnet0",
+            "veth1234",
+            "vnet3",
+            "wg0",
+        ] {
             assert!(!is_automatic_interface(virtual_name), "{virtual_name}");
         }
     }

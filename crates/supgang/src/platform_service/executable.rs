@@ -86,7 +86,7 @@ fn validate_source(file: &File) -> Result<(), ServiceError> {
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file()
         || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o022 != 0
+        || crate::storage::Access::of(&metadata).lets_others_write()
         || metadata.len() == 0
         || metadata.len() > MAX_EXECUTABLE_BYTES
         || supgang_acl::reject_non_owner_grants(file).is_err()
@@ -98,7 +98,7 @@ fn validate_source(file: &File) -> Result<(), ServiceError> {
 
 fn validate_installed_at(path: &Path) -> Result<(), ServiceError> {
     let parent = path.parent().ok_or(ServiceError::UnsafeExecutable)?;
-    validate_owner_directory(parent).map_err(|_| ServiceError::UnsafeExecutable)?;
+    validate_owner_directory(parent)?;
     let no_follow = i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).map_err(|_| ServiceError::UnsafeExecutable)?;
     let file = OpenOptions::new().read(true).custom_flags(no_follow).open(path)?;
     let metadata = file.metadata()?;

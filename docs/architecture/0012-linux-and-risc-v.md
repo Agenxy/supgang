@@ -101,6 +101,36 @@ The vault (ADR 0009) needs hardware custody, so on Linux it needs a TPM 2.0.
   Apple codesigning, and the LMS root (ADR 0010) on the Secure Enclave.
 - No phase may weaken a gate on any platform to make another platform pass.
 
+## Addendum: installing and running on Linux (2026-12-27)
+
+Part of #131. What now holds on Linux, amd64 and arm64:
+
+- The complete gate runs on `ubuntu-24.04-arm` in CI, beside `ubuntu-24.04`.
+- `tools/accept_linux_service.py` runs in CI under real systemd. It uses throwaway accounts with
+  Ubuntu's own login settings over SSH, and it fails if any of its checks does not run.
+- `tools/setup_linux.py` is the counterpart of `tools/setup_macos.py`: start at boot, and the port in
+  an active ufw or firewalld. `supgang service install` still changes neither enablement nor
+  lingering.
+- `install-candidate.yml` builds unsigned Linux candidates for glibc 2.34 or newer. Signed release
+  artifacts are still missing.
+
+What is weaker than on macOS, and where the owner sees it:
+
+| Property | Linux | Shown by | What changes it |
+|---|---|---|---|
+| Starts at login | Only if the unit is enabled; launchd needs nothing | `local-service` in `status` and `doctor` | `systemctl --user enable supgang.service` |
+| Runs before login and after logout | Only if the account lingers | the same | `sudo loginctl enable-linger NAME` |
+| Vault and agent signing | Need a TPM 2.0 the account may use; every supported Mac has a Secure Enclave | `vault-hardware` in `doctor` | Join the group that owns `/dev/tpmrm0`; without a TPM, nothing |
+| Owner presence | No hardware confirms it, so operations that need it are refused; Touch ID on macOS | `platform-parity` in `doctor` | Nothing yet |
+| Who published the program | Not checked when it starts; macOS checks its signature | `platform-parity` | Nothing; compare the SHA-256 |
+
+A folder on the way to Supgang's files that its owner's group can write to is accepted only if that
+group is the account's own: the same name, the account's primary group, no other member, and no
+other account with that primary group. Everyone who can write there is then the owner. Debian and
+Ubuntu's OpenSSH applies this rule to `authorized_keys`. An administrator could add a member later;
+the rule is checked again on every use, and the state directory itself stays at mode 0700. An
+account known only to a directory server is refused.
+
 ## Addendum: K3 self-hosted riscv64 CI runner (2026-11-28)
 
 GitHub's official `actions/runner` does not publish a `linux-riscv64` release
