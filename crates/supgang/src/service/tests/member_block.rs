@@ -96,7 +96,7 @@ fn peer_row(fleet: &Fleet, index: usize, peer: NodeId) -> Result<crate::cli_peer
 
 /// Stops the owner's computer and gives it the profile an installed service
 /// has, which commands read while it is stopped.
-fn stop_with_profile(fleet: &mut Fleet) -> Result<(), Error> {
+pub(super) fn stop_with_profile(fleet: &mut Fleet) -> Result<(), Error> {
     fleet.stop(OWNER)?;
     let computer = fleet.computer(OWNER)?;
     let _name = crate::profile::load_or_create(&computer.path, computer.node)?;

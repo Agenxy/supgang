@@ -1,7 +1,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use super::{BlockedMembers, FILE_NAME, MAX_BLOCKED, load, save};
-use crate::ids::NodeId;
+use crate::{ids::NodeId, settings::LostLimits};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -25,7 +25,7 @@ fn an_absent_list_blocks_no_one_and_a_saved_one_round_trips_owner_only() -> Resu
     let mut blocked = BlockedMembers::default();
     assert!(blocked.block(node(1), 10)?);
     assert!(!blocked.block(node(1), 99)?);
-    save(&path, &blocked)?;
+    save(&path, &blocked, LostLimits::Refuse)?;
     let read = load(&path)?;
     assert!(read.contains(&node(1)) && !read.contains(&node(2)));
     assert_eq!(
@@ -36,7 +36,7 @@ fn an_absent_list_blocks_no_one_and_a_saved_one_round_trips_owner_only() -> Resu
     let mode = std::fs::metadata(path.join(FILE_NAME))?.permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     assert!(blocked.unblock(&node(1)) && !blocked.unblock(&node(1)));
-    save(&path, &blocked)?;
+    save(&path, &blocked, LostLimits::Refuse)?;
     assert_eq!(load(&path)?, BlockedMembers::default());
     Ok(())
 }
@@ -48,7 +48,7 @@ fn the_list_is_bounded_and_its_largest_encoding_fits_the_file_bound() -> Result<
     for index in 0..MAX_BLOCKED {
         blocked.block(node(index), u64::MAX)?;
     }
-    save(&path, &blocked)?;
+    save(&path, &blocked, LostLimits::Refuse)?;
     assert_eq!(load(&path)?.entries().len(), MAX_BLOCKED);
     assert!(blocked.block(node(MAX_BLOCKED), 1).is_err());
     Ok(())
@@ -81,7 +81,7 @@ fn an_unusable_list_fails_closed_says_so_and_is_never_overwritten() -> Result<()
             message.contains(FILE_NAME) && message.contains("admits no one"),
             "{message}"
         );
-        assert!(save(&path, &BlockedMembers::default()).is_err());
+        assert!(save(&path, &BlockedMembers::default(), LostLimits::Refuse).is_err());
         assert_eq!(std::fs::read_to_string(&file)?, content);
     }
     std::fs::write(&file, r#"{"version":1,"blocked":[]}"#)?;

@@ -14,6 +14,7 @@ use super::ServiceError;
 use crate::{
     ids::NodeId,
     member_block::{self, BlockedMembers},
+    settings::LostLimits,
     tunnel_log::{Direction, Outcome, TunnelLog},
 };
 
@@ -83,34 +84,45 @@ impl Blocks {
     /// first: a failed save leaves it blocked until the service stops, and the
     /// next block tries the save again. Returns whether anything changed,
     /// which includes saving an earlier block.
-    pub(super) fn block(&self, state_directory: &Path, node: NodeId, now: u64) -> Result<bool, BlockError> {
+    pub(super) fn block(
+        &self,
+        state_directory: &Path,
+        node: NodeId,
+        now: u64,
+        if_lost: LostLimits,
+    ) -> Result<bool, BlockError> {
         let mut list = self.current();
         if list.block(node, now).map_err(BlockError::Refused)? {
             self.unsaved.store(true, Ordering::Release);
             self.list.send_replace(list.clone());
         }
-        if !self.unsaved.load(Ordering::Acquire) {
+        if !self.unsaved.load(Ordering::Acquire) && if_lost == LostLimits::Refuse {
+            // In force, but only until a restart if the saved list is gone.
+            member_block::load(state_directory)
+                .map_err(|failure| BlockError::NotSaved(still_known(state_directory, failure)))?;
             return Ok(false);
         }
-        member_block::save(state_directory, &list).map_err(BlockError::NotSaved)?;
+        save(state_directory, &list, if_lost).map_err(BlockError::NotSaved)?;
         self.unsaved.store(false, Ordering::Release);
         Ok(true)
     }
 
     /// Saves the removal of a block, then applies it. Returns whether `node`
     /// was blocked; a failed save leaves it blocked.
-    pub(super) fn unblock(&self, state_directory: &Path, node: &NodeId) -> Result<bool, String> {
+    pub(super) fn unblock(&self, state_directory: &Path, node: &NodeId, if_lost: LostLimits) -> Result<bool, String> {
         let mut list = self.current();
-        if !list.unblock(node) {
+        let was_blocked = list.unblock(node);
+        if !was_blocked && if_lost == LostLimits::Refuse {
+            member_block::load(state_directory).map_err(|failure| still_known(state_directory, failure))?;
             return Ok(false);
         }
         // A failed save may still have replaced the file, so until one
         // succeeds the next block saves the list again.
         self.unsaved.store(true, Ordering::Release);
-        member_block::save(state_directory, &list)?;
+        save(state_directory, &list, if_lost)?;
         self.unsaved.store(false, Ordering::Release);
         self.list.send_replace(list);
-        Ok(true)
+        Ok(was_blocked)
     }
 
     /// Returns once `node` is blocked.
@@ -121,6 +133,23 @@ impl Blocks {
                 std::future::pending::<()>().await;
             }
         }
+    }
+}
+
+fn save(state_directory: &Path, list: &BlockedMembers, if_lost: LostLimits) -> Result<(), String> {
+    member_block::save(state_directory, list, if_lost).map_err(|failure| still_known(state_directory, failure))
+}
+
+/// A running service still holds the list whose file is missing, so the owner
+/// must not stop it before saving the list again.
+fn still_known(state_directory: &Path, failure: String) -> String {
+    if crate::settings::block_list_is_lost(state_directory) {
+        format!(
+            "{failure}. Do not stop Supgang first: the running service still holds the whole list, and that command \
+             now saves all of it"
+        )
+    } else {
+        failure
     }
 }
 

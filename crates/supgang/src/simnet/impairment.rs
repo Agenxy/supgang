@@ -2,7 +2,7 @@
 
 use std::{io, net::IpAddr, time::Duration};
 
-use super::{MAX_DATAGRAM_BYTES, Network, SiteId};
+use super::{HostId, MAX_DATAGRAM_BYTES, Network, SiteId, State};
 
 /// Which address family a simulated Internet impairment affects.
 #[derive(Clone, Copy, Debug)]
@@ -25,6 +25,13 @@ impl IpFamily {
             IpAddr::V6(_) => Self::V6,
         }
     }
+}
+
+/// What one host's own sending suffers in one family, wherever it goes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct HostImpairment {
+    silent: bool,
+    latency: Duration,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -89,6 +96,39 @@ impl Network {
         Ok(())
     }
 
+    /// Loses every datagram of one family that `host` sends, on the local
+    /// link as well as across the uplink, while its other family keeps
+    /// working: a path that went silent beside one that did not.
+    pub fn set_host_family_silent(&self, host: HostId, family: IpFamily, silent: bool) -> io::Result<()> {
+        self.lock()?
+            .hosts
+            .get_mut(host.0)
+            .ok_or_else(|| io::Error::other("unknown simulated host"))?
+            .impairment
+            .get_mut(family.index())
+            .ok_or_else(|| io::Error::other("unknown simulated address family"))?
+            .silent = silent;
+        Ok(())
+    }
+
+    /// Delays every datagram of one family that `host` sends by `one_way`, on
+    /// the local link as well as across the uplink: a LAN whose round trip
+    /// spikes while the host's other family is unaffected.
+    pub fn set_host_family_latency(&self, host: HostId, family: IpFamily, one_way: Duration) -> io::Result<()> {
+        if one_way > Duration::from_secs(2) {
+            return Err(io::Error::other("simulated latency above two seconds"));
+        }
+        self.lock()?
+            .hosts
+            .get_mut(host.0)
+            .ok_or_else(|| io::Error::other("unknown simulated host"))?
+            .impairment
+            .get_mut(family.index())
+            .ok_or_else(|| io::Error::other("unknown simulated address family"))?
+            .latency = one_way;
+        Ok(())
+    }
+
     /// Silently discards this family's oversized Internet datagrams at a site.
     pub fn set_family_mtu(&self, site: SiteId, family: IpFamily, max_datagram_bytes: Option<usize>) -> io::Result<()> {
         if max_datagram_bytes.is_some_and(|limit| !(1200..=MAX_DATAGRAM_BYTES).contains(&limit)) {
@@ -101,5 +141,25 @@ impl Network {
             .ok_or_else(|| io::Error::other("unknown simulated address family"))?
             .max_datagram_bytes = max_datagram_bytes;
         Ok(())
+    }
+}
+
+impl State {
+    fn host_impairment(&self, host: HostId, family: IpFamily) -> HostImpairment {
+        self.hosts
+            .get(host.0)
+            .and_then(|host| host.impairment.get(family.index()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Whether everything `host` sends in `family` is lost.
+    pub(super) fn silent(&self, host: HostId, family: IpFamily) -> bool {
+        self.host_impairment(host, family).silent
+    }
+
+    /// The extra one-way delay of what `host` sends in `family`.
+    pub(super) fn host_delay(&self, host: HostId, family: IpFamily) -> Duration {
+        self.host_impairment(host, family).latency
     }
 }

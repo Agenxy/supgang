@@ -29,6 +29,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a tunnel request waits for the service to admit the stream.
 const TUNNEL_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
 pub fn connect_service(
     state_directory: &Path,
     target: NodeId,
@@ -45,10 +46,63 @@ pub fn connect_service(
 ///
 /// Classes each failure: this computer's service or state, or the coded
 /// refusal the service gave for the peer.
+#[cfg(test)]
 pub fn connect_service_by(
     state_directory: &Path,
     target: NodeId,
     name: [u8; 16],
+    deadline: Instant,
+) -> Result<BlockingUnixStream, CommandError> {
+    open_stream(state_directory, (target, name, false), deadline)
+}
+
+/// Opens a tunnel that reports an abnormal end (see [`super::tunnel_stream`]),
+/// within [`TUNNEL_SETUP_TIMEOUT`]. The returned socket blocks.
+///
+/// # Errors
+///
+/// As [`connect_tunnel_by`].
+pub fn connect_tunnel(
+    state_directory: &Path,
+    target: NodeId,
+    name: [u8; 16],
+) -> Result<super::tunnel_stream::Tunnel, CommandError> {
+    connect_tunnel_by(state_directory, target, name, Instant::now() + TUNNEL_SETUP_TIMEOUT)
+}
+
+/// Opens a tunnel that reports an abnormal end, giving up at `deadline` as
+/// [`connect_service_by`] does. A local service that predates framing answers
+/// that the request is invalid; the tunnel is then opened unframed, and
+/// [`super::tunnel_stream::Tunnel::reports_abnormal_end`] says so.
+///
+/// # Errors
+///
+/// As [`connect_service_by`].
+pub fn connect_tunnel_by(
+    state_directory: &Path,
+    target: NodeId,
+    name: [u8; 16],
+    deadline: Instant,
+) -> Result<super::tunnel_stream::Tunnel, CommandError> {
+    let (stream, framed) = match open_stream(state_directory, (target, name, true), deadline) {
+        Err(failure) if failure.class.is_none() && failure.message == super::INVALID_REQUEST_MESSAGE => {
+            (open_stream(state_directory, (target, name, false), deadline)?, false)
+        }
+        opened => (opened?, true),
+    };
+    stream
+        .set_nonblocking(false)
+        .map_err(|_| "local tunnel blocking setup failed")?;
+    Ok(if framed {
+        super::tunnel_stream::Tunnel::framed(stream)
+    } else {
+        super::tunnel_stream::Tunnel::unframed(stream)
+    })
+}
+
+fn open_stream(
+    state_directory: &Path,
+    (target, name, framed): (NodeId, [u8; 16], bool),
     deadline: Instant,
 ) -> Result<BlockingUnixStream, CommandError> {
     let deadline = deadline.min(Instant::now() + TUNNEL_SETUP_TIMEOUT);
@@ -79,7 +133,7 @@ pub fn connect_service_by(
     };
     write_blocking_frame(
         &mut bounded,
-        &encode_request(ControlRequest::Connect { target, name }),
+        &encode_request(ControlRequest::Connect { target, name, framed }),
         MAX_REQUEST_BYTES,
     )
     .map_err(|error| failed(error, "local tunnel request failed"))?;

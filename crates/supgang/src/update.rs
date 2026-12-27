@@ -39,12 +39,14 @@ pub(crate) use delivery_queue::{
 };
 pub use error::UpdateError;
 pub use lifecycle::RefreshOutcome;
-pub use lifecycle::{UpdateStatus, activate_staged, cancel_activation, initialize_installed, status};
 pub(crate) use lifecycle::{
-    activation_pending, active_digest, initialize_installed_unlocked, initialize_service_installed_unlocked,
-    last_refresh_outcome, preflight_service_install_unlocked, preflight_service_refresh_unlocked,
-    record_refresh_outcome, revert_local_candidate_unlocked, revert_target, stage_local_candidate_unlocked,
+    ReplacedCopy, ReplacementPlan, activation_pending, active_digest, active_program, initialize_installed_unlocked,
+    initialize_service_installed_unlocked, last_refresh_outcome, plan_replacement_unlocked,
+    preflight_service_install_unlocked, preflight_service_refresh_unlocked, program_digest, record_refresh_outcome,
+    replace_unlocked, replacement_unfinished, revert_local_candidate_unlocked, revert_target,
+    stage_local_candidate_unlocked,
 };
+pub use lifecycle::{UpdateStatus, activate_staged, cancel_activation, initialize_installed, status};
 pub(crate) use lock::UpdateLock;
 pub use supervisor::{SupervisorError, SupervisorOptions, run_supervisor};
 use target_name::{is_target_byte, validate_target_name};

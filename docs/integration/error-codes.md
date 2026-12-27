@@ -65,11 +65,17 @@ these classes to choose its exit status: 75 for `peer_not_connected`, `session_f
 | `upstream_unavailable` | The peer exposes the service, but its own server did not accept the connection. |
 | `invalid_name` | The service name is invalid. |
 
+A tunnel that opened and then ended before the peer finished, because the session, the peer or a
+policy change cut it short, has no code of its own. `connect` writes what arrived to stdout, a
+message to stderr, and exits 75, as for `session_failed`: retry the whole exchange. `forward` resets
+the local TCP connection rather than closing it. A local service that predates this reports such an
+end as an ordinary end of stream.
+
 ### Other operations
 
 | Code | Meaning |
 | --- | --- |
-| `block_not_saved` | `supgang block` took effect in the running service and ended the member's sessions, but the list could not be saved, so the block ends when the service does. Fix the cause in the message and block the member again. |
+| `block_not_saved` | `supgang block` took effect in the running service and ended the member's sessions, but the list could not be saved, so the block ends when the service does. Fix the cause in the message and block the member again. If the saved list is missing, the message says to add `--forget-lost-limits`. |
 | `remote_signing_off` | The owner of the selected computer turned off signing and key creation for every other member (`supgang config set --remote-signing off`). Final until that owner turns it on; do not retry. A release that does not know the setting's reply reports a failed request without a code. |
 | `root_operation_busy` | Another root or state-changing operation is in progress on this computer; retry when it ends. |
 

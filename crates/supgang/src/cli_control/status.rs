@@ -8,6 +8,7 @@ use crate::{
     VERSION,
     cli::{render_error, render_json},
     control::{self, ControlReply, ControlRequest, ControlStatus},
+    platform_service::local_health::{self, LocalService},
     state,
 };
 
@@ -40,21 +41,34 @@ struct StatusOutput {
     /// Whether other members' signing and key requests are admitted: `on`,
     /// `off`, `unreadable` (refused), or `not-enforced` by an older service.
     remote_signing: &'static str,
+    /// Files of the owner's limits that are missing or unusable, and what to do.
+    limit_problems: Vec<String>,
+    /// Files of the owner's limits that are not what Supgang last wrote to
+    /// them, as when an older copy was put back. Supgang still uses them.
+    limit_warnings: Vec<String>,
     /// Whether the running service keeps its tunnel record.
     tunnel_log: Option<crate::tunnel_log::Health>,
+    /// Exposures limited to named members; `supgang exposures` lists who.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    limited_exposures: Vec<String>,
+    /// What the background-service manager says, the owner's local hold, and
+    /// the command that starts a stopped service.
+    local_service: LocalService,
 }
 
 pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
-    let setting = crate::settings::load(state_directory)
-        .ok()
-        .map(crate::settings::Settings::remote_signing);
+    let setting = crate::settings::load_or_explain(state_directory).map(crate::settings::Settings::remote_signing);
+    let blocks = crate::member_block::load(state_directory);
+    let warnings = crate::settings::limit_file_warnings(state_directory);
     match control::request(state_directory, ControlRequest::Status) {
         Ok(Some(ControlReply::Status { value })) => {
             return render_status(
-                &value.name,
-                &value.hive_id,
-                &value.node_id,
-                RuntimeView::Running(&value, setting),
+                (&value.name, &value.hive_id, &value.node_id),
+                RuntimeView::Running(&value, setting, blocks.err()),
+                (
+                    warnings,
+                    local_health::check(state_directory, true, local_health::Budget::quick()),
+                ),
                 json,
                 output,
                 error,
@@ -67,7 +81,7 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
     }
     match state::open_read_only(state_directory) {
         Ok(state) => {
-            let blocked = match crate::member_block::load(state_directory) {
+            let blocked = match blocks {
                 Ok(blocked) => blocked.node_ids(),
                 Err(message) => return render_error(json, &message, output, error),
             };
@@ -77,10 +91,16 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
                 Err(profile_error) => return render_error(json, &profile_error.to_string(), output, error),
             };
             render_status(
-                name.as_str(),
-                &state.identity().hive_id.to_string(),
-                &node_id.to_string(),
+                (
+                    name.as_str(),
+                    &state.identity().hive_id.to_string(),
+                    &node_id.to_string(),
+                ),
                 RuntimeView::Stopped { blocked, setting },
+                (
+                    warnings,
+                    local_health::check(state_directory, false, local_health::Budget::quick()),
+                ),
                 json,
                 output,
                 error,
@@ -91,28 +111,32 @@ pub fn status(state_directory: &Path, json: bool, output: &mut dyn Write, error:
 }
 
 /// What is known of the service: its own report, or what its saved state says.
-/// `setting` is the saved remote-signing setting, if it can be read.
+/// `setting` is the saved remote-signing setting, or why it cannot be read. A
+/// running service also has the reason its saved block list is unusable.
 enum RuntimeView<'a> {
-    Running(&'a ControlStatus, Option<bool>),
+    Running(&'a ControlStatus, Result<bool, String>, Option<String>),
     Stopped {
         blocked: Vec<String>,
-        setting: Option<bool>,
+        setting: Result<bool, String>,
     },
 }
 
+/// `who` is the computer's name, hive and node; `limit_warnings` what
+/// [`crate::settings::limit_file_warnings`] says, and `local_service` what
+/// [`local_health::check`] found.
 fn render_status(
-    name: &str,
-    hive_id: &str,
-    node_id: &str,
+    (name, hive_id, node_id): (&str, &str, &str),
     view: RuntimeView<'_>,
+    (limit_warnings, local_service): (Vec<String>, LocalService),
     json: bool,
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
-    let (runtime, blocked_members, remote_signing) = match view {
-        RuntimeView::Running(value, setting) => (Some(value), value.blocked_members.clone(), setting),
-        RuntimeView::Stopped { blocked, setting } => (None, blocked, setting),
+    let (runtime, blocked_members, setting, list_problem) = match view {
+        RuntimeView::Running(value, setting, list) => (Some(value), value.blocked_members.clone(), setting, list),
+        RuntimeView::Stopped { blocked, setting } => (None, blocked, setting, None),
     };
+    let remote_signing = setting.as_ref().ok().copied();
     let result = StatusOutput {
         schema: "supgang.status/v4",
         status: "ok",
@@ -141,7 +165,11 @@ fn render_status(
             (Some(false), _) => "off",
             (None, _) => "unreadable",
         },
+        limit_problems: setting.err().into_iter().chain(list_problem).collect(),
+        limit_warnings,
         tunnel_log: runtime.and_then(|value| value.tunnel_log.clone()),
+        limited_exposures: runtime.map_or_else(Vec::new, |value| value.limited_exposures.clone()),
+        local_service,
     };
     if json {
         render_json(&result, output, error)
@@ -174,9 +202,13 @@ fn render_status_human(result: &StatusOutput, output: &mut dyn Write) -> ExitCod
         result.hive_id,
         result.name,
         result.node_id.chars().take(8).collect::<String>(),
-        result.service
+        if result.local_service.state == "held" {
+            result.local_service.detail.as_str()
+        } else {
+            result.service
+        }
     );
-    if header.is_err() {
+    if header.is_err() || render_local_service(&result.local_service, output).is_err() {
         return ExitCode::from(EXIT_FAILURE);
     }
     if let Some(notice) = &result.update_notice {
@@ -218,6 +250,19 @@ fn render_status_human(result: &StatusOutput, output: &mut dyn Write) -> ExitCod
     render_recent_connections(result.recent_connections.as_deref().unwrap_or_default(), output)
 }
 
+/// A warning or note about the background service, with what to run.
+fn render_local_service(service: &LocalService, output: &mut dyn Write) -> std::io::Result<()> {
+    let label = match service.level {
+        "warning" => "Warning",
+        "note" => "Note",
+        _ => return Ok(()),
+    };
+    match &service.start_command {
+        Some(command) => writeln!(output, "{label}: {}. Run: {command}", service.detail),
+        None => writeln!(output, "{label}: {}.", service.detail),
+    }
+}
+
 /// Who is blocked here and whether tunnel use is being recorded.
 fn render_access(result: &StatusOutput, output: &mut dyn Write) -> std::io::Result<()> {
     if !result.blocked_members.is_empty() {
@@ -232,14 +277,26 @@ fn render_access(result: &StatusOutput, output: &mut dyn Write) -> std::io::Resu
         "off" => writeln!(output, "{requests}: refused (supgang config)")?,
         "unreadable" => writeln!(
             output,
-            "{requests}: refused, because the settings file cannot be read; Supgang does not start again until it can \
-             (supgang config says how to fix it)"
+            "{requests}: refused, because the settings file is missing or cannot be read"
         )?,
         "not-enforced" => writeln!(
             output,
             "{requests}: turned off, but the running service is older and still admits them; restart the service"
         )?,
         _ => {}
+    }
+    if !result.limited_exposures.is_empty() {
+        writeln!(
+            output,
+            "Limited to named members: {} (supgang exposures)",
+            result.limited_exposures.join(", ")
+        )?;
+    }
+    for problem in &result.limit_problems {
+        writeln!(output, "Problem: {problem}")?;
+    }
+    for warning in &result.limit_warnings {
+        writeln!(output, "Warning: {warning}")?;
     }
     let Some(log) = &result.tunnel_log else {
         return Ok(());

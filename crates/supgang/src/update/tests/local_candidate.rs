@@ -14,7 +14,7 @@ type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
 /// Rewrites the active record as an older release, as a computer still
 /// running the previous version would have it.
-fn age_active(state: &std::path::Path) -> std::result::Result<SlotRecord, Box<dyn std::error::Error>> {
+pub(super) fn age_active(state: &std::path::Path) -> std::result::Result<SlotRecord, Box<dyn std::error::Error>> {
     let updates = updates_directory(state, false)?;
     let mut active = lifecycle::read_active(state)?;
     active.version = "0.0.1".to_owned();
@@ -89,7 +89,10 @@ fn a_committed_candidate_that_never_reconnects_returns_to_the_previous_release()
     Ok(())
 }
 
-fn signed_bytes(directory: &std::path::Path, marker: u8) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
+pub(super) fn signed_bytes(
+    directory: &std::path::Path,
+    marker: u8,
+) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
     let candidate = directory.join(format!("candidate-{marker}"));
     fs::copy(fixture_executable()?, &candidate)?;
     fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700))?;
@@ -98,7 +101,7 @@ fn signed_bytes(directory: &std::path::Path, marker: u8) -> std::result::Result<
 }
 
 /// Rewrites one record's version, as an older release would have it.
-fn set_version(state: &std::path::Path, file: &str, version: &str) -> Result {
+pub(super) fn set_version(state: &std::path::Path, file: &str, version: &str) -> Result {
     let updates = updates_directory(state, false)?;
     let bytes = fs::read(updates.join(file))?;
     let mut record: SlotRecord = serde_json::from_slice(&bytes)?;

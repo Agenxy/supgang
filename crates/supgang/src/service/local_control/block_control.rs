@@ -7,6 +7,7 @@ use crate::{
     control::{BLOCK_SELF, ControlReply, ControlRequest, ErrorCode, PEER_BLOCKED},
     ids::NodeId,
     service::{active::ActiveConnection, blocks::BlockError, unix_time},
+    settings::LostLimits,
     state::LocalState,
     tunnel_log::{Direction, Outcome},
 };
@@ -50,7 +51,7 @@ fn not_saved(failure: &str) -> ControlReply {
 /// through it as their relay, which reconnect without it. Nothing else ends.
 pub(super) fn change(
     node: NodeId,
-    blocked: bool,
+    (blocked, lost): (bool, LostLimits),
     local_state: &LocalState,
     active: &mut BTreeMap<NodeId, ActiveConnection>,
     view: &mut ControlView<'_>,
@@ -61,7 +62,9 @@ pub(super) fn change(
     let changed = if blocked {
         // The time is only shown; a clock that cannot be read must not keep
         // the member connected.
-        let result = view.blocks.block(view.state_directory, node, unix_time().unwrap_or(0));
+        let result = view
+            .blocks
+            .block(view.state_directory, node, unix_time().unwrap_or(0), lost);
         if !matches!(result, Err(BlockError::Refused(_))) {
             end_sessions(node, active);
             view.draining.end_blocked(node);
@@ -72,7 +75,7 @@ pub(super) fn change(
             Err(BlockError::NotSaved(failure)) => return not_saved(&failure),
         }
     } else {
-        match view.blocks.unblock(view.state_directory, &node) {
+        match view.blocks.unblock(view.state_directory, &node, lost) {
             Ok(changed) => changed,
             Err(message) => return ControlReply::error(message),
         }

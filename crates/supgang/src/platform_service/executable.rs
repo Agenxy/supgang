@@ -144,6 +144,29 @@ fn copy_atomic(source: &mut File, target: &Path) -> Result<(), ServiceError> {
     result
 }
 
+/// Removes temporary copies that an interrupted install left beside `installed`.
+pub(super) fn remove_interrupted_copies(installed: &Path) -> Result<(), ServiceError> {
+    const MAX_ENTRIES: usize = 256;
+    let parent = installed.parent().ok_or(ServiceError::UnsafeExecutable)?;
+    for (index, entry) in fs::read_dir(parent)?.enumerate() {
+        if index == MAX_ENTRIES {
+            return Err(ServiceError::UnsafeExecutable);
+        }
+        let entry = entry?;
+        let interrupted = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(".supgang."))
+            .and_then(|name| name.strip_suffix(".tmp"))
+            .is_some_and(|random| random.len() == 16 && random.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        if interrupted {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
 fn validate_destination(file: &File) -> Result<(), ServiceError> {
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file()

@@ -47,9 +47,18 @@ pub(super) struct SimControls {
     pub(super) suppress_rtt_replacement: AtomicBool,
     pub(super) suppress_quality_dial: AtomicBool,
     pub(super) reject_duplicate: AtomicBool,
+    /// Whether this computer dials no peer, so a session can only be one its
+    /// peer opened: the fallback direction for the lower node ID.
+    pub(super) hold_dials: AtomicBool,
+    /// Whether this computer ignores the path class rule, as a release from
+    /// before it does.
+    pub(super) ignore_path_class: AtomicBool,
     pub(super) replacement_attempts: AtomicU64,
     pub(super) quality_dials: AtomicU64,
     pub(super) drain_limit_seconds: AtomicU64,
+    /// How long a finished tunnel stream waits with nothing acknowledged;
+    /// zero keeps the production limit.
+    pub(super) acknowledgement_stall_seconds: AtomicU64,
     pub(super) interface_changes: AtomicU64,
     pub(super) recovery: Mutex<BTreeMap<NodeId, RecoverySnapshot>>,
     pub(super) recovery_events: [AtomicU64; RecoveryEvent::COUNT],
@@ -77,10 +86,11 @@ pub(super) enum RecoveryEvent {
     ProofStarted,
     ProofSucceeded,
     ProofFailed,
+    PathClassRejected,
 }
 
 impl RecoveryEvent {
-    pub(super) const COUNT: usize = 8;
+    pub(super) const COUNT: usize = 9;
 }
 
 thread_local! {
@@ -227,6 +237,37 @@ pub(super) fn reject_duplicate() -> bool {
             .borrow()
             .as_ref()
             .is_some_and(|controls| controls.reject_duplicate.load(Ordering::Relaxed))
+    })
+}
+
+pub(super) fn path_class_ignored() -> bool {
+    ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .is_some_and(|controls| controls.ignore_path_class.load(Ordering::Relaxed))
+    })
+}
+
+pub(super) fn dials_held() -> bool {
+    ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .is_some_and(|controls| controls.hold_dials.load(Ordering::Relaxed))
+    })
+}
+
+pub(super) fn acknowledgement_stall(default: Duration) -> Duration {
+    ACTIVE.with(|active| {
+        active.borrow().as_ref().map_or(default, |controls| {
+            let seconds = controls.acknowledgement_stall_seconds.load(Ordering::Relaxed);
+            if seconds == 0 {
+                default
+            } else {
+                Duration::from_secs(seconds)
+            }
+        })
     })
 }
 

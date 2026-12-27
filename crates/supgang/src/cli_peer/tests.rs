@@ -82,6 +82,53 @@ fn tags_partial_names_and_small_typos_return_significant_ranked_matches() -> Res
     Ok(())
 }
 
+fn revoked(name: &str, byte: u8) -> PeerRow {
+    PeerRow {
+        status: "revoked".to_owned(),
+        ..row(name, byte)
+    }
+}
+
+#[test]
+fn a_revoked_computer_does_not_make_a_loose_match_ambiguous() -> Result<(), Box<dyn std::error::Error>> {
+    let current = row("alpha", 1);
+    let old = revoked("alpha-old", 2);
+    let current_id = NodeId::from_str(&current.node_id)?;
+    let old_id = NodeId::from_str(&old.node_id)?;
+    let rows = [current, old.clone()];
+    // A prefix or a typo picks the one current computer.
+    assert_eq!(resolve_selector_from_rows(&rows, "alp")?, current_id);
+    assert_eq!(resolve_selector_from_rows(&rows, "alpa")?, current_id);
+    // Exact selectors of the revoked one still find it, for the caller to refuse,
+    // and a full node ID picks it out for commands such as `block`.
+    assert_eq!(resolve_selector_from_rows(&rows, "alpha-old")?, old_id);
+    assert_eq!(resolve_selector_from_rows(&rows, &old.fingerprint)?, old_id);
+    assert_eq!(resolve_selector_from_rows(&rows, &old.node_id)?, old_id);
+    // With no current match, a loose match to a revoked computer still counts.
+    assert_eq!(
+        resolve_selector_from_rows(std::slice::from_ref(&old), "alpha-ol")?,
+        old_id
+    );
+    Ok(())
+}
+
+#[test]
+fn ambiguity_among_current_computers_and_exact_names_still_fails_closed() -> Result<(), Box<dyn std::error::Error>> {
+    let rows = [row("alpha-one", 1), row("alpha-two", 2), revoked("alpha-old", 3)];
+    assert_eq!(selector_matches_from_rows(&rows, "alpha")?.len(), 2);
+    assert!(resolve_selector_from_rows(&rows, "alpha").is_err());
+    let rows = [row("alpha", 1), revoked("Alpha", 2)];
+    assert!(resolve_selector_from_rows(&rows, "alpha").is_err());
+    let mut tagged = revoked("laptop", 2);
+    tagged.tags.push("home".to_owned());
+    let rows = [row("homeserver", 1), tagged.clone()];
+    assert_eq!(
+        resolve_selector_from_rows(&rows, "home")?,
+        NodeId::from_str(&tagged.node_id)?
+    );
+    Ok(())
+}
+
 #[test]
 fn exact_owner_tag_outranks_another_peers_signed_name() -> Result<(), Box<dyn std::error::Error>> {
     let mut tagged = row("Workstation", 1);
@@ -435,5 +482,72 @@ fn a_removed_gang_name_never_falls_back_to_a_unique_fuzzy_match() -> Result<(), 
         resolve_peer_selector(&rows, &book, "homeserv")?,
         NodeId::from_str(&fuzzy_target.node_id)?
     );
+    Ok(())
+}
+
+#[test]
+fn a_revoked_member_with_no_saved_contact_is_listed_as_revoked() -> Result<(), Box<dyn std::error::Error>> {
+    use super::{PeersOutput, apply_gang_names, revoked_without_contact_lines};
+    let root = crate::identity::RootIdentity::generate()?;
+    let mut known = row("old-laptop", 1);
+    known.status = "revoked".to_owned();
+    let unseen = NodeId::from_bytes([2; 32]);
+    let book = gang_book(&root, &[], &[], vec![NodeId::from_bytes([1; 32]), unseen])?;
+    let mut result = PeersOutput {
+        schema: String::new(),
+        status: "ok".to_owned(),
+        this_computer: Some(row("this", 9)),
+        peers: vec![known, row("current", 3)],
+        update_notice: None,
+        revocation_serial: None,
+        revoked_without_contact: Vec::new(),
+    };
+    apply_gang_names(&book, &mut result);
+    // The member with a contact keeps its own row; only the other is added.
+    let listed = result
+        .revoked_without_contact
+        .iter()
+        .map(|row| (row.node_id.clone(), row.fingerprint.clone(), row.status.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        [(
+            unseen.to_string(),
+            unseen.to_string().chars().take(8).collect(),
+            "revoked"
+        )]
+    );
+    assert_eq!(result.peers.len(), 2);
+    assert_eq!(result.revocation_serial, Some(1));
+    let json = serde_json::to_value(&result)?;
+    assert_eq!(json.pointer("/revocation_serial"), Some(&serde_json::json!(1)));
+    assert_eq!(
+        json.pointer("/revoked_without_contact/0/node_id"),
+        Some(&serde_json::json!(unseen.to_string()))
+    );
+    assert_eq!(
+        json.pointer("/revoked_without_contact/0/status"),
+        Some(&serde_json::json!("revoked"))
+    );
+    // Output from an older release, without the new fields, still reads.
+    let mut older = json;
+    let fields = older.as_object_mut().ok_or("not an object")?;
+    fields.remove("revocation_serial");
+    fields.remove("revoked_without_contact");
+    let older: PeersOutput = serde_json::from_value(older)?;
+    assert_eq!(older.revoked_without_contact.len(), 0);
+    let lines = revoked_without_contact_lines(&result);
+    assert_eq!(
+        lines,
+        [
+            "Revoked, with no saved contact here (revocation list serial 1):".to_owned(),
+            format!("  {unseen}  revoked")
+        ]
+    );
+    // With nothing revoked, the JSON gains only the serial and the text nothing.
+    apply_gang_names(&gang_book(&root, &[], &[], Vec::new())?, &mut result);
+    assert_eq!(result.revocation_serial, Some(0));
+    assert_eq!(revoked_without_contact_lines(&result), Vec::<String>::new());
+    assert!(serde_json::to_value(&result)?.get("revoked_without_contact").is_none());
     Ok(())
 }

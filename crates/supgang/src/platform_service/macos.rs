@@ -36,7 +36,7 @@ pub(super) fn perform(state_directory: &Path, action: Action<'_>) -> Result<Repo
     }
 }
 
-fn definition_path(create: bool) -> Result<PathBuf, ServiceError> {
+pub(super) fn definition_path(create: bool) -> Result<PathBuf, ServiceError> {
     let home = owner_home()?;
     let library = if create {
         ensure_child_directory(&home, "Library")?
@@ -66,7 +66,7 @@ fn loaded_target() -> Result<Option<String>, ServiceError> {
     Ok(found)
 }
 
-fn domain() -> Result<String, ServiceError> {
+pub(super) fn domain() -> Result<String, ServiceError> {
     let path = definition_path(false)?;
     let legacy = if validate_definition(&path)? {
         read_definition(&path)?
@@ -84,7 +84,7 @@ fn domain() -> Result<String, ServiceError> {
     ))
 }
 
-fn read_definition(path: &Path) -> Result<plist::Value, ServiceError> {
+pub(super) fn read_definition(path: &Path) -> Result<plist::Value, ServiceError> {
     use std::io::Read as _;
     let file = std::fs::File::open(path)?;
     if file.metadata()?.len() > 32 * 1024 {
@@ -246,6 +246,19 @@ fn uninstall(state_directory: &Path, definition: &Path) -> Result<Report, Servic
     }
     remove_definition(definition)?;
     Ok(report(MANAGER, false, false, false))
+}
+
+/// Requires an installed service that launchd has not loaded in any domain. A
+/// service the owner disabled counts, since nothing here starts it.
+pub(super) fn require_unloaded(state_directory: &Path) -> Result<(), ServiceError> {
+    let boot = super::system_boot::installed(state_directory)?;
+    if !boot && !validate_definition(&definition_path(false)?)? {
+        return Err(ServiceError::NotInstalled);
+    }
+    if active()? || (boot && super::system_boot::active()?) {
+        return Err(ServiceError::StillLoaded);
+    }
+    Ok(())
 }
 
 fn bootout() -> Result<(), ServiceError> {

@@ -2,10 +2,7 @@
 
 use std::{
     fs, io,
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt, PermissionsExt},
-        net::UnixStream as BlockingUnixStream,
-    },
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -16,7 +13,7 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 
-use crate::{cli_peer, ids::NodeId, storage, tunnel_policy::ExposureSnapshot};
+use crate::{cli_peer, ids::NodeId, settings::LostLimits, storage, tunnel_policy::ExposureSnapshot};
 
 mod messages;
 mod runtime;
@@ -66,6 +63,8 @@ const REQUEST_ADVERTISE: u8 = 25;
 const REQUEST_UNADVERTISE: u8 = 26;
 const REQUEST_BLOCK: u8 = 27;
 const REQUEST_BLOCKED_MEMBERS: u8 = 28;
+const REQUEST_CONNECT_FRAMED: u8 = 29;
+const REQUEST_EXPOSE_ACCESS: u8 = 30;
 /// Largest request frame: a root operation carries at most a signed contact.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -87,7 +86,13 @@ pub enum ControlRequest {
     /// Publish an explicit owner-managed public IPv4 UDP endpoint.
     AddMapped { address: std::net::SocketAddrV4 },
     /// Open byte transport to a named service on an exact authenticated peer.
-    Connect { target: NodeId, name: [u8; 16] },
+    /// A framed stream tells its caller whether the peer finished cleanly
+    /// (see [`tunnel_stream`]); an unframed one is kept for older clients.
+    Connect {
+        target: NodeId,
+        name: [u8; 16],
+        framed: bool,
+    },
     /// Ask one authenticated member to sign a canonical bounded request.
     AgentSign {
         target: NodeId,
@@ -108,6 +113,13 @@ pub enum ControlRequest {
     /// Add or replace an exposure with any target and preamble setting.
     /// Plain loopback exposures keep using `Expose`, which older services read.
     ExposeTarget { exposure: crate::tunnel_policy::Exposure },
+    /// Add or replace an exposure limited to named members, or, with `open`,
+    /// one for every member that lifts any limit it had. A service from
+    /// before limits refuses this request rather than dropping the limit.
+    ExposeAccess {
+        exposure: crate::tunnel_policy::Exposure,
+        open: bool,
+    },
     /// Save tunnel admission and idle limits for the next start of the
     /// service, which the running service owns and would otherwise overwrite.
     TunnelLimits {
@@ -130,7 +142,11 @@ pub enum ControlRequest {
     /// Root-revoke exactly one stable peer identity.
     Revoke(NodeId),
     /// Refuse one member on this computer only, or admit it again (ADR 0018).
-    Block { target: NodeId, blocked: bool },
+    Block {
+        target: NodeId,
+        blocked: bool,
+        lost: LostLimits,
+    },
     /// Read the members blocked on this computer.
     BlockedMembers,
     /// Root-grant or remove one member's relay role (ADR 0016).
@@ -634,64 +650,18 @@ pub fn validate_server(stream: &UnixStream) -> Result<(), ControlError> {
     validate_peer(stream)
 }
 
-#[cfg(target_os = "linux")]
-fn validate_peer(stream: &UnixStream) -> Result<(), ControlError> {
-    let credentials =
-        nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials).map_err(io::Error::other)?;
-    if credentials.uid() == rustix::process::getuid().as_raw() {
-        Ok(())
-    } else {
-        Err(ControlError::WrongPeer)
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn validate_peer_blocking(stream: &BlockingUnixStream) -> Result<(), ControlError> {
-    let credentials =
-        nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials).map_err(io::Error::other)?;
-    if credentials.uid() == rustix::process::getuid().as_raw() {
-        Ok(())
-    } else {
-        Err(ControlError::WrongPeer)
-    }
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
-fn validate_peer(stream: &UnixStream) -> Result<(), ControlError> {
-    let (uid, _gid) = nix::unistd::getpeereid(stream).map_err(io::Error::other)?;
-    if uid.as_raw() == rustix::process::getuid().as_raw() {
-        Ok(())
-    } else {
-        Err(ControlError::WrongPeer)
-    }
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
-fn validate_peer_blocking(stream: &BlockingUnixStream) -> Result<(), ControlError> {
-    let (uid, _gid) = nix::unistd::getpeereid(stream).map_err(io::Error::other)?;
-    if uid.as_raw() == rustix::process::getuid().as_raw() {
-        Ok(())
-    } else {
-        Err(ControlError::WrongPeer)
-    }
-}
+mod peer_check;
+use peer_check::{validate_peer, validate_peer_blocking};
 
 mod client;
+pub mod tunnel_stream;
 
 #[cfg(test)]
 use client::request_within;
+#[cfg(test)]
+pub use client::{connect_service, connect_service_by};
 pub use client::{
-    connect_service, connect_service_by, probe, request, request_keygen, request_observed, request_root, request_sign,
+    connect_tunnel, connect_tunnel_by, probe, request, request_keygen, request_observed, request_root, request_sign,
 };
 
 #[cfg(test)]

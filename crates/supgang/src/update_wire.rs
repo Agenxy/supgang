@@ -332,6 +332,7 @@ const fn map_update_error(error: &UpdateError) -> UpdateWireError {
         | UpdateError::Artifact(_)
         | UpdateError::MissingTrustRoot
         | UpdateError::Busy
+        | UpdateError::ReplacementUnfinished
         | UpdateError::Capacity => UpdateWireError::RetryLater,
     }
 }

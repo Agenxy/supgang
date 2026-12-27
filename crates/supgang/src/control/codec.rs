@@ -2,16 +2,17 @@
 
 use super::{
     ControlError, ControlRequest, NodeId, REQUEST_ADD_MAPPED, REQUEST_ADVERTISE, REQUEST_AGENT_KEYGEN,
-    REQUEST_AGENT_SIGN, REQUEST_BLOCK, REQUEST_BLOCKED_MEMBERS, REQUEST_CONNECT, REQUEST_EXPOSE, REQUEST_EXPOSE_TARGET,
-    REQUEST_EXPOSURES, REQUEST_GANG_NAME_REMOVE, REQUEST_GANG_NAME_SET, REQUEST_GANG_NAMES, REQUEST_IMPORT,
-    REQUEST_INVITE, REQUEST_MAGIC, REQUEST_NAME_SET, REQUEST_PEERS, REQUEST_PUBLISH, REQUEST_RELAY_GRANT,
-    REQUEST_RELAY_REVOKE, REQUEST_RELAY_STATUS, REQUEST_RESOLVE, REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS,
-    REQUEST_TUNNEL_LIMITS, REQUEST_UNADVERTISE, REQUEST_UPDATE,
+    REQUEST_AGENT_SIGN, REQUEST_BLOCK, REQUEST_BLOCKED_MEMBERS, REQUEST_CONNECT, REQUEST_CONNECT_FRAMED,
+    REQUEST_EXPOSE, REQUEST_EXPOSE_ACCESS, REQUEST_EXPOSE_TARGET, REQUEST_EXPOSURES, REQUEST_GANG_NAME_REMOVE,
+    REQUEST_GANG_NAME_SET, REQUEST_GANG_NAMES, REQUEST_IMPORT, REQUEST_INVITE, REQUEST_MAGIC, REQUEST_NAME_SET,
+    REQUEST_PEERS, REQUEST_PUBLISH, REQUEST_RELAY_GRANT, REQUEST_RELAY_REVOKE, REQUEST_RELAY_STATUS, REQUEST_RESOLVE,
+    REQUEST_RESTART, REQUEST_REVOKE, REQUEST_STATUS, REQUEST_TUNNEL_LIMITS, REQUEST_UNADVERTISE, REQUEST_UPDATE,
 };
 use crate::{
     caller_preamble::PreambleVersion,
     relay_grant::GrantRequest,
-    tunnel_policy::{Exposure, ExposureTarget, UnixTarget},
+    settings::LostLimits,
+    tunnel_policy::{Exposure, ExposureTarget, OnlyMembers, UnixTarget},
 };
 use crate::{
     contact::MAX_CONTACT_BYTES,
@@ -143,8 +144,12 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
             bytes.extend_from_slice(&address.ip().octets());
             bytes.extend_from_slice(&address.port().to_be_bytes());
         }
-        ControlRequest::Connect { target, name } => {
-            bytes.push(REQUEST_CONNECT);
+        ControlRequest::Connect { target, name, framed } => {
+            bytes.push(if framed {
+                REQUEST_CONNECT_FRAMED
+            } else {
+                REQUEST_CONNECT
+            });
             bytes.extend_from_slice(target.as_bytes());
             bytes.extend_from_slice(&name);
         }
@@ -177,6 +182,10 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
             bytes.push(REQUEST_EXPOSE_TARGET);
             encode_exposure(&exposure, &mut bytes);
         }
+        ControlRequest::ExposeAccess { exposure, open } => {
+            bytes.push(REQUEST_EXPOSE_ACCESS);
+            encode_access(&exposure, open, &mut bytes);
+        }
         ControlRequest::TunnelLimits {
             per_peer,
             total,
@@ -201,10 +210,10 @@ pub(super) fn encode_request(request: ControlRequest) -> Vec<u8> {
             bytes.push(REQUEST_REVOKE);
             bytes.extend_from_slice(node_id.as_bytes());
         }
-        ControlRequest::Block { target, blocked } => {
+        ControlRequest::Block { target, blocked, lost } => {
             bytes.push(REQUEST_BLOCK);
             bytes.extend_from_slice(target.as_bytes());
-            bytes.push(u8::from(blocked));
+            bytes.push(u8::from(blocked) | (u8::from(lost == LostLimits::Forget) << 1));
         }
         ControlRequest::BlockedMembers => bytes.push(REQUEST_BLOCKED_MEMBERS),
         ControlRequest::Relay(GrantRequest::Grant {
@@ -301,7 +310,7 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
                 address: std::net::SocketAddrV4::new(raw.into(), u16::from_be_bytes(port)),
             })
         }
-        REQUEST_CONNECT if bytes.len() == REQUEST_MAGIC.len() + 1 + 48 => {
+        tag @ (REQUEST_CONNECT | REQUEST_CONNECT_FRAMED) if bytes.len() == REQUEST_MAGIC.len() + 1 + 48 => {
             let target = bytes
                 .get(9..41)
                 .ok_or(ControlError::InvalidRequest)?
@@ -316,6 +325,7 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
             Ok(ControlRequest::Connect {
                 target: NodeId::from_bytes(target),
                 name,
+                framed: tag == REQUEST_CONNECT_FRAMED,
             })
         }
         REQUEST_AGENT_SIGN if bytes.len() >= REQUEST_MAGIC.len() + 1 + 32 + 2 => {
@@ -399,6 +409,11 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
                 port: u16::from_be_bytes(port),
             })
         }
+        REQUEST_EXPOSE_ACCESS => decode_access(
+            bytes
+                .get(REQUEST_MAGIC.len() + 1..)
+                .ok_or(ControlError::InvalidRequest)?,
+        ),
         REQUEST_EXPOSE_TARGET => Ok(ControlRequest::ExposeTarget {
             exposure: decode_exposure(
                 bytes
@@ -488,16 +503,20 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlErro
     }
 }
 
-/// Decodes a member and whether it is to be blocked (1) or admitted (0).
+/// Decodes a member and whether it is to be blocked (bit 0), and
+/// whether a lost block list is forgotten (bit 1).
 fn decode_block(body: &[u8]) -> Result<ControlRequest, ControlError> {
     let mut fields = Fields { rest: body };
     let target = NodeId::from_bytes(fields.array()?);
-    let blocked = match fields.array()? {
-        [0] => false,
-        [1] => true,
-        [_] => return Err(ControlError::InvalidRequest),
-    };
-    fields.finish(ControlRequest::Block { target, blocked })
+    let [choice] = fields.array()?;
+    if choice > 0b11 {
+        return Err(ControlError::InvalidRequest);
+    }
+    fields.finish(ControlRequest::Block {
+        target,
+        blocked: choice & 0b01 != 0,
+        lost: LostLimits::from(choice & 0b10 != 0),
+    })
 }
 
 const TARGET_LOOPBACK: u8 = 1;
@@ -553,7 +572,45 @@ fn decode_exposure(bytes: &[u8]) -> Result<Exposure, ControlError> {
         name,
         target,
         identity_preamble: preamble,
+        only: None,
     })
+}
+
+const ACCESS_EVERYONE: u8 = 1;
+const ACCESS_ONLY: u8 = 2;
+
+/// Access (1), member count (1), that many 32-byte node IDs, then the
+/// exposure as `ExposeTarget` encodes it. Every member is counted zero
+/// times and only a named list is counted from one.
+fn encode_access(exposure: &Exposure, open: bool, bytes: &mut Vec<u8>) {
+    let members = exposure.only.as_ref().map_or(&[][..], OnlyMembers::members);
+    bytes.push(if open { ACCESS_EVERYONE } else { ACCESS_ONLY });
+    bytes.push(u8::try_from(members.len()).unwrap_or(u8::MAX));
+    for member in members {
+        bytes.extend_from_slice(member.as_bytes());
+    }
+    encode_exposure(exposure, bytes);
+}
+
+fn decode_access(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
+    let access = bytes.first().copied().ok_or(ControlError::InvalidRequest)?;
+    let count = usize::from(bytes.get(1).copied().ok_or(ControlError::InvalidRequest)?);
+    let listed = bytes.get(2..2 + count * 32).ok_or(ControlError::InvalidRequest)?;
+    let mut exposure = decode_exposure(bytes.get(2 + count * 32..).ok_or(ControlError::InvalidRequest)?)?;
+    let open = match (access, count) {
+        (ACCESS_EVERYONE, 0) => true,
+        (ACCESS_ONLY, 1..=crate::tunnel_policy::MAX_ONLY_MEMBERS) => {
+            let (chunks, rest) = listed.as_chunks::<32>();
+            if chunks.len() != count || !rest.is_empty() {
+                return Err(ControlError::InvalidRequest);
+            }
+            let members = chunks.iter().copied().map(NodeId::from_bytes).collect();
+            exposure.only = Some(OnlyMembers::new(members).map_err(invalid)?);
+            false
+        }
+        _ => return Err(ControlError::InvalidRequest),
+    };
+    Ok(ControlRequest::ExposeAccess { exposure, open })
 }
 
 /// Decodes a gang-name set (target, replace flag, name) or remove (name).

@@ -139,6 +139,9 @@ pub(super) fn reachability_check(live: Option<&(String, String, usize)>) -> Doct
 
 use super::{DoctorOutput, EXIT_FAILURE, VERSION, control, render_json, state, storage};
 use std::{io::Write, path::PathBuf, process::ExitCode};
+
+mod join;
+
 pub(super) fn run(
     state_directory: &PathBuf,
     peer: Option<&str>,
@@ -151,6 +154,9 @@ pub(super) fn run(
         status: "ok",
         detail: "strict mode has no hosted discovery, account, telemetry, DNS publisher, or vendor relay".to_owned(),
     }];
+    if let Some(stage) = join::not_joined(state_directory) {
+        return not_joined(stage, checks, json, output, error);
+    }
     let identity_result = storage::load_identity(state_directory);
     checks.push(match &identity_result {
         Ok(_) => DoctorCheck {
@@ -165,6 +171,7 @@ pub(super) fn run(
         },
     });
     let status_response = control::request(state_directory, control::ControlRequest::Status);
+    let running = matches!(&status_response, Ok(Some(control::ControlReply::Status { .. })));
     let live_reachability = match &status_response {
         Ok(Some(control::ControlReply::Status { value })) => Some((
             value.router_mapping.clone(),
@@ -251,6 +258,7 @@ pub(super) fn run(
         ),
     };
     checks.push(state_check);
+    checks.push(local_service_check(state_directory, running));
     checks.push(reachability_check(live_reachability.as_ref()));
     checks.push(release_awareness_check(
         live_running_release.as_ref(),
@@ -259,6 +267,7 @@ pub(super) fn run(
     if let Some(peer) = peer {
         checks.push(peer_endpoint_check(state_directory, peer));
     }
+    checks.push(limit_files_check(state_directory));
     checks.push(DoctorCheck {
         id: "key-provider",
         status: "warning",
@@ -292,6 +301,75 @@ pub(super) fn run(
         ExitCode::from(EXIT_FAILURE)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// A computer that has not joined is not damaged: say so, with the next step,
+/// and succeed. Nothing else can be checked before there is an identity.
+fn not_joined(
+    stage: join::NotJoined,
+    mut checks: Vec<DoctorCheck>,
+    json: bool,
+    output: &mut dyn Write,
+    error: &mut dyn Write,
+) -> ExitCode {
+    checks.push(DoctorCheck {
+        id: "identity",
+        status: "not-joined",
+        detail: join::NO_IDENTITY_YET.to_owned(),
+    });
+    checks.push(DoctorCheck {
+        id: "authoritative-state",
+        status: "not-joined",
+        detail: stage.next_step().to_owned(),
+    });
+    let result = DoctorOutput {
+        schema: "supgang.doctor/v1",
+        status: "not-joined",
+        version: VERSION,
+        commit: crate::SOURCE_COMMIT,
+        strict_mode: true,
+        public_dependencies: 0,
+        checks,
+        custody: CustodyOutput::current(false),
+        update_notice: None,
+    };
+    if json {
+        render_json(&result, output, error)
+    } else {
+        render_doctor_human(&result, output)
+    }
+}
+
+/// Whether the background service runs, is held, or is stopped and how to
+/// start it. A note is advice, never a failure.
+fn local_service_check(state_directory: &std::path::Path, running: bool) -> DoctorCheck {
+    use crate::platform_service::local_health;
+    let service = local_health::check(state_directory, running, local_health::Budget::thorough());
+    DoctorCheck {
+        id: "local-service",
+        status: service.level,
+        detail: match &service.start_command {
+            Some(command) if service.level != "ok" || service.state == "held" => {
+                format!("{}; run: {command}", service.detail)
+            }
+            _ => service.detail,
+        },
+    }
+}
+
+/// Warns about a limit file that is not what Supgang last wrote to it, as when
+/// an older copy was put back. Never an error: the owner may edit settings.
+fn limit_files_check(state_directory: &std::path::Path) -> DoctorCheck {
+    let warnings = crate::settings::limit_file_warnings(state_directory);
+    DoctorCheck {
+        id: "limit-files",
+        status: if warnings.is_empty() { "ok" } else { "warning" },
+        detail: if warnings.is_empty() {
+            "the files of your limits are what Supgang last wrote to them, or no limit is set".to_owned()
+        } else {
+            warnings.join("; ")
+        },
     }
 }
 

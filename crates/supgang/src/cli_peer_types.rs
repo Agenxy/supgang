@@ -183,6 +183,24 @@ pub struct PeersOutput {
     /// Advisory release awareness from live authenticated gang peers.
     #[serde(default)]
     pub update_notice: Option<crate::release::UpdateNotice>,
+    /// Serial of the verified revocation list, for comparing two computers.
+    /// Absent from older releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_serial: Option<u64>,
+    /// Members the verified revocation list names that have no saved contact
+    /// here, so they have no row in `peers`. At most the list's own limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked_without_contact: Vec<RevokedMemberRow>,
+}
+
+/// A revoked member known only from the verified revocation list: this
+/// computer has no contact for it, so it has no name or address here.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RevokedMemberRow {
+    pub node_id: String,
+    pub fingerprint: String,
+    /// Always `revoked`.
+    pub status: String,
 }
 
 /// One explicitly requested address candidate.

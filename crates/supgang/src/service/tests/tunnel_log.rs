@@ -31,7 +31,14 @@ fn count(records: &[Record], peer: NodeId, direction: Direction, scope: Scope, o
 }
 
 fn block(computer: &Computer, target: NodeId, blocked: bool) -> Result<(), Error> {
-    match request(&computer.path, ControlRequest::Block { target, blocked })? {
+    match request(
+        &computer.path,
+        ControlRequest::Block {
+            target,
+            blocked,
+            lost: crate::settings::LostLimits::Refuse,
+        },
+    )? {
         Some(ControlReply::BlockChanged { changed: true, .. }) => Ok(()),
         other => Err(format!("the block did not change: {other:?}").into()),
     }
@@ -69,7 +76,8 @@ fn both_ends_record_what_opened_what_was_refused_and_who_was_blocked() -> Result
 
     let expected = [
         (Direction::Inbound, Scope::Tunnel, Outcome::Opened),
-        (Direction::Inbound, Scope::Tunnel, Outcome::Closed),
+        // The block cut the tunnel short, and the record says so.
+        (Direction::Inbound, Scope::Tunnel, Outcome::Failed),
         (Direction::Inbound, Scope::Tunnel, Outcome::NotExposed),
         (Direction::Inbound, Scope::Tunnel, Outcome::UpstreamUnavailable),
         (Direction::Outbound, Scope::Tunnel, Outcome::Blocked),
@@ -89,7 +97,7 @@ fn both_ends_record_what_opened_what_was_refused_and_who_was_blocked() -> Result
         let outbound = |outcome| count(&records, owner, Direction::Outbound, Scope::Tunnel, outcome) > 0;
         Ok([
             Outcome::Opened,
-            Outcome::Closed,
+            Outcome::Failed,
             Outcome::NotExposed,
             Outcome::UpstreamUnavailable,
         ]

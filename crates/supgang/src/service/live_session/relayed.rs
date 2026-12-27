@@ -26,6 +26,10 @@ pub(in crate::service) fn schedule_remembered_peer(
     tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
     live: &mut LiveSessionState<'_>,
 ) -> Option<RememberedPeerSchedule> {
+    #[cfg(test)]
+    if crate::service::test_controls::dials_held() {
+        return None;
+    }
     let scheduled = schedule_direct_peer(endpoint, dial_cursor, fresh, device, tasks, live)?;
     if tasks.len() < MAX_PENDING_OUTBOUND_SESSIONS {
         schedule_relayed_peer(scheduled.target, device, tasks, live);

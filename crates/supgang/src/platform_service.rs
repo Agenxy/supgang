@@ -19,12 +19,16 @@ mod definition;
 mod executable;
 #[cfg(any(target_os = "macos", test))]
 mod guarded;
+pub mod local_health;
 pub mod observation;
 mod refresh;
+pub mod replace;
 #[cfg(target_os = "macos")]
 mod system_boot;
 
 const SERVICE_NAME: &str = "supgang";
+/// The launchd label of the service, and the prefix of its boot job.
+const LABEL: &str = "org.agenxy.supgang";
 // A service re-install can briefly contend with the update supervisor while
 // the active slot is revalidated, and launchd/systemd may also apply their own
 // restart throttle. Keep this longer than the payload's bounded ten-second
@@ -63,6 +67,9 @@ pub struct Report {
 /// Background-service validation or manager failure.
 #[derive(Debug, Error)]
 pub enum ServiceError {
+    /// A file holding the owner's limits is missing or unusable.
+    #[error("{0}")]
+    OwnerLimits(String),
     // Raised only by the macOS boot-service path, so the variant follows the
     // module that constructs it: on Linux it would be dead code under
     // `-D warnings`.
@@ -90,6 +97,20 @@ pub enum ServiceError {
         "the current Supgang command is older than protected update state and cannot replace the installed supervisor"
     )]
     UpdateRollback,
+    #[error(
+        "the background manager still has the service loaded, so nothing changed; stop it first with `supgang service stop`, or unload a boot job with the macOS owner setup script"
+    )]
+    StillLoaded,
+    #[error("another Supgang process is using this computer's state, so nothing changed; stop it and try again")]
+    StateInUse,
+    #[error("the installed releases cannot be replaced by this program, and nothing changed: {0}")]
+    NotReplaced(String),
+    #[error(
+        "the replacement stopped halfway, and Supgang does not start until it is finished: {0}; fix the cause, then run `supgang service replace` again"
+    )]
+    ReplacementInterrupted(String),
+    #[error("an earlier `supgang service replace` was interrupted, so nothing is started; run it again to finish it")]
+    ReplacementUnfinished,
     #[error("the installed supervisor cannot be refreshed while another update operation is in progress")]
     UpdateBusy,
     #[error(
@@ -161,13 +182,24 @@ pub fn preflight_restart(state_directory: &Path) -> Result<(), ServiceError> {
     Err(ServiceError::Unsupported)
 }
 
-fn validate_state(state_directory: &Path) -> Result<(), ServiceError> {
+/// Checks everything a start reads, for the commands that start the service.
+pub fn validate_state(state_directory: &Path) -> Result<(), ServiceError> {
+    validate_owner_files(state_directory)?;
+    match crate::update::replacement_unfinished(state_directory) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(ServiceError::ReplacementUnfinished),
+        Err(_) => Err(ServiceError::InvalidState),
+    }
+}
+
+fn validate_owner_files(state_directory: &Path) -> Result<(), ServiceError> {
     storage::validate_directory(state_directory).map_err(|_| ServiceError::InvalidState)?;
     let state = crate::state::open_read_only(state_directory).map_err(|_| ServiceError::InvalidState)?;
     if state.revocations().contains(&state.identity().device.node_id()) {
         return Err(ServiceError::InvalidState);
     }
-    crate::settings::load(state_directory).map_err(|_| ServiceError::InvalidState)?;
+    crate::settings::load_or_explain(state_directory).map_err(ServiceError::OwnerLimits)?;
+    crate::member_block::load(state_directory).map_err(ServiceError::OwnerLimits)?;
     crate::profile::services(state_directory).map_err(|_| ServiceError::InvalidState)?;
     Ok(())
 }
@@ -415,7 +447,7 @@ mod linux {
         }
     }
 
-    fn definition_path(create: bool) -> Result<PathBuf, ServiceError> {
+    pub(super) fn definition_path(create: bool) -> Result<PathBuf, ServiceError> {
         let home = owner_home()?;
         let config = match env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
             Some(value) => {
@@ -457,6 +489,19 @@ mod linux {
             return Err(ServiceError::DisabledByOwner);
         }
         Ok(())
+    }
+
+    /// Requires an installed unit that systemd is not running or about to run.
+    pub(super) fn require_unloaded(_state_directory: &Path) -> Result<(), ServiceError> {
+        if !validate_definition(&definition_path(false)?)? {
+            return Err(ServiceError::NotInstalled);
+        }
+        let (_, text) = super::observation::command(Path::new(SYSTEMCTL), &["--user", "is-active", UNIT])?;
+        if matches!(text.trim(), "inactive" | "failed") {
+            Ok(())
+        } else {
+            Err(ServiceError::StillLoaded)
+        }
     }
 
     fn install(

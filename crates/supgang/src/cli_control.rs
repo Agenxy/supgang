@@ -254,7 +254,7 @@ pub fn peers_snapshot(state_directory: &Path) -> Result<cli_peer::PeersOutput, C
 
 /// The fleet with local tags and owner-assigned gang names applied, and the
 /// verified gang names a selector is read against.
-fn fleet_snapshot(state_directory: &Path) -> Result<(cli_peer::PeersOutput, GangNameBook), CommandError> {
+pub fn fleet_snapshot(state_directory: &Path) -> Result<(cli_peer::PeersOutput, GangNameBook), CommandError> {
     let mut result = match control::request(state_directory, ControlRequest::Peers) {
         Ok(Some(ControlReply::Peers { value })) => value,
         Ok(Some(ControlReply::Error { code, message })) => return Err(CommandError::from_reply(code, message)),
@@ -338,6 +338,11 @@ fn render_peers(
     }
     if result.peers.is_empty() && writeln!(output, "No other computers are known.").is_err() {
         return ExitCode::from(EXIT_FAILURE);
+    }
+    for line in cli_peer::revoked_without_contact_lines(result) {
+        if writeln!(output, "{line}").is_err() {
+            return ExitCode::from(EXIT_FAILURE);
+        }
     }
     if let Some(notice) = &result.update_notice {
         let label = if notice.kind == "update-available" {

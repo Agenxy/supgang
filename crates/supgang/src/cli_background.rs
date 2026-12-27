@@ -9,6 +9,8 @@ use crate::{
     platform_service::{self, Action},
 };
 
+mod replace;
+
 const EXIT_FAILURE: u8 = 3;
 
 #[derive(Debug, Serialize)]
@@ -21,6 +23,8 @@ struct ServiceOutput {
     installed: bool,
     running: bool,
     data_preserved: bool,
+    /// The owner's local hold on this service, if any; never sent to peers.
+    hold: Option<crate::service_hold::Hold>,
     #[serde(flatten)]
     observation: platform_service::observation::Observation,
 }
@@ -32,6 +36,13 @@ pub fn service(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
+    let hold_reason = match command {
+        ServiceCommand::Stop { hold: Some(reason) } => match crate::service_hold::validate_reason(reason) {
+            Ok(reason) => Some(reason.to_owned()),
+            Err(message) => return render_error(&message, json, output, error),
+        },
+        _ => None,
+    };
     let action = match command {
         ServiceCommand::Install {
             endpoints,
@@ -43,30 +54,42 @@ pub fn service(
             router_mapping: *router_mapping,
         },
         ServiceCommand::Refresh => Action::Refresh,
+        ServiceCommand::Replace { accept_no_way_back } => {
+            return replace::run(state_directory, *accept_no_way_back, json, output, error)
+                .unwrap_or_else(|message| render_error(&message, json, output, error));
+        }
         ServiceCommand::Status => Action::Status,
         ServiceCommand::Start => Action::Start,
-        ServiceCommand::Stop => Action::Stop,
+        ServiceCommand::Stop { .. } => Action::Stop,
         ServiceCommand::Restart => Action::Restart,
         ServiceCommand::Uninstall => Action::Uninstall,
     };
     let report = match platform_service::perform(state_directory, action) {
         Ok(report) => report,
         Err(service_error) => {
-            let message = service_error.to_string();
-            if json {
-                let value = serde_json::json!({
-                    "schema": "supgang.error/v1",
-                    "status": "error",
-                    "error": message,
-                });
-                let _written = serde_json::to_writer(&mut *output, &value);
-                let _newline = writeln!(output);
-                return ExitCode::from(EXIT_FAILURE);
-            }
-            let _written = writeln!(error, "Error: {message}");
-            return ExitCode::from(EXIT_FAILURE);
+            return render_error(&service_error.to_string(), json, output, error);
         }
     };
+    if let Some(reason) = &hold_reason {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        if let Err(message) = crate::service_hold::save(state_directory, reason, now) {
+            return render_error(&format!("Supgang is stopped, but {message}"), json, output, error);
+        }
+    }
+    let starts = matches!(
+        command,
+        ServiceCommand::Install { .. } | ServiceCommand::Refresh | ServiceCommand::Start | ServiceCommand::Restart
+    );
+    if starts
+        && report.running
+        && let Err(message) = crate::service_hold::clear(state_directory)
+        && writeln!(error, "Warning: {message}; status ignores it while Supgang runs").is_err()
+    {
+        return ExitCode::from(EXIT_FAILURE);
+    }
+    let hold = crate::service_hold::load(state_directory).ok().flatten();
     let value = ServiceOutput {
         startup: report.startup,
         schema: "supgang.service/v1",
@@ -76,6 +99,7 @@ pub fn service(
         installed: report.installed,
         running: report.running,
         data_preserved: report.data_preserved,
+        hold: hold.clone(),
         observation: report.observation.clone(),
     };
     if json {
@@ -94,6 +118,7 @@ pub fn service(
         ServiceCommand::Refresh => {
             "Supgang's installed program was refreshed without changing its background-service settings."
         }
+        ServiceCommand::Replace { .. } => return ExitCode::from(EXIT_FAILURE),
         ServiceCommand::Status if report.state == "disabled-by-owner" => "Supgang startup is disabled by the owner.",
         ServiceCommand::Status if report.state == "running-outside-manager" => {
             "Supgang is running, but not as this background service."
@@ -107,7 +132,10 @@ pub fn service(
         ServiceCommand::Status if report.installed => "Supgang is installed but is not running.",
         ServiceCommand::Status => "Supgang is not installed as a background service.",
         ServiceCommand::Start => "Supgang is running in the background.",
-        ServiceCommand::Stop => "Supgang is stopped. Your identity and peer history are unchanged.",
+        ServiceCommand::Stop { hold: Some(_) } => {
+            "Supgang is stopped and held. Your identity and peer history are unchanged; `supgang service start` resumes it and removes the hold."
+        }
+        ServiceCommand::Stop { hold: None } => "Supgang is stopped. Your identity and peer history are unchanged.",
         ServiceCommand::Restart => "Supgang restarted and is running in the background.",
         ServiceCommand::Uninstall => {
             "The background service was removed. Your identity and peer history were not deleted."
@@ -129,12 +157,39 @@ pub fn service(
     if writeln!(output, "{message}").is_err() {
         return ExitCode::from(EXIT_FAILURE);
     }
+    if !report.running
+        && let Some(hold) = &hold
+        && writeln!(
+            output,
+            "Held: {}, since {}.",
+            hold.reason,
+            crate::service_hold::human_time(hold.since)
+        )
+        .is_err()
+    {
+        return ExitCode::from(EXIT_FAILURE);
+    }
     if show_startup
         && (writeln!(output, "{startup_note}").is_err() || render_observation(&report.observation, output).is_err())
     {
         return ExitCode::from(EXIT_FAILURE);
     }
     ExitCode::SUCCESS
+}
+
+fn render_error(message: &str, json: bool, output: &mut dyn Write, error: &mut dyn Write) -> ExitCode {
+    if json {
+        let value = serde_json::json!({
+            "schema": "supgang.error/v1",
+            "status": "error",
+            "error": message,
+        });
+        let _written = serde_json::to_writer(&mut *output, &value);
+        let _newline = writeln!(output);
+    } else {
+        let _written = writeln!(error, "Error: {message}");
+    }
+    ExitCode::from(EXIT_FAILURE)
 }
 
 fn render_observation(

@@ -67,7 +67,9 @@ pub enum Outcome {
     UpstreamUnavailable,
     /// The member is blocked on this computer.
     Blocked,
-    /// The attempt ended before it was admitted or refused.
+    /// The attempt ended before it was admitted or refused. On a `closed`
+    /// event: the tunnel was cut short instead of ending cleanly in both
+    /// directions with every byte acknowledged.
     Failed,
 }
 

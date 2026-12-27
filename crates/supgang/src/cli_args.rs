@@ -154,6 +154,10 @@ pub enum Command {
     /// first receives one fixed frame naming the authenticated caller. Any
     /// local process can connect to a loopback TCP port and forge that frame;
     /// a server that authorizes by it should listen on a Unix socket.
+    ///
+    /// With `--only`, only the named members may open it; every other member
+    /// is answered as if the service were not exposed. Re-exposing a limited
+    /// service needs `--only` again, or `--everyone` to lift the limit.
     Expose {
         /// Restricted service name, 1 through 16 ASCII bytes.
         name: String,
@@ -166,6 +170,13 @@ pub enum Command {
         /// Write a caller-identity frame of this version before any caller byte.
         #[arg(long, value_name = "VERSION", value_parser = ["v1"])]
         identity_preamble: Option<String>,
+        /// Only this member may open the service: a signed name, tag,
+        /// fingerprint or node ID. Repeat for up to 16 members.
+        #[arg(long, value_name = "MEMBER", conflicts_with = "everyone")]
+        only: Vec<String>,
+        /// Open the service to every member, lifting a limit set with `--only`.
+        #[arg(long)]
+        everyone: bool,
     },
     /// Remove a service exposure and end the tunnels open to it, nothing else.
     Unexpose { name: String },
@@ -310,12 +321,20 @@ pub enum Command {
         /// Gang name, computer name, local tag, fingerprint, or node ID.
         #[arg(value_name = "PEER")]
         peer: String,
+        /// Start a new list although the saved one is missing: every earlier
+        /// block is forgotten, except those a running service still holds.
+        #[arg(long)]
+        forget_lost_limits: bool,
     },
     /// Admit a member again that `supgang block` refused on this computer.
     Unblock {
         /// Gang name, computer name, local tag, fingerprint, or node ID.
         #[arg(value_name = "PEER")]
         peer: String,
+        /// Start a new list although the saved one is missing: every earlier
+        /// block is forgotten, except those a running service still holds.
+        #[arg(long)]
+        forget_lost_limits: bool,
     },
     /// List the members blocked on this computer.
     Blocked,
@@ -581,6 +600,10 @@ pub enum ConfigCommand {
         /// its keys is unaffected. Takes effect at once.
         #[arg(long, value_name = "on|off", group = "setting", value_parser = parse_on_off)]
         remote_signing: Option<bool>,
+        /// Start again from the defaults although the saved settings are missing:
+        /// every earlier limit in them is forgotten and must be set again.
+        #[arg(long)]
+        forget_lost_limits: bool,
     },
 }
 
@@ -608,12 +631,29 @@ pub enum ServiceCommand {
     },
     /// Replace the installed program without changing the service's settings.
     Refresh,
+    /// Make this program the only release a stopped service can run.
+    ///
+    /// Installs it as the supervisor and the active release, and removes every
+    /// other copy, so that neither a failed update nor `update revert` returns
+    /// to an earlier release. Keeps the service's settings, works while the
+    /// service is disabled, and starts nothing.
+    Replace {
+        /// Accept without being asked that no earlier release can come back.
+        #[arg(long)]
+        accept_no_way_back: bool,
+    },
     /// Show whether the background service is installed and running.
     Status,
     /// Start an installed background service.
     Start,
     /// Stop the background service without removing it.
-    Stop,
+    Stop {
+        /// Record that the stop is deliberate, and why. Status then shows the
+        /// service as held instead of warning that it is stopped. The reason
+        /// stays on this computer; `service start` removes it.
+        #[arg(long, value_name = "REASON")]
+        hold: Option<String>,
+    },
     /// Stop and start the background service.
     Restart,
     /// Remove the background service without deleting Supgang data.

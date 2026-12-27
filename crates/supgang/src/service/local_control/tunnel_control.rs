@@ -11,7 +11,7 @@ use crate::{
 use std::{collections::BTreeMap, net::SocketAddr};
 
 pub(super) async fn connect(
-    mut stream: tokio::net::UnixStream,
+    (mut stream, framed): (tokio::net::UnixStream, bool),
     (target, name, connected_before): (NodeId, [u8; 16], bool),
     local_state: &LocalState,
     active: &BTreeMap<NodeId, ActiveConnection>,
@@ -31,7 +31,7 @@ pub(super) async fn connect(
     let refusal = match (admitted, name) {
         (Ok((connection, global, peer)), Ok(name)) => {
             tunnel_tasks.spawn(super::super::tunnel::outgoing(
-                stream,
+                (stream, framed),
                 connection,
                 name,
                 tunnels.clone(),
@@ -141,7 +141,8 @@ pub(super) fn admit(
     Ok((connection.clone(), global, peer))
 }
 
-/// The allowlist change an `Expose` or `ExposeTarget` request asks for.
+/// The allowlist change an `Expose`, `ExposeTarget` or `ExposeAccess`
+/// request asks for.
 fn exposure_change(request: &control::ControlRequest) -> Result<ExposureChange, String> {
     match request {
         control::ControlRequest::Expose { name, port } => {
@@ -152,7 +153,9 @@ fn exposure_change(request: &control::ControlRequest) -> Result<ExposureChange, 
                 ExposureChange::Set(crate::tunnel_policy::Exposure::loopback(name, *port))
             })
         }
-        control::ControlRequest::ExposeTarget { exposure } => Ok(ExposureChange::Set(exposure.clone())),
+        control::ControlRequest::ExposeAccess { exposure, open: true } => Ok(ExposureChange::Open(exposure.clone())),
+        control::ControlRequest::ExposeTarget { exposure }
+        | control::ControlRequest::ExposeAccess { exposure, open: false } => Ok(ExposureChange::Set(exposure.clone())),
         _ => Err("the request does not change an exposure".to_owned()),
     }
 }
@@ -160,12 +163,14 @@ fn exposure_change(request: &control::ControlRequest) -> Result<ExposureChange, 
 pub(super) fn expose(
     tunnels: &TunnelRuntime,
     state_directory: &std::path::Path,
+    revocations: &crate::revocation::SignedRevocationList,
     request: &control::ControlRequest,
 ) -> ControlReply {
     let result = exposure_change(request).and_then(|change| {
         // The service is the process that will connect, so it checks the
         // socket target as itself before saving.
         change.check_configurable()?;
+        change.check_members(revocations)?;
         tunnels.expose(state_directory, change)
     });
     match result {
