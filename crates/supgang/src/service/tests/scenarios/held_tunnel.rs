@@ -336,9 +336,6 @@ fn stops_acknowledging(flow: Flow) -> Result<(), Error> {
         // the target goes silent, so only the upload is left unconfirmed.
         tunnel.read_to_end(&mut received)?;
     }
-    // Both computers may dial at once when they start, so one session may
-    // already have replaced another. Only an end after the silence counts.
-    let before = connection_history(waiter)?;
     // Nothing the silent computer sends, acknowledgements included, arrives.
     world.network.set_host_family_silent(quiet.host, IpFamily::V4, true)?;
     world.network.set_host_family_silent(quiet.host, IpFamily::V6, true)?;
@@ -357,9 +354,15 @@ fn stops_acknowledging(flow: Flow) -> Result<(), Error> {
     freed.ok_or("a silent peer kept its tunnel slot")?;
     // The session is still up: the service's own silence check (about 15 s)
     // would also cut the tunnel, but the acknowledgement limit did first.
+    // Both computers may dial at once when they start, so one session may have
+    // replaced another at any point before the silence, or be noted just after
+    // it. A replacement leaves a live session; any other end does not count.
     let history = connection_history(waiter)?;
-    assert_eq!(
-        history, before,
+    assert!(
+        history.last().is_some_and(|event| event.event == "connected")
+            && history
+                .iter()
+                .all(|event| event.event != "ended" || event.reason == "replaced"),
         "the slot was freed after {held_for:?} by the session's end, not the acknowledgement limit: {history:?}"
     );
     world.network.set_host_family_silent(quiet.host, IpFamily::V4, false)?;
