@@ -31,6 +31,35 @@ All notable project changes are recorded here.
   session's tunnel streams until then, so they failed with "the session to the peer failed during
   tunnel setup" after 5 s. The computer that initiates syncs now syncs as soon as a session starts,
   and streams it accepts no longer postpone its next periodic sync.
+- Keep the working session while two computers settle on one connection. When both had dialled each
+  other, the session in use could be ended before the other computer had switched, which cut tunnels
+  and requests just started on it. It now ends only once the peer has proved the new one and had two
+  seconds to switch, and a dial the peer has not answered is given up once a session exists.
+- Pass on a gang name changed within a second of another change. The other members ignored the second
+  announcement and kept the old name for up to five minutes.
+- Notice within about 15 seconds that a peer vanished while a tunnel was still finishing on a replaced
+  session. It took 45. An update notice no longer disappears briefly while a session is replaced.
+- Supgang now installs and runs on Linux as it does on macOS (part of #131), and CI proves it under
+  real systemd with two accounts, SSH logins, ufw and firewalld.
+  - `supgang init` and `supgang service install` work on a stock Ubuntu account,
+    whose login makes folders such as `~/.config` writable by the account's group. **They used to
+    refuse them** without naming the folder. Group write is accepted only when the group is the
+    account's own and nobody else is in it. Any other folder that others can write to is still
+    refused, and the message names it and the exact `chmod` command.
+  - `supgang service status` no longer calls a running service `disabled-by-owner` because its
+    systemd unit is not enabled, which is how `service install` leaves it. Only a masked unit is.
+  - The service commands work in a shell without a login session, as under cron or `sudo -u`. If
+    systemd runs nothing for the account, they say so and name the command that changes it.
+  - `status` and `doctor` say when the service would stop at logout or not start before login, with
+    the commands. On Linux, `doctor` has a new check, `platform-parity`, for what is weaker there
+    than on macOS and has no such command.
+  - Automatic address discovery leaves out the bridges of Docker networks, LXD, Incus, LXC,
+    libvirt guests, VirtualBox and VMware.
+  - `tools/setup_linux.py` starts Supgang at boot and opens its UDP port in an active ufw or
+    firewalld. It shows its plan first, undoes its steps if one fails, and `--uninstall` undoes only
+    what it did. `tools/setup_fleet.py` picks the setup by each computer's own system.
+  - The `Install candidate` workflow also builds Linux for amd64 and arm64, for glibc 2.34 or newer,
+    and CI runs the complete gate on arm64.
 - A tunnel held across a session replacement no longer loses the end of a large transfer (#125).
   Finishing a stream only queues its last bytes, but a tunnel used to count as ended at once, so
   the replaced session, which drains until its last tunnel ends, could be closed while those bytes

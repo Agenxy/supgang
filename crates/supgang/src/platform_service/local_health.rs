@@ -87,6 +87,9 @@ pub enum Facts {
         blocked: bool,
         /// systemd only: whether the unit is enabled to start at login.
         login_startup: Option<bool>,
+        /// systemd only: this account's name, if it does not linger, so that
+        /// its services run only while it is logged in.
+        not_lingering: Option<String>,
     },
 }
 
@@ -150,6 +153,27 @@ const fn manager_name(manager: &Manager) -> &'static str {
 const BOOT_SETUP: &str = "uv run --script tools/setup_macos.py --apply (from a Supgang checkout)";
 const SYSTEMD_ENABLE: &str = "systemctl --user enable supgang.service";
 
+/// What keeps an installed systemd unit from running whenever the computer
+/// does, and the commands that change it. launchd needs neither step.
+fn systemd_gaps(login_startup: Option<bool>, not_lingering: Option<&str>) -> Option<(&'static str, String)> {
+    let linger = not_lingering.map(|account| format!("sudo loginctl enable-linger {account}"));
+    match (login_startup == Some(false), linger) {
+        (true, Some(linger)) => Some((
+            "its unit is not enabled and this account does not linger, so it stops when you log out and does not start again after logout or reboot",
+            format!("{SYSTEMD_ENABLE}, then {linger}"),
+        )),
+        (true, None) => Some((
+            "its unit is not enabled, so it does not start again after a reboot",
+            SYSTEMD_ENABLE.to_owned(),
+        )),
+        (false, Some(linger)) => Some((
+            "this account does not linger, so it stops when you log out and does not start before you log in",
+            linger,
+        )),
+        (false, None) => None,
+    }
+}
+
 /// Turns the manager's facts, the control socket and the hold into what to
 /// show. Pure, so every case is tested without a manager.
 #[must_use]
@@ -170,15 +194,18 @@ pub fn assess(facts: &Facts, running: bool, hold: Result<Option<Hold>, String>, 
         return match facts {
             Facts::Installed {
                 manager: Manager::SystemdUser,
-                login_startup: Some(false),
+                login_startup,
+                not_lingering,
                 ..
-            } => make(
-                "running",
-                "note",
-                "Supgang is running, but its unit is not enabled, so it does not start again after logout or reboot"
-                    .to_owned(),
-                Some(SYSTEMD_ENABLE.to_owned()),
-            ),
+            } => match systemd_gaps(*login_startup, not_lingering.as_deref()) {
+                Some((gap, command)) => make(
+                    "running",
+                    "note",
+                    format!("Supgang is running, but {gap}"),
+                    Some(command),
+                ),
+                None => make("running", "ok", "Supgang is running".to_owned(), None),
+            },
             Facts::Installed {
                 manager: Manager::LaunchdAgent { domain },
                 blocked: true,
@@ -237,7 +264,11 @@ pub fn assess(facts: &Facts, running: bool, hold: Result<Option<Hold>, String>, 
             loaded,
             blocked,
             login_startup,
-        } => installed(manager, *loaded, *blocked, *login_startup, &start, make),
+            not_lingering,
+        } => {
+            let gaps = systemd_gaps(*login_startup, not_lingering.as_deref());
+            installed(manager, *loaded, *blocked, gaps, &start, make)
+        }
     };
     if let Some(problem) = problem {
         result.level = "warning";
@@ -250,7 +281,7 @@ fn installed(
     manager: &Manager,
     loaded: bool,
     blocked: bool,
-    login_startup: Option<bool>,
+    gaps: Option<(&'static str, String)>,
     start: &str,
     make: impl Fn(&'static str, &'static str, String, Option<String>) -> LocalService,
 ) -> LocalService {
@@ -287,9 +318,11 @@ fn installed(
         );
     }
     let mut detail = "Supgang is installed but stopped, so this computer is silent to its peers".to_owned();
-    if login_startup == Some(false) {
-        detail.push_str("; its unit is also not enabled to start at login (");
-        detail.push_str(SYSTEMD_ENABLE);
+    if let Some((gap, command)) = gaps {
+        detail.push_str("; also, ");
+        detail.push_str(gap);
+        detail.push_str(" (");
+        detail.push_str(&command);
         detail.push(')');
     }
     make(
@@ -312,7 +345,7 @@ fn launchd_loaded(code: Option<i32>) -> Result<bool, String> {
 
 /// Reads `systemctl show --property=ActiveState,UnitFileState` output.
 #[cfg(any(target_os = "linux", test))]
-fn systemd_facts(text: &str) -> Result<Facts, String> {
+fn systemd_facts(text: &str, not_lingering: Option<String>) -> Result<Facts, String> {
     let active = super::observation::systemd_field(text, "ActiveState")
         .ok_or_else(|| "systemd did not report the unit's state".to_owned())?;
     let file = super::observation::systemd_field(text, "UnitFileState")
@@ -320,8 +353,9 @@ fn systemd_facts(text: &str) -> Result<Facts, String> {
     Ok(Facts::Installed {
         manager: Manager::SystemdUser,
         loaded: matches!(active, "active" | "activating" | "deactivating" | "reloading"),
-        blocked: matches!(file, "masked" | "masked-runtime"),
+        blocked: super::observation::systemd_blocked(file),
         login_startup: Some(!matches!(file, "disabled" | "masked" | "masked-runtime")),
+        not_lingering,
     })
 }
 
@@ -419,6 +453,7 @@ fn launchd_facts(
         loaded: launchd_loaded(code)?,
         blocked,
         login_startup: None,
+        not_lingering: None,
     })
 }
 
@@ -429,16 +464,17 @@ fn probe(state_directory: &Path, budget: &Budget) -> Facts {
 
 #[cfg(all(target_os = "linux", not(test)))]
 fn linux_probe(state_directory: &Path, budget: &Budget) -> Result<Facts, String> {
-    let definition = super::linux::definition_path(false).map_err(|_| "the home directory is unsafe".to_owned())?;
+    let definition = super::linux::definition_path(false).map_err(|error| error.to_string())?;
     match super::validate_definition(&definition) {
         Ok(false) => return Ok(Facts::NotInstalled),
         Ok(true) => {}
-        Err(_) => return Err("the service unit is unsafe".to_owned()),
+        Err(error) => return Err(error.to_string()),
     }
     let unit = read_unit(&definition).ok_or_else(|| "the service unit is unreadable".to_owned())?;
     if !unit_names_state(&unit, state_directory) {
         return Ok(Facts::OtherStateDirectory);
     }
+    super::user_session::require_manager().map_err(|error| error.to_string())?;
     let (code, text) = budget.query(
         "/usr/bin/systemctl",
         &[
@@ -449,9 +485,12 @@ fn linux_probe(state_directory: &Path, budget: &Budget) -> Result<Facts, String>
         ],
     )?;
     if code != Some(0) {
-        return Err("systemd would not report the unit (is a user session running?)".to_owned());
+        return Err("systemd would not report the unit".to_owned());
     }
-    systemd_facts(&text)
+    let not_lingering = (super::user_session::lingering() == Some(false))
+        .then(super::user_session::account)
+        .flatten();
+    systemd_facts(&text, not_lingering)
 }
 
 /// Reads at most 32 KiB of a unit file that is already validated.
