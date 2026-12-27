@@ -27,6 +27,8 @@ struct SettingsOutput {
     applies_on: &'static str,
 }
 
+mod silence;
+
 const LIMITS_FORGOTTEN: &str = "the saved settings were missing, so every earlier choice in them is forgotten and \
      nobody can tell what it was; what you did not set in this command has its default, so check both limits";
 
@@ -38,6 +40,20 @@ pub fn config(
     error: &mut dyn Write,
 ) -> ExitCode {
     let (result, source) = match command {
+        Some(ConfigCommand::Silence {
+            after_hours,
+            default,
+            member,
+        }) => {
+            return silence::config(
+                state_directory,
+                (*after_hours, *default),
+                member.as_deref(),
+                json,
+                output,
+                error,
+            );
+        }
         None => match settings::load(state_directory) {
             Ok(settings) => (settings, "settings-or-default"),
             Err(settings_error) => {

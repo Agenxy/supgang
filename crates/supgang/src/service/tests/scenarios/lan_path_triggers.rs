@@ -83,20 +83,22 @@ fn spike(world: &World) -> Result<(Vec<ConnectionEvent>, Vec<ConnectionEvent>), 
 }
 
 fn spike_for(world: &World, length: Duration) -> Result<(Vec<ConnectionEvent>, Vec<ConnectionEvent>), Error> {
-    let laptop = world.fleet.computer(LAPTOP)?;
-    let solis = world.fleet.computer(SOLIS)?;
-    let before = (connection_history(laptop)?, connection_history(solis)?);
-    for one_way in [SPIKE_DELAY, Duration::ZERO] {
-        if one_way.is_zero() {
-            thread::sleep(length);
-        }
-        for computer in [laptop, solis] {
-            world
-                .network
-                .set_host_family_latency(computer.host, IpFamily::V4, one_way)?;
-        }
-    }
+    let before = (
+        connection_history(world.fleet.computer(LAPTOP)?)?,
+        connection_history(world.fleet.computer(SOLIS)?)?,
+    );
+    delay_the_lan(world, SPIKE_DELAY)?;
+    thread::sleep(length);
+    delay_the_lan(world, Duration::ZERO)?;
     Ok(before)
+}
+
+fn delay_the_lan(world: &World, one_way: Duration) -> Result<(), Error> {
+    for index in [LAPTOP, SOLIS] {
+        let host = world.fleet.computer(index)?.host;
+        world.network.set_host_family_latency(host, IpFamily::V4, one_way)?;
+    }
+    Ok(())
 }
 
 /// A LAN session carrying a held tunnel, with the global IPv6 path working
@@ -191,12 +193,15 @@ fn older_releases(world: &World) -> Result<(), Error> {
 }
 
 /// A spike between two older releases moves the session to IPv6, which then
-/// goes silent.
+/// goes silent. The spike lasts until the move, at most [`LONG_SPIKE`]: how
+/// soon the smoothed round trip shows it depends on when packets flow, and
+/// the dial waits for a retry boundary, so [`SPIKE`] is sometimes too short.
 fn moved_to_ipv6_then_silent(world: &World) -> Result<(), Error> {
     older_releases(world)?;
     set_silent(world, &[SOLIS, LAPTOP], IpFamily::V6, false)?;
-    spike(world)?;
-    on_family(world, false, AFTER_SPIKE)?.ok_or("the spike never moved the session to IPv6")?;
+    delay_the_lan(world, SPIKE_DELAY)?;
+    on_family(world, false, LONG_SPIKE)?.ok_or("the spike never moved the session to IPv6")?;
+    delay_the_lan(world, Duration::ZERO)?;
     set_silent(world, &[SOLIS, LAPTOP], IpFamily::V6, true)
 }
 

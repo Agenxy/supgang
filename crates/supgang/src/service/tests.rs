@@ -28,6 +28,7 @@ mod sim_harness;
 mod trio;
 mod tunnel_end;
 mod tunnel_log;
+mod unheard;
 
 const _: () = {
     assert!(MAX_PENDING_INBOUND_SESSIONS > 0);

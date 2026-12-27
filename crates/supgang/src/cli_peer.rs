@@ -269,6 +269,7 @@ fn peer_rows_from_directory(directory: &PeerDirectory, root_key: &VerifyingKey, 
                 addresses,
                 services: record.services.iter().map(Into::into).collect(),
                 release: None,
+                silence: None,
             }
         })
         .collect()
@@ -308,6 +309,7 @@ pub fn running_local_row(contact: &PeerContact, directory: &PeerDirectory, now: 
         release: Some(crate::release::ReleaseInfo::from(
             &crate::release::ReleaseIdentity::local(),
         )),
+        silence: None,
     }
 }
 
@@ -566,6 +568,7 @@ fn stopped_local_row_with_name(
         release: Some(crate::release::ReleaseInfo::from(
             &crate::release::ReleaseIdentity::local(),
         )),
+        silence: None,
     }
 }
 

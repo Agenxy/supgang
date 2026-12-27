@@ -16,6 +16,20 @@ All notable project changes are recorded here.
   copied from a Mac is refused on Linux, and the reverse, with a message that says which hardware
   sealed it. `--from-keychain` stays on macOS. Nothing changes on a Mac.
   **So far this was tested only on a software TPM 2.0**, in CI, not yet on a physical chip.
+- `peers`, `fleet`, `status`, `doctor` and the MCP `fleet` tool point out a member this computer
+  has heard nothing from for longer than a limit: no authenticated session and no newer, unexpired
+  record signed by that member. The running service counts only its own running time in which this
+  computer had a network (loopback, link-local and tunnel addresses are none), so a computer that
+  was stopped, asleep, offline or just started does not report everyone at once, and changing the
+  clock changes no count. The text says how long nothing was heard, never that a member is online
+  or offline. The limit is twice the 6-hour record
+  lifetime, 12 hours, unless `supgang config silence --after-hours N` (1 to 720) sets one for the
+  fleet or, with `--member`, for one member; `--default` removes it. Members tagged `away` or
+  `occasional`, blocked members and revoked members are never pointed out. JSON adds `silence` to
+  each peer row, `silent_members` to `status` and the `silent-members` doctor check; no existing
+  field changes. Nothing new is sent between computers. The counts and limits are kept in their own
+  files, `member-silence.json` and `silence-limits.json`, which older releases never read: an older
+  release starts with them in place and shows nothing about silence.
 - Supgang now installs and runs on Linux as it does on macOS (part of #131), and CI proves it under
   real systemd with two accounts, SSH logins, ufw and firewalld.
   - `supgang init` and `supgang service install` work on a stock Ubuntu account,
