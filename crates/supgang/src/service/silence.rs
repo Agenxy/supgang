@@ -68,10 +68,11 @@ impl SilenceWatch {
     }
 
     /// Starts a probe for each connection silent beyond the bound.
-    pub(super) fn observe(&mut self, active: &BTreeMap<NodeId, ActiveConnection>) {
+    pub(super) fn observe<'a>(&mut self, held: impl Iterator<Item = (&'a NodeId, &'a ActiveConnection)> + Clone) {
         let now = Instant::now();
-        self.heard.retain(|peer, _| active.contains_key(peer));
-        for (peer, connection) in active {
+        let peers = held.clone().map(|(peer, _)| *peer).collect::<BTreeSet<_>>();
+        self.heard.retain(|peer, _| peers.contains(peer));
+        for (peer, connection) in held {
             let id = connection.stable_id();
             let datagrams = connection.connection().stats().udp_rx.datagrams;
             let heard = self.heard.entry(*peer).or_insert(Heard {
@@ -133,6 +134,21 @@ impl SilenceWatch {
     /// registered one. Returns whether any was retired.
     pub(super) fn retire_departed(&mut self, active: &mut BTreeMap<NodeId, ActiveConnection>) -> bool {
         let mut retired = false;
+        for (peer, id, reason) in self.take_gone() {
+            if active.get(&peer).is_some_and(|connection| connection.stable_id() == id)
+                && let Some(connection) = active.remove(&peer)
+            {
+                connection.invalidate(reason);
+                retired = true;
+            }
+        }
+        retired
+    }
+
+    /// Takes the connections whose finished probe went unanswered, and why
+    /// each was probed.
+    pub(super) fn take_gone(&mut self) -> Vec<(NodeId, usize, &'static [u8])> {
+        let mut gone = Vec::new();
         while let Some(finished) = self.probes.try_join_next() {
             let Ok((peer, id, reason, live)) = finished else {
                 continue;
@@ -145,14 +161,9 @@ impl SilenceWatch {
                 self.heard.remove(&peer);
                 continue;
             }
-            if active.get(&peer).is_some_and(|connection| connection.stable_id() == id)
-                && let Some(connection) = active.remove(&peer)
-            {
-                connection.invalidate(reason);
-                retired = true;
-            }
+            gone.push((peer, id, reason));
         }
-        retired
+        gone
     }
 }
 

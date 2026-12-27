@@ -174,7 +174,13 @@ fn a_member_reaches_an_unreachable_member_through_a_granted_relay() -> Result<()
             .filter(|(at_a, at_c)| at_a.route == Some(PeerRoute::Direct) && at_c.route == Some(PeerRoute::Direct)))
     })?;
     assert!(direct.is_some(), "the direct session never replaced the relayed one");
-    assert_eq!(gaps, 0, "a side read the relayed-to-direct handover as a disconnection");
+    assert_eq!(
+        gaps,
+        0,
+        "a side read the relayed-to-direct handover as a disconnection; A {:?}; C {:?}",
+        super::trio::recent_connections(fleet.computer(1)?),
+        super::trio::recent_connections(fleet.computer(2)?)
+    );
     let released = eventually(RELAYED, || {
         Ok(match request(&fleet.computer(0)?.path, ControlRequest::RelayStatus)? {
             Some(ControlReply::RelayRuntime { value }) if value.active_flows == 0 => Some(()),

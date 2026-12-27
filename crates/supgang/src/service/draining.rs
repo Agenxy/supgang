@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use tokio::time::Instant;
 
-use super::{MAX_ANCHOR_PEERS, active::ActiveConnection};
+use super::{MAX_ANCHOR_PEERS, active::ActiveConnection, silence::SilenceWatch};
 use crate::{ids::NodeId, revocation::SignedRevocationList};
 
 const DRAIN_LIMIT: Duration = Duration::from_mins(10);
@@ -41,6 +41,9 @@ struct Superseded {
 pub(super) struct DrainingConnections {
     slots: BTreeMap<NodeId, Drain>,
     superseded: Vec<Superseded>,
+    /// Notices a peer that vanished while its tunnels were still draining.
+    /// Without it they would hang until QUIC's much longer idle timeout.
+    silence: SilenceWatch,
 }
 
 impl DrainingConnections {
@@ -206,6 +209,18 @@ impl DrainingConnections {
 
     pub(super) fn reap(&mut self, revocations: &SignedRevocationList, now: Instant) {
         self.release_where(now, |held| held.published && now >= held.deadline);
+        for (peer, id, reason) in self.silence.take_gone() {
+            if self
+                .slots
+                .get(&peer)
+                .is_some_and(|drain| drain.connection.stable_id() == id)
+                && let Some(drain) = self.slots.remove(&peer)
+            {
+                drain.connection.invalidate(reason);
+            }
+        }
+        self.silence
+            .observe(self.slots.iter().map(|(peer, drain)| (peer, &drain.connection)));
         self.slots.retain(|peer, drain| {
             let reason = if revocations.contains(peer) {
                 Some(b"peer revoked".as_slice())

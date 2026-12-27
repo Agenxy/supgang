@@ -152,6 +152,14 @@ impl ActiveConnection {
         self.peer_release.as_ref()
     }
 
+    /// Keeps what the peer reported on the session this one replaces, until
+    /// it reports on this one, so a handover never hides its release.
+    pub(super) fn inherit_peer_release(&mut self, replaced: &Self) {
+        if self.peer_release.is_none() {
+            self.peer_release.clone_from(&replaced.peer_release);
+        }
+    }
+
     pub(super) const fn bind_authority_record(&mut self, record: &crate::record::EndpointRecord) {
         self.authority_record = Some((record.transport_key_id, record.generation));
     }

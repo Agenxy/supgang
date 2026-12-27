@@ -413,7 +413,7 @@ async fn service_loop(
             next_dial = retry_schedule::on_link_retry_deadline(&active, directory, unix_time()?, now, next_dial);
         }
         silence.retire_departed_and_schedule(&mut active, &mut noncanonical_outbound, &mut next_dial, now);
-        silence.observe(&active);
+        silence.observe(active.iter());
         path_quality.observe(&active, now);
         history.observe(&active, unix_time()?);
         publish_gossip_if(

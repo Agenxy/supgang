@@ -420,6 +420,9 @@ impl LiveSessionState<'_> {
         self.quality
             .note_admitted(exchange.peer, connection_id, tokio::time::Instant::now());
         if let Some(old) = old {
+            if let Some(active) = self.active.get_mut(&exchange.peer) {
+                active.inherit_peer_release(&old);
+            }
             self.draining
                 .begin(exchange.peer, old, connection_id, tokio::time::Instant::now());
         }
