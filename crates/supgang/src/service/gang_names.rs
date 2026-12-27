@@ -23,6 +23,10 @@ use crate::{
 
 /// Periodic re-announcement on a live session, for a member that missed one.
 const ANNOUNCE_INTERVAL: Duration = Duration::from_mins(5);
+/// Least time between two announcements on one session. A peer ignores one
+/// that follows another within a second (`rendezvous::listener`), so a change
+/// made right after another waits; the next periodic one is minutes away.
+const ANNOUNCE_GAP: Duration = Duration::from_millis(1_500);
 /// Whole-fetch bound, including stream setup.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound for answering one fetch.
@@ -75,6 +79,7 @@ pub(super) async fn announce_loop(connection: Connection, share: Option<tokio::s
         if let Some(serial) = serial {
             let _sent = crate::sync::send_gang_announce(&connection, serial);
         }
+        let sent = tokio::time::Instant::now();
         tokio::select! {
             changed = share.changed() => {
                 if changed.is_err() {
@@ -82,6 +87,9 @@ pub(super) async fn announce_loop(connection: Connection, share: Option<tokio::s
                 }
             }
             () = tokio::time::sleep(ANNOUNCE_INTERVAL) => {}
+        }
+        if serial.is_some() {
+            tokio::time::sleep_until(sent + ANNOUNCE_GAP).await;
         }
         if connection.close_reason().is_some() {
             std::future::pending::<()>().await;
