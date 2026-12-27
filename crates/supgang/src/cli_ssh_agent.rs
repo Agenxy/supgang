@@ -2,7 +2,7 @@
 
 use std::{io::Write, path::Path, process::ExitCode, sync::Arc, time::Duration};
 
-use crate::{cli::render_error, ssh_agent, vault::SecureEnclave};
+use crate::{cli::render_error, ssh_agent, vault::PlatformVaultKey};
 
 pub fn run(
     state_directory: &Path,
@@ -19,7 +19,7 @@ pub fn run(
         state_directory,
         socket,
         keys,
-        Arc::new(SecureEnclave),
+        Arc::new(PlatformVaultKey),
         shutdown(),
     ));
     runtime.shutdown_timeout(Duration::from_secs(1));

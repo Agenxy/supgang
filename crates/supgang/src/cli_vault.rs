@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use crate::{
     cli::{render_command_error, render_error, render_json},
     cli_args::VaultCommand,
-    vault::{self, AgentPolicy, MAX_SECRET_BYTES, SecureEnclave, Summary},
+    vault::{self, AgentPolicy, MAX_SECRET_BYTES, PlatformVaultKey, Summary},
 };
 
 mod confirm;
@@ -246,7 +246,7 @@ fn list(state_directory: &Path, json: bool, output: &mut dyn Write) -> Result<Ex
             &ListOutput {
                 schema: "supgang.vault/v1",
                 status: "ok",
-                custody: "secure-enclave",
+                custody: PlatformVaultKey::LABEL,
                 secrets: secrets.into_iter().map(SecretOutput::from).collect(),
             },
             output,
@@ -289,7 +289,7 @@ fn public_key(state_directory: &Path, name: &str, json: bool, output: &mut dyn W
     {
         return lms::public_key(state_directory, name, json, output);
     }
-    let identity = vault::public_key(state_directory, &SecureEnclave, name).map_err(|error| error.to_string())?;
+    let identity = vault::public_key(state_directory, &PlatformVaultKey, name).map_err(|error| error.to_string())?;
     show_public(name, &identity, json, output)
 }
 
@@ -300,7 +300,8 @@ fn ssh_public_key(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> Result<ExitCode, String> {
-    let identity = vault::ssh_public_key(state_directory, &SecureEnclave, name).map_err(|error| error.to_string())?;
+    let identity =
+        vault::ssh_public_key(state_directory, &PlatformVaultKey, name).map_err(|error| error.to_string())?;
     show_ssh_public(name, &identity, json, output, error)
 }
 
@@ -380,7 +381,7 @@ pub fn sign(
             .map_err(|_| vault::VaultError::InvalidSigningRequest.to_string())?
             .try_into()
             .map_err(|_| vault::VaultError::InvalidSigningRequest.to_string())?;
-        let signed = vault::sign(state_directory, &SecureEnclave, name, context, &digest)
+        let signed = vault::sign(state_directory, &PlatformVaultKey, name, context, &digest)
             .map_err(|problem| problem.to_string())?;
         let signature = hex::encode(signed.signature);
         let digest_hex = hex::encode(digest);
@@ -427,7 +428,7 @@ fn add(
         Some(service) => from_keychain(service, account)?,
         None => from_stdin(error)?,
     };
-    let summary = vault::add(state_directory, &SecureEnclave, name, note, &secret, replace)
+    let summary = vault::add(state_directory, &PlatformVaultKey, name, note, &secret, replace)
         .map_err(|vault_error| vault_error.to_string())?;
     if json {
         let mut sink = Vec::new();
@@ -445,8 +446,10 @@ fn add(
     }
     writeln!(
         output,
-        "Stored {} in this Mac's vault. Use it with: supgang vault run --env VAR={} -- PROGRAM",
-        summary.name, summary.name
+        "Stored {} in {}'s vault. Use it with: supgang vault run --env VAR={} -- PROGRAM",
+        summary.name,
+        PlatformVaultKey::COMPUTER,
+        summary.name
     )
     .map_err(|_| "could not write the result".to_owned())?;
     Ok(ExitCode::SUCCESS)
@@ -468,7 +471,8 @@ fn remove(state_directory: &Path, name: &str, json: bool, output: &mut dyn Write
             &mut sink,
         ));
     }
-    writeln!(output, "Removed {name} from this Mac's vault.").map_err(|_| "could not write the result".to_owned())?;
+    writeln!(output, "Removed {name} from {}'s vault.", PlatformVaultKey::COMPUTER)
+        .map_err(|_| "could not write the result".to_owned())?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -489,7 +493,7 @@ fn get(state_directory: &Path, name: &str, output: &mut dyn Write) -> Result<Exi
         ));
     }
     let secret =
-        vault::reveal(state_directory, &SecureEnclave, name, Some("get")).map_err(|error| error.to_string())?;
+        vault::reveal(state_directory, &PlatformVaultKey, name, Some("get")).map_err(|error| error.to_string())?;
     output
         .write_all(&secret)
         .and_then(|()| output.flush())
@@ -513,8 +517,8 @@ fn run_with(state_directory: &Path, pairs: &[String], command: &[OsString]) -> R
         if !valid_variable(variable) {
             return Err(format!("{variable} is not an environment variable name"));
         }
-        let secret =
-            vault::reveal(state_directory, &SecureEnclave, name, Some(&purpose)).map_err(|error| error.to_string())?;
+        let secret = vault::reveal(state_directory, &PlatformVaultKey, name, Some(&purpose))
+            .map_err(|error| error.to_string())?;
         if secret.contains(&0) {
             return Err(format!(
                 "{name} contains a NUL byte and cannot go in an environment variable"
@@ -624,7 +628,10 @@ fn read_hidden_line(stdin: &io::Stdin, secret: &mut Zeroizing<Vec<u8>>) -> Resul
 fn from_keychain(service: &str, account: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
     const DEADLINE: Duration = Duration::from_mins(2);
     if !cfg!(target_os = "macos") {
-        return Err("--from-keychain needs macOS".to_owned());
+        return Err(
+            "--from-keychain needs macOS; here, pipe the secret into supgang vault add NAME on stdin, or run it at a terminal and paste"
+                .to_owned(),
+        );
     }
     let mut command = Command::new("/usr/bin/security");
     command.args(["find-generic-password", "-s", service]);

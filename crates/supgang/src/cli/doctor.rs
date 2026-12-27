@@ -74,6 +74,30 @@ pub(super) fn render_custody(custody: &CustodyOutput, out: &mut dyn std::io::Wri
     Ok(())
 }
 
+/// What a Linux computer's key hardware gives, and where it is weaker than a
+/// Mac's (ADR 0012).
+#[cfg(any(target_os = "linux", test))]
+fn vault_hardware_check(custody: &CustodyOutput) -> DoctorCheck {
+    let availability = custody
+        .capabilities
+        .iter()
+        .find(|capability| capability.kind == CustodyKind::Tpm2)
+        .map(|capability| capability.availability);
+    let (status, detail) = match availability {
+        Some(Availability::Ready) => (
+            "ok",
+            "the vault can use this computer's TPM 2.0, and secrets it returns are encrypted on the way; weaker than on a Mac: owner presence cannot be confirmed, so operations that need it are refused, and clearing the TPM destroys the keys".to_owned(),
+        ),
+        Some(Availability::Unavailable(reason)) => ("warning", format!("vault commands are refused: {reason}")),
+        Some(Availability::NotBuilt) | None => ("warning", "vault commands are refused on this platform".to_owned()),
+    };
+    DoctorCheck {
+        id: "vault-hardware",
+        status,
+        detail,
+    }
+}
+
 const fn kind_name(kind: CustodyKind) -> &'static str {
     match kind {
         CustodyKind::SecureEnclave => "Secure Enclave",
@@ -259,6 +283,8 @@ pub(super) fn run(
     };
     checks.push(state_check);
     checks.push(local_service_check(state_directory, running));
+    #[cfg(target_os = "linux")]
+    checks.push(platform_parity_check());
     checks.push(reachability_check(live_reachability.as_ref()));
     checks.push(release_awareness_check(
         live_running_release.as_ref(),
@@ -268,6 +294,7 @@ pub(super) fn run(
         checks.push(peer_endpoint_check(state_directory, peer));
     }
     checks.push(limit_files_check(state_directory));
+    checks.push(silence_check(state_directory));
     checks.push(DoctorCheck {
         id: "key-provider",
         status: "warning",
@@ -278,6 +305,9 @@ pub(super) fn run(
         }
         .to_owned(),
     });
+    let custody = CustodyOutput::current(identity_result.is_ok());
+    #[cfg(target_os = "linux")]
+    checks.push(vault_hardware_check(&custody));
     let failed = identity_result.is_err() || !state_ok || checks.iter().any(|check| check.status == "error");
     let result = DoctorOutput {
         schema: "supgang.doctor/v1",
@@ -287,7 +317,7 @@ pub(super) fn run(
         strict_mode: true,
         public_dependencies: 0,
         checks,
-        custody: CustodyOutput::current(identity_result.is_ok()),
+        custody,
         update_notice,
     };
     let rendered = if json {
@@ -358,6 +388,20 @@ fn local_service_check(state_directory: &std::path::Path, running: bool) -> Doct
     }
 }
 
+/// What is weaker here than on macOS and has no command that changes it (ADR
+/// 0012). Startup at login and at boot does; `local-service` reports those.
+#[cfg(target_os = "linux")]
+fn platform_parity_check() -> DoctorCheck {
+    DoctorCheck {
+        id: "platform-parity",
+        status: "note",
+        detail: PLATFORM_PARITY.to_owned(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+const PLATFORM_PARITY: &str = "weaker on Linux than on macOS, with nothing to run that changes it: no hardware here can confirm that you are present, so operations that need it are refused, and `vault-hardware` says whether this computer's TPM can hold the vault key; and Linux does not check who published the program when it starts, so compare its SHA-256 yourself before you install it";
+
 /// Warns about a limit file that is not what Supgang last wrote to it, as when
 /// an older copy was put back. Never an error: the owner may edit settings.
 fn limit_files_check(state_directory: &std::path::Path) -> DoctorCheck {
@@ -370,6 +414,63 @@ fn limit_files_check(state_directory: &std::path::Path) -> DoctorCheck {
         } else {
             warnings.join("; ")
         },
+    }
+}
+
+/// Members heard from by nobody here for longer than the owner's limit,
+/// counted only while this computer's service ran. A warning, never an error:
+/// it says how long nothing was heard, not whether a member is up.
+fn silence_check(state_directory: &std::path::Path) -> DoctorCheck {
+    use crate::member_silence;
+    let check = |status, detail: String| DoctorCheck {
+        id: "silent-members",
+        status,
+        detail,
+    };
+    let counted = member_silence::load_ledger(state_directory);
+    let problems = [
+        counted.as_ref().err().cloned(),
+        member_silence::load_limits(state_directory).err(),
+    ];
+    let problems = problems.into_iter().flatten().collect::<Vec<_>>();
+    if !problems.is_empty() {
+        return check("warning", problems.join("; "));
+    }
+    if !matches!(counted, Ok(Some(_))) {
+        return check(
+            "ok",
+            "nothing counted yet; the service counts how long each member is unheard while it runs".to_owned(),
+        );
+    }
+    let peers = match crate::cli_control::peers_snapshot(state_directory) {
+        Ok(peers) => peers,
+        Err(failure) => return check("warning", format!("the fleet could not be read: {}", failure.message)),
+    };
+    let silent = member_silence::silent(&peers)
+        .into_iter()
+        .map(|row| {
+            let unheard = row.silence.as_ref().map_or(0, |silence| silence.unheard_seconds);
+            format!(
+                "{} ({})",
+                row.gang_name.as_deref().unwrap_or(&row.name),
+                member_silence::human_duration(unheard)
+            )
+        })
+        .collect::<Vec<_>>();
+    if silent.is_empty() {
+        check(
+            "ok",
+            "no member is past its silence limit, counting only while this computer's service ran".to_owned(),
+        )
+    } else {
+        check(
+            "warning",
+            format!(
+                "nothing heard for longer than their limit, while this computer's service ran: {}; tag a member \
+                 away or occasional, or change its limit with supgang config silence",
+                silent.join(", ")
+            ),
+        )
     }
 }
 
@@ -431,6 +532,25 @@ fn render_doctor_human(result: &DoctorOutput, output: &mut dyn Write) -> ExitCod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vault_hardware_states_what_is_weaker_and_how_to_get_access() {
+        let check = |availability| {
+            vault_hardware_check(&CustodyOutput {
+                provider: None,
+                capabilities: vec![CustodyCapability {
+                    kind: CustodyKind::Tpm2,
+                    availability,
+                }],
+            })
+        };
+        let ready = check(Availability::Ready);
+        assert_eq!(ready.status, "ok");
+        assert!(ready.detail.contains("owner presence cannot be confirmed"));
+        let denied = check(Availability::Unavailable(custody::UnavailableReason::TpmPermission));
+        assert_eq!(denied.status, "warning");
+        assert!(denied.detail.contains("/dev/tpmrm0") && denied.detail.contains("tss"));
+    }
 
     #[test]
     fn custody_json_is_additive_and_does_not_guess_at_an_unreadable_identity() -> Result<(), Box<dyn std::error::Error>>

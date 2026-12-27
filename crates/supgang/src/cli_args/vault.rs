@@ -72,6 +72,10 @@ pub enum VaultCommand {
     /// Show an SSH key's OpenSSH public line and fingerprint.
     SshPublicKey { name: String },
     /// Create a vault NC0 LMS root; this takes time and needs an owner terminal.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        doc = "Refused on Linux, which has no way to confirm owner presence yet."
+    )]
     LmsKeygen {
         /// Lowercase vault entry name.
         name: String,
@@ -107,7 +111,11 @@ pub enum VaultCommand {
         #[arg(long)]
         after_q: u32,
     },
-    /// Store a secret read from stdin, or from a login-keychain item.
+    #[cfg_attr(
+        target_os = "macos",
+        doc = "Store a secret read from stdin, or from a login-keychain item."
+    )]
+    #[cfg_attr(not(target_os = "macos"), doc = "Store a secret read from stdin.")]
     Add {
         /// Lowercase name, e.g. github or anthropic-api.
         name: String,
@@ -118,10 +126,10 @@ pub enum VaultCommand {
         #[arg(long)]
         replace: bool,
         /// Copy the password of this login-keychain item (approve once).
-        #[arg(long, value_name = "SERVICE")]
+        #[arg(long, value_name = "SERVICE", hide = cfg!(not(target_os = "macos")))]
         from_keychain: Option<String>,
         /// Keychain account, when several items share the service.
-        #[arg(long, value_name = "ACCOUNT", requires = "from_keychain")]
+        #[arg(long, value_name = "ACCOUNT", requires = "from_keychain", hide = cfg!(not(target_os = "macos")))]
         account: Option<String>,
     },
     /// Run a program with named secrets in its environment, never in its arguments.

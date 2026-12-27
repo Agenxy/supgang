@@ -169,7 +169,13 @@ fn generate_with_policy(
         }
     }
     let mut document = match load(&directory)? {
-        Some(document) => document,
+        Some(document) => {
+            // A member's request was checked before it reached this thread.
+            if agent.as_ref().is_none_or(|creation| creation.nonce.is_none()) {
+                enclave.usable(&document.key)?;
+            }
+            document
+        }
         None if agent.as_ref().is_some_and(|creation| creation.nonce.is_some()) => {
             let prepared = prepared.ok_or(VaultError::Corrupt)?;
             if agent

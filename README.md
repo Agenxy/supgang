@@ -446,7 +446,7 @@ On macOS it refuses guarded paths for service state and endpoint files. Service 
 reports manager enablement, manager and socket PIDs, and running/client versions separately.
 An owner-disabled launchd job is refused without changing the owner's setting. On Linux,
 installation starts the user unit but leaves login enablement and lingering unchanged.
-To opt into login startup, run `systemctl --user enable supgang.service` explicitly.
+See [Linux: start at boot, and the firewall](#linux-start-at-boot-and-the-firewall) for those.
 See the [installation conformance record](docs/architecture/supgang-installation-conformance.md)
 for the remaining verification limits.
 
@@ -475,6 +475,49 @@ If startup migration fails, its previous startup configuration is restored where
 The separately approved certificate trust and firewall entries remain, and the script says so.
 Recovery copies are kept outside directories that launchd scans. Physical signed-update
 acceptance still needs a connection through the firewall after the runtime moves to a new slot.
+
+### Linux: start at boot, and the firewall
+
+After `supgang service install`, Supgang runs, but Linux stops it when you log out and does not
+start it again after a restart. `supgang status` and `supgang doctor` say so and name the
+commands. To do all of it at once, look at the plan and then apply it from a Supgang checkout:
+
+```text
+uv run --script tools/setup_linux.py
+uv run --script tools/setup_linux.py --apply
+```
+
+Run it as your own account, without `sudo`. It does up to three things, prints each command before
+it runs, and asks for the administrator password only through `sudo`:
+
+1. `sudo loginctl enable-linger NAME`, so that your services start at boot and stay after logout.
+2. `systemctl --user enable supgang.service`, so that Supgang is one of them.
+3. If ufw or firewalld is active, it allows Supgang's own UDP port there (44330, or the port in the
+   service's endpoint file). It never turns a firewall on, and it never edits nftables or iptables
+   rules. If neither is active, it changes nothing and says what to add if you filter another way.
+
+If a step fails, the steps before it are undone. `--stop` stops Supgang and keeps it stopped after a
+restart. `--uninstall` undoes only what the tool itself changed: lingering that was already on, or
+a firewall rule of your own, stays. It keeps the service; `supgang service uninstall` removes that.
+
+- **A home directory that unlocks at login** (fscrypt, eCryptfs or systemd-homed) holds Supgang's
+  program and keys, so nothing can start before that login. The tool then leaves lingering off and
+  says so. A fully encrypted disk is different: it asks for its passphrase during boot, and
+  Supgang starts after that.
+- **Folders that your group can write to** are normal on Ubuntu. Supgang accepts
+  them only when the group is your account's own and nobody else is in it. Otherwise it stops, names
+  the folder and gives the `chmod` command.
+- **Over SSH**, `~/.local/bin` is often not in `PATH`. Call `~/.local/bin/supgang`.
+- **A TPM** that your account may not open is only reported. Only [the vault](#the-vault-on-linux) needs it.
+
+`tools/setup_fleet.py --peer ACCOUNT@HOST` runs the setup on this computer and on one more over SSH.
+It asks the other computer which system it runs and uses the setup for that one. The certificate
+options are needed only when one of the two is a Mac.
+
+A build for Linux that you did not make yourself comes from the `Install candidate` workflow, for
+amd64 and arm64. It needs glibc 2.34 or newer (RHEL 9, Ubuntu 22.04, Debian 12, Fedora 35 or later). Linux
+does not check who made a program, so compare its SHA-256 with the one in the workflow's log, then
+put it in `~/.local/bin` with mode 0755 and run `supgang service install`.
 
 On a trusted network, explicitly allow a PCP or NAT-PMP request to the attached gateway:
 
@@ -520,8 +563,7 @@ reported as connected.
 The default macOS service runs in the owner's login session. The optional owner-approved boot
 setup described above is required to start before login. The service restarts after a failure
 and uses the exact Supgang binary and state directory selected during installation. On Linux,
-staying active after logout also depends on the computer's systemd user-session policy. Stop,
-restart, or remove only the background definition with:
+staying active after logout needs lingering, as described above. Stop, restart, or remove only the background definition with:
 
 ```text
 supgang service stop
@@ -540,8 +582,8 @@ supgang service stop --hold "moving house"
 Status then shows `held: moving house, since <time>` instead. The reason is kept in
 `service-hold.json` in the state directory and never leaves this computer. `service start`,
 `restart`, `refresh` and `install` remove it once the service is running. A held computer is still
-silent to its peers. On Linux, a unit that is not enabled with `systemctl --user enable
-supgang.service` is reported as a note: Supgang does not enable it itself.
+silent to its peers. On Linux, a unit that is not enabled and an account that does not linger are
+reported as a note, with the commands: `supgang service install` changes neither.
 
 Uninstalling the service does not delete the hive identity, peer history, tags, or settings. For a
 temporary foreground session instead, use:
@@ -604,6 +646,22 @@ can be compared: the same serial means the same revocation list.
 An exact match wins. A partial name or small typo returns every significant match, ordered by match
 quality, so a fuzzy lookup never silently hides another candidate. Use `tag PEER TAG` to add a local
 nickname and `untag TAG` to remove it.
+
+`peers`, `status`, `doctor` and the MCP `fleet` tool point out a member this computer has heard
+nothing from for more than 12 hours: no session and no newer record signed by it. Only time this
+computer's own service ran with a network address counts, so a laptop that was asleep or switched
+off does not report everyone at once. They say how long nothing was heard, not whether the member is
+on. Members tagged `away` or `occasional` are never pointed out. Change the limit for the fleet, or
+for one member, with:
+
+```text
+supgang config silence --after-hours 48
+supgang config silence --after-hours 168 --member backup
+supgang config silence --default --member backup
+supgang config silence
+```
+
+The counts and limits stay on this computer, in `member-silence.json` and `silence-limits.json`.
 
 Supgang remembers 16 historical authenticated addresses per peer by default. Change the bounded
 retry budget for the next service start with:
@@ -707,13 +765,14 @@ prove that the address is reachable or that the device is uncompromised.
 
 ## Keep agent tokens in the vault
 
-On a Mac, Supgang can hold the tokens your agents and tools need, sealed to that Mac's Secure
-Enclave, so they stop asking for keychain access. `make install` places the
-`supgang-secure-enclave` helper the vault needs beside `supgang`.
+Supgang can hold the tokens your agents and tools need, sealed to this computer's own key hardware:
+the Secure Enclave on a Mac, a TPM 2.0 on Linux. On a Mac they then stop asking for keychain access,
+and `make install` places the `supgang-secure-enclave` helper the vault needs beside `supgang`.
+Linux needs no helper, only [access to the TPM](#the-vault-on-linux).
 
 ```text
 supgang vault add github --note "gh for agents"            # paste the token; it is not shown
-supgang vault add openai --from-keychain "OpenAI API Key"   # approve one keychain copy
+supgang vault add openai --from-keychain "OpenAI API Key"   # macOS: approve one keychain copy
 supgang vault list
 supgang vault run --env GH_TOKEN=github -- gh pr list
 supgang vault get openai | some-tool --api-key-stdin
@@ -723,20 +782,36 @@ supgang vault remove github
 - `run` replaces itself with the program and puts each secret only in that program's environment.
   Prefer it to `get`, so that tokens stay out of agent transcripts.
 - `get` writes to a pipe and refuses a terminal.
-- Each secret is encrypted to an enclave key that never leaves the Mac. The vault file holds only
-  ciphertext.
+- Each secret is encrypted to a key that never leaves the Secure Enclave or TPM. The vault file
+  holds only ciphertext, and another computer cannot open it.
 - Every use is recorded, without the value, in `vault-audit.log` in the state directory.
 
-Any program running as your macOS user can read any secret in the vault. That is the cost of no
+Any program running as your user can read any secret in the vault. That is the cost of no
 prompts. Keep tokens that move money, unlock account recovery or control your identity out of
 it. [ADR 0009](docs/architecture/0009-secret-vault.md) records the design, its bounds and the
 slices still to come: host-bound git credentials, sharing with your other computers through the
 hive, and Touch ID-held secrets.
 
+### The vault on Linux
+
+The vault uses the TPM through `/dev/tpmrm0`. `supgang doctor` says whether it can, in the
+`vault-hardware` check.
+
+- **Permission.** If the message says that your account may not use the TPM, join the group that
+  owns the device, commonly `tss`: `sudo usermod -aG tss "$USER"`. Then sign out completely and in
+  again; a background service gets the group only after that. If the device belongs to `root`,
+  install your distribution's `tpm-udev` or `tpm2-tss` package first.
+- **Clearing the TPM destroys the vault key.** So does replacing the mainboard, and on some
+  computers a firmware update. The secrets in that vault are then gone. Move `vault.cbor` out of
+  the state directory and add them again. Keep a copy of anything you cannot replace.
+- **No owner presence.** A TPM cannot tell whether you are at the computer, so operations that
+  need Touch ID on a Mac are refused. A PIN does not count.
+- What the TPM returns when a secret is read is encrypted on its way to the processor.
+
 ### Sign with a vault key
 
-An owner at an interactive terminal can generate an Ed25519 signing key in the same Mac-bound
-vault. Supgang seals the private seed at rest. `vault get` and `vault run` refuse signing entries;
+An owner at an interactive terminal can generate an Ed25519 signing key in the same
+hardware-bound vault. Supgang seals the private seed at rest. `vault get` and `vault run` refuse signing entries;
 the private key is never printed or placed in a child environment.
 
 ```text
@@ -752,7 +827,7 @@ Ed25519 bytes encoded as lowercase hex; the fingerprint is lowercase SHA-256 hex
 32-byte public key, without a prefix. A verifier needs only the public key and this framing rule;
 the [Agenxy launcher test vector](docs/vectors/sign-v1/agenxy-launcher-install.json) gives exact
 bytes. Every signing read is audited before a signature is returned. Any process running as the
-owner's macOS user can currently request a signature; see ADR 0009 for the program-identity limit.
+owner's user can currently request a signature; see ADR 0009 for the program-identity limit.
 
 For routine agent signing, create a separate key whose vault name is its purpose. `--context`
 fixes the contexts when the key is created. This path uses the current certified hive member
@@ -774,7 +849,7 @@ current members; the creating member must be in that list. Consumers must pin th
 context and fingerprint themselves. Creation does not install a pin. Agent keys use a separate
 append-only, hash-linked audit in the protected state directory. A corrupt or full audit stops
 signing; creation is limited to eight keys per member and 32 per hive in a rolling day. These
-limits constrain ordinary automation, not a process that controls this macOS user.
+limits constrain ordinary automation, not a process that controls this user.
 Remote creation and signing require a current member session; they never install
 the returned fingerprint at a consumer. A creation request spends a one-use
 nonce in the same durable audit record as its creation reservation. A lost
@@ -973,8 +1048,8 @@ bounded, and stays on this computer. See
 - Root, device, and transport signing roles use separate Rust types and signature domains.
 - The TLS provider prefers the standardized hybrid key exchange supported by rustls/AWS-LC, but
   device signatures are Ed25519. Supgang is not fully post-quantum.
-- The current key provider is an owner-only file. `doctor` reports this as a warning because macOS
-  Keychain, Linux Secret Service, and hardware-backed providers are not implemented.
+- The live device identity is held in an owner-only file, and `doctor` reports this as a warning.
+  The Secure Enclave and TPM 2.0 hold the vault's key, not yet that identity.
 - A same-user malicious process is inside the local trust boundary. Filesystem permissions and
   same-UID socket credentials do not isolate hostile software already running as the owner.
 - A separate durable journal-head witness detects truncation or replacement of committed journal

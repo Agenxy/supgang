@@ -1,4 +1,5 @@
-//! The fleet and resolve output schemas declare the owner-assigned gang name.
+//! The fleet and resolve output schemas declare the owner-assigned gang name,
+//! and the fleet schema a member's silence.
 
 use std::error::Error;
 
@@ -46,6 +47,12 @@ fn a_gang_name_row_validates_against_the_fleet_and_resolve_schemas() -> Result<(
         addresses: Vec::new(),
         services: Vec::new(),
         release: None,
+        silence: Some(crate::cli_peer_types::PeerSilence {
+            unheard_seconds: 50_000,
+            silent_after_seconds: 43_200,
+            silent: false,
+            exempt: Some("tagged away".to_owned()),
+        }),
     })?;
     assert_eq!(row.get("gang_name"), Some(&json!("nas")));
     assert_eq!(row.pointer("/connection/route/kind"), Some(&json!("relayed")));
@@ -73,6 +80,24 @@ fn a_gang_name_row_validates_against_the_fleet_and_resolve_schemas() -> Result<(
             connection_schema.contains_key(key),
             "PeerConnection.{key} is not in the fleet output schema"
         );
+    }
+    let silence_schema = fleet
+        .pointer("/outputSchema/$defs/PeerSilence")
+        .ok_or("missing PeerSilence schema")?;
+    let silence = row.get("silence").and_then(Value::as_object).ok_or("missing silence")?;
+    for key in silence.keys() {
+        assert!(
+            silence_schema.pointer(&format!("/properties/{key}")).is_some(),
+            "PeerSilence.{key} is not in the fleet output schema"
+        );
+    }
+    for required in silence_schema
+        .get("required")
+        .and_then(Value::as_array)
+        .ok_or("missing PeerSilence required list")?
+    {
+        let key = required.as_str().ok_or("required key is not a string")?;
+        assert!(silence.contains_key(key), "a silence row lacks required {key}");
     }
     for declared_type in [
         declared.get("gang_name"),

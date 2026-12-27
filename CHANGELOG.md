@@ -4,6 +4,53 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- `supgang vault`, `sign`, `vault keygen` and `ssh-agent` now work on Linux, with the vault key in
+  the computer's TPM 2.0 (part of #131). Supgang talks to the kernel's `/dev/tpmrm0` itself, with
+  no new dependency and no native library. The key cannot leave the TPM, and there is no fallback
+  to a file. What the TPM returns while a secret is read is encrypted between the TPM and Supgang.
+  Messages tell apart no TPM, a TPM 1.2 or one without P-256, no permission to use it (with the
+  group to join), a TPM with an owner password, and a TPM that was cleared or replaced. Supgang
+  never clears the TPM, writes to its storage or changes its passwords.
+  Weaker than on a Mac: no hardware can confirm that the owner is present, so the LMS roots are
+  refused on Linux, and `supgang doctor` says so in a new `vault-hardware` check. A vault file
+  copied from a Mac is refused on Linux, and the reverse, with a message that says which hardware
+  sealed it. `--from-keychain` stays on macOS. Nothing changes on a Mac.
+  **So far this was tested only on a software TPM 2.0**, in CI, not yet on a physical chip.
+- `peers`, `fleet`, `status`, `doctor` and the MCP `fleet` tool point out a member this computer
+  has heard nothing from for longer than a limit: no authenticated session and no newer, unexpired
+  record signed by that member. The running service counts only its own running time in which this
+  computer had a network (loopback, link-local and tunnel addresses are none), so a computer that
+  was stopped, asleep, offline or just started does not report everyone at once, and changing the
+  clock changes no count. The text says how long nothing was heard, never that a member is online
+  or offline. The limit is twice the 6-hour record
+  lifetime, 12 hours, unless `supgang config silence --after-hours N` (1 to 720) sets one for the
+  fleet or, with `--member`, for one member; `--default` removes it. Members tagged `away` or
+  `occasional`, blocked members and revoked members are never pointed out. JSON adds `silence` to
+  each peer row, `silent_members` to `status` and the `silent-members` doctor check; no existing
+  field changes. Nothing new is sent between computers. The counts and limits are kept in their own
+  files, `member-silence.json` and `silence-limits.json`, which older releases never read: an older
+  release starts with them in place and shows nothing about silence.
+- Supgang now installs and runs on Linux as it does on macOS (part of #131), and CI proves it under
+  real systemd with two accounts, SSH logins, ufw and firewalld.
+  - `supgang init` and `supgang service install` work on a stock Ubuntu account,
+    whose login makes folders such as `~/.config` writable by the account's group. **They used to
+    refuse them** without naming the folder. Group write is accepted only when the group is the
+    account's own and nobody else is in it. Any other folder that others can write to is still
+    refused, and the message names it and the exact `chmod` command.
+  - `supgang service status` no longer calls a running service `disabled-by-owner` because its
+    systemd unit is not enabled, which is how `service install` leaves it. Only a masked unit is.
+  - The service commands work in a shell without a login session, as under cron or `sudo -u`. If
+    systemd runs nothing for the account, they say so and name the command that changes it.
+  - `status` and `doctor` say when the service would stop at logout or not start before login, with
+    the commands. On Linux, `doctor` has a new check, `platform-parity`, for what is weaker there
+    than on macOS and has no such command.
+  - Automatic address discovery leaves out the bridges of Docker networks, LXD, Incus, LXC,
+    libvirt guests, VirtualBox and VMware.
+  - `tools/setup_linux.py` starts Supgang at boot and opens its UDP port in an active ufw or
+    firewalld. It shows its plan first, undoes its steps if one fails, and `--uninstall` undoes only
+    what it did. `tools/setup_fleet.py` picks the setup by each computer's own system.
+  - The `Install candidate` workflow also builds Linux for amd64 and arm64, for glibc 2.34 or newer,
+    and CI runs the complete gate on arm64.
 - A tunnel held across a session replacement no longer loses the end of a large transfer (#125).
   Finishing a stream only queues its last bytes, but a tunnel used to count as ended at once, so
   the replaced session, which drains until its last tunnel ends, could be closed while those bytes

@@ -574,7 +574,7 @@ pub fn install_join_bundle(
 #[derive(Debug, Error)]
 pub enum StateError {
     /// Protected storage failed validation.
-    #[error("protected local state failed validation")]
+    #[error("protected local state failed validation{}", .0.folder_advice())]
     Storage(#[from] StorageError),
     /// Another process owns mutable state or the lock failed validation.
     #[error("exclusive local state ownership failed")]

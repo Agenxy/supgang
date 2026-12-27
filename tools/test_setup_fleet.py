@@ -20,6 +20,12 @@ spec.loader.exec_module(fleet)
 
 
 class FleetTests(unittest.TestCase):
+    def setUp(self):
+        # The older tests describe two Macs, on whatever system runs them.
+        system = patch.object(fleet.platform, "system", return_value="Darwin")
+        system.start()
+        self.addCleanup(system.stop)
+
     def arguments(self, *extra):
         return ["setup_fleet.py", "--peer", "member@example.invalid", "--certificate", "a" * 40,
                 "--certificate-sha256", "b" * 64, *extra]
@@ -38,7 +44,7 @@ class FleetTests(unittest.TestCase):
         for option in ("BatchMode=yes", "NumberOfPasswordPrompts=0", "ConnectionAttempts=1",
                        "StrictHostKeyChecking=yes"):
             self.assertIn(option, command)
-        self.assertEqual(command[-1], "/usr/bin/true")
+        self.assertEqual(command[-1], "/usr/bin/uname -s")
 
     def test_known_failure_categories(self):
         for stderr, expected in (("Host key verification failed", "saved SSH identity"),
@@ -73,7 +79,7 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(steps.call_args.args[1], "Laptop setup")
 
     def test_peer_success_then_local_failure_preserves_partial_progress(self):
-        with patch.object(sys, "argv", self.arguments()), patch.object(fleet, "check_connection"), \
+        with patch.object(sys, "argv", self.arguments()), patch.object(fleet, "check_connection", return_value="Darwin"), \
              patch.object(fleet, "run_step", side_effect=[None, fleet.SetupFailure("failed")]) as steps, \
              contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(fleet.SetupFailure):
@@ -108,7 +114,7 @@ class FleetTests(unittest.TestCase):
 
     def test_peer_only_does_not_start_local_setup(self):
         with patch.object(sys, "argv", self.arguments("--only", "peer")), \
-             patch.object(fleet, "check_connection"), patch.object(fleet, "run_step") as steps, \
+             patch.object(fleet, "check_connection", return_value="Darwin"), patch.object(fleet, "run_step") as steps, \
              contextlib.redirect_stdout(io.StringIO()):
             fleet.main()
         steps.assert_called_once()
@@ -120,6 +126,46 @@ class FleetTests(unittest.TestCase):
             with self.assertRaisesRegex(fleet.SetupFailure, "Some changes may have occurred"):
                 fleet.run_step(["example"], "Home peer setup", "Laptop setup has not started.", True)
         run.assert_called_once()
+
+    def run_both(self, peer, local, *arguments):
+        """The local and remote commands for a peer system and a local system."""
+        with patch.object(sys, "argv", ["setup_fleet.py", "--peer", "member@example.invalid", *arguments]), \
+             patch.object(fleet, "check_connection", return_value=peer), \
+             patch.object(fleet.platform, "system", return_value=local), \
+             patch.object(fleet, "run_step") as steps, contextlib.redirect_stdout(io.StringIO()):
+            fleet.main()
+        remote, here = (call.args[0] for call in steps.call_args_list)
+        return remote[-1], here
+
+    def test_each_computer_gets_the_setup_for_its_own_system(self):
+        certificates = ("--certificate", "a" * 40, "--certificate-sha256", "b" * 64)
+        for peer in ("Darwin", "Linux"):
+            for local in ("Darwin", "Linux"):
+                with self.subTest(peer=peer, local=local):
+                    remote, here = self.run_both(peer, local, *certificates)
+                    self.assertEqual("setup_macos.py" in remote, peer == "Darwin")
+                    self.assertEqual("setup_linux.py" in remote, peer == "Linux")
+                    self.assertEqual("--trust-certificate" in remote, peer == "Darwin")
+                    self.assertEqual("/Users/" in remote, peer == "Darwin")
+                    self.assertTrue(here[1].endswith("setup_macos.py" if local == "Darwin" else "setup_linux.py"))
+                    self.assertEqual("--trust-certificate" in here, local == "Darwin")
+
+    def test_two_linux_computers_need_no_certificate_and_a_mac_does(self):
+        self.run_both("Linux", "Linux")
+        for peer, local in (("Darwin", "Linux"), ("Linux", "Darwin")):
+            with self.assertRaisesRegex(fleet.SetupFailure, "needs --certificate"):
+                self.run_both(peer, local)
+
+    def test_the_peer_names_its_own_system_and_an_unknown_one_stops_setup(self):
+        for answer in ("Darwin", "Linux"):
+            result = subprocess.CompletedProcess([], 0, f"{answer}\n", "")
+            with patch.object(fleet.subprocess, "run", return_value=result):
+                self.assertEqual(fleet.check_connection("member@example.invalid"), answer)
+        for answer in ("", "FreeBSD", "Linux extra"):
+            result = subprocess.CompletedProcess([], 0, answer, "")
+            with patch.object(fleet.subprocess, "run", return_value=result):
+                with self.assertRaisesRegex(fleet.SetupFailure, "No setup started"):
+                    fleet.check_connection("member@example.invalid")
 
 
 if __name__ == "__main__":

@@ -35,17 +35,17 @@ The code is not macOS-only, and three pieces of Linux groundwork exist already:
 
 - The quality gate runs on `ubuntu-24.04` (linux-amd64) in CI.
 - `platform_service` renders and observes a systemd user unit (`systemd-user`).
-- `CustodyKind::Tpm2` exists in the portable custody model, but no provider is
-  built.
+- `CustodyKind::Tpm2` has a provider since 27 December 2026 (phase 3 below).
 
 What is missing:
 
 - arm64 and riscv64 CI;
 - Linux release artifacts;
 - a physical Linux member;
-- any hardware custody provider off macOS.
+- acceptance of the TPM provider on a real TPM. It has been tested only against
+  a software TPM.
 
-The vault (ADR 0009) needs hardware custody, so it is macOS-only until phase 3.
+The vault (ADR 0009) needs hardware custody, so on Linux it needs a TPM 2.0.
 
 ## Phases
 
@@ -76,6 +76,12 @@ The vault (ADR 0009) needs hardware custody, so it is macOS-only until phase 3.
    - Physical acceptance on one TPM machine.
    - Afterwards the vault and agent signing are available on Linux members with
      TPM custody.
+   - Built on 27 December 2026: the provider, and the vault, signing and SSH keys
+     on it. Still open: physical acceptance, and moving the live device identity
+     off its file, which no platform does yet.
+   - Weaker than on a Mac, and stated by `doctor`: a TPM cannot confirm that the
+     owner is present. Operations that need presence are refused, not replaced
+     by a PIN.
 4. **Hardware custody on RISC-V, decision by Wed 31 Mar 2027.**
    - Evaluate, in this order:
      - a discrete TPM 2.0 on SPI attached to the K3 or a successor board, which
@@ -94,6 +100,36 @@ The vault (ADR 0009) needs hardware custody, so it is macOS-only until phase 3.
 - The macOS-only release-ceremony steps keep their current custody. They are
   Apple codesigning, and the LMS root (ADR 0010) on the Secure Enclave.
 - No phase may weaken a gate on any platform to make another platform pass.
+
+## Addendum: installing and running on Linux (2026-12-27)
+
+Part of #131. What now holds on Linux, amd64 and arm64:
+
+- The complete gate runs on `ubuntu-24.04-arm` in CI, beside `ubuntu-24.04`.
+- `tools/accept_linux_service.py` runs in CI under real systemd. It uses throwaway accounts with
+  Ubuntu's own login settings over SSH, and it fails if any of its checks does not run.
+- `tools/setup_linux.py` is the counterpart of `tools/setup_macos.py`: start at boot, and the port in
+  an active ufw or firewalld. `supgang service install` still changes neither enablement nor
+  lingering.
+- `install-candidate.yml` builds unsigned Linux candidates for glibc 2.34 or newer. Signed release
+  artifacts are still missing.
+
+What is weaker than on macOS, and where the owner sees it:
+
+| Property | Linux | Shown by | What changes it |
+|---|---|---|---|
+| Starts at login | Only if the unit is enabled; launchd needs nothing | `local-service` in `status` and `doctor` | `systemctl --user enable supgang.service` |
+| Runs before login and after logout | Only if the account lingers | the same | `sudo loginctl enable-linger NAME` |
+| Vault and agent signing | Need a TPM 2.0 the account may use; every supported Mac has a Secure Enclave | `vault-hardware` in `doctor` | Join the group that owns `/dev/tpmrm0`; without a TPM, nothing |
+| Owner presence | No hardware confirms it, so operations that need it are refused; Touch ID on macOS | `platform-parity` in `doctor` | Nothing yet |
+| Who published the program | Not checked when it starts; macOS checks its signature | `platform-parity` | Nothing; compare the SHA-256 |
+
+A folder on the way to Supgang's files that its owner's group can write to is accepted only if that
+group is the account's own: the same name, the account's primary group, no other member, and no
+other account with that primary group. Everyone who can write there is then the owner. Debian and
+Ubuntu's OpenSSH applies this rule to `authorized_keys`. An administrator could add a member later;
+the rule is checked again on every use, and the state directory itself stays at mode 0700. An
+account known only to a directory server is refused.
 
 ## Addendum: K3 self-hosted riscv64 CI runner (2026-11-28)
 

@@ -2,7 +2,7 @@
 
 use std::{io::Write, path::Path, process::ExitCode};
 
-use super::{SecureEnclave, show_public, vault};
+use super::{PlatformVaultKey, show_public, vault};
 use crate::{ids::NodeId, vault::AgentPolicy};
 
 pub(super) fn run(
@@ -18,7 +18,7 @@ pub(super) fn run(
     members.sort_unstable();
     let policy =
         AgentPolicy::new(contexts, (!members.is_empty()).then_some(members)).map_err(|error| error.to_string())?;
-    let identity = vault::migrate_agent_policy(state_directory, &SecureEnclave, name, expected_fingerprint, &policy)
+    let identity = vault::migrate_agent_policy(state_directory, &PlatformVaultKey, name, expected_fingerprint, &policy)
         .map_err(|error| error.to_string())?;
     show_public(name, &identity, json, output)
 }

@@ -1,12 +1,12 @@
-//! Owner-only secrets sealed to this computer's Secure Enclave.
+//! Owner-only secrets sealed to this computer's Secure Enclave or TPM 2.0.
 //!
-//! Each secret is encrypted to the vault's Secure Enclave key-agreement key
+//! Each secret is encrypted to the vault's hardware-held key-agreement key
 //! with a fresh ephemeral P-256 key, HKDF-SHA-256 and ChaCha20-Poly1305. The
-//! file holds only ciphertext and the enclave's restore record, which no other
-//! computer can use. Adding a secret needs only the public key; reading one
-//! needs the enclave, without a prompt, so agents can use granted secrets.
+//! file holds only ciphertext and the hardware's restore record, which no other
+//! computer can use. Encrypting a secret needs only the public key; reading one
+//! needs the hardware, without a prompt, so agents can use granted secrets.
 //!
-//! The boundary is this macOS user: any program running as the owner can ask
+//! The boundary is this user account: any program running as the owner can ask
 //! for any secret. The vault keeps secrets off disk in clear, out of iCloud
 //! and out of keychain prompts, and records every use. It does not tell one
 //! of the owner's programs from another.
@@ -47,14 +47,16 @@ mod remote_switch;
 mod removal;
 mod signing;
 mod ssh;
+#[cfg(all(test, target_os = "linux"))]
+mod swtpm;
 
 use aad::associated_data;
 use audit::{append_audit, audit};
-/// Vault custody for code that also runs on simulated computers, which have
-/// no Secure Enclave.
+/// The vault custody a running service uses for members' requests. Simulated
+/// services have no hardware key.
 #[cfg(not(test))]
-pub(crate) use enclave::SecureEnclave as ServiceEnclave;
-pub use enclave::{Enclave, SecureEnclave};
+pub(crate) use enclave::PlatformVaultKey as ServiceEnclave;
+pub use enclave::{Enclave, PlatformVaultKey};
 pub use error::VaultError;
 use format::{decode, encode};
 pub use limit::{MemberLimit, limit_members, preview_member_limit};
@@ -142,7 +144,7 @@ use crate::{
     storage::{sync_directory, validate_directory},
 };
 
-/// In-memory Secure Enclave preparation for a first remote purpose key.
+/// In-memory hardware key preparation for a first remote purpose key.
 /// The restore record never leaves this process or becomes usable until the
 /// state owner commits the key and its audit record together.
 pub(crate) struct PreparedVault {
@@ -152,7 +154,7 @@ pub(crate) struct PreparedVault {
 }
 
 /// Prepare a first vault agreement key without a durable write.
-/// The potentially slow Secure Enclave operation runs off the service event
+/// The potentially slow hardware operation runs off the service event
 /// thread; the later authorized key commit remains on that thread.
 pub(crate) fn prepare_member_vault(
     state_directory: &Path,
@@ -185,7 +187,8 @@ pub(crate) fn prepare_member_vault(
         signing::current_member_for(state_directory, requester)?;
     }
     let (directory, _lock) = Lock::acquire(state_directory)?;
-    if load(&directory)?.is_some() {
+    if let Some(document) = load(&directory)? {
+        enclave.usable(&document.key)?;
         return Ok(None);
     }
     let (key, public) = enclave.generate()?;
@@ -377,7 +380,7 @@ pub fn add(
                 entries: Vec::new(),
             })
         },
-        Ok,
+        |document| enclave.usable(&document.key).map(|()| document),
     )?;
     let existing = document.entries.iter().position(|entry| entry.name == name);
     if existing.is_some() && !replace {
@@ -642,7 +645,9 @@ fn load(directory: &Path) -> Result<Option<Document>, VaultError> {
         Err(error) => return Err(error.into()),
     }
     let bytes = Zeroizing::new(artifact::read(&path, MAX_VAULT_BYTES)?);
-    decode(&bytes).map(Some)
+    let document = decode(&bytes)?;
+    enclave::require_platform(document.key.kind, PlatformVaultKey::KIND)?;
+    Ok(Some(document))
 }
 
 fn save(directory: &Path, document: &Document) -> Result<(), VaultError> {
