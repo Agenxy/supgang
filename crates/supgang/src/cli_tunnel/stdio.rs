@@ -9,10 +9,9 @@ use std::{
     os::fd::{AsFd, OwnedFd},
 };
 
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::unix::pipe,
-};
+use tokio::net::unix::pipe;
+
+use crate::control::tunnel_stream::{self, Reads, Sent, Watched};
 
 /// Restores a stream's original status flags when the bridge ends. A duplicate
 /// shares its open file description, so the nonblocking flag set here would
@@ -73,11 +72,23 @@ impl Output {
 }
 
 /// Carries stdin to the tunnel and the peer's bytes to stdout. A framed
-/// tunnel cut short is an error of kind [`io::ErrorKind::ConnectionAborted`].
+/// tunnel cut short, or whose stdin was not confirmed once it ended, is an
+/// error of kind [`io::ErrorKind::ConnectionAborted`].
 pub(super) async fn bridge(socket: tokio::net::UnixStream, framed: bool) -> io::Result<()> {
     let input = Input::new(std::io::stdin())?;
     let output = Output::new(std::io::stdout())?;
     bridge_io(socket, input, output, framed).await
+}
+
+/// [`bridge`], over the given descriptors in place of the process's own.
+#[cfg(test)]
+pub async fn bridge_fds(
+    socket: tokio::net::UnixStream,
+    input: impl AsFd,
+    output: impl AsFd,
+    framed: bool,
+) -> io::Result<()> {
+    bridge_io(socket, Input::new(input)?, Output::new(output)?, framed).await
 }
 
 async fn bridge_io(
@@ -86,27 +97,37 @@ async fn bridge_io(
     mut output: Output,
     framed: bool,
 ) -> io::Result<()> {
-    let (mut receive, mut send) = socket.into_split();
-    let outgoing = async {
-        let mut bytes = vec![0; 16 * 1_024];
-        loop {
-            let count = input.pipe.read(&mut bytes).await?;
-            if count == 0 {
-                return send.shutdown().await;
+    let (mut receive, to_service) = socket.into_split();
+    let reads = Reads::default();
+    let outgoing = tunnel_stream::send(Watched::new(&mut input.pipe, &reads), to_service);
+    tokio::pin!(outgoing);
+    let sent = {
+        let incoming = tunnel_stream::deliver(&mut receive, &mut output.pipe, framed);
+        tokio::pin!(incoming);
+        tokio::select! {
+            sent = &mut outgoing => {
+                let sent = sent?;
+                // The reply decides whether it was cut short, even when the
+                // service closed the tunnel under stdin first.
+                incoming.await?;
+                Some(sent)
             }
-            send.write_all(
-                bytes
-                    .get(..count)
-                    .ok_or_else(|| io::Error::other("stdin length invalid"))?,
-            )
-            .await?;
+            result = &mut incoming => { result?; None }
         }
     };
-    let incoming = crate::control::tunnel_stream::deliver(&mut receive, &mut output.pipe, framed);
-    tokio::pin!(incoming);
-    tokio::select! {
-        result = outgoing => { result?; incoming.await }
-        result = &mut incoming => result,
+    let sent = match sent {
+        // A program that answers and closes expects the bridge to end while
+        // stdin is open and idle. That confirms only the reply. A stdin that
+        // goes on sending is carried for as long as the tunnel takes it.
+        None if framed => tunnel_stream::unless_idle(outgoing, &reads).await?,
+        sent => sent,
+    };
+    // Once stdin has ended, the exchange is whole only when the service also
+    // confirms that everything sent to the peer was acknowledged.
+    match sent {
+        Some(Sent::Finished) if framed => tunnel_stream::confirmed(&mut receive).await,
+        Some(Sent::TunnelClosed) => Err(tunnel_stream::closed_before_the_caller_finished()),
+        _ => Ok(()),
     }
 }
 

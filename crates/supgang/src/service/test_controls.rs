@@ -56,6 +56,9 @@ pub(super) struct SimControls {
     pub(super) replacement_attempts: AtomicU64,
     pub(super) quality_dials: AtomicU64,
     pub(super) drain_limit_seconds: AtomicU64,
+    /// How long a finished tunnel stream waits with nothing acknowledged;
+    /// zero keeps the production limit.
+    pub(super) acknowledgement_stall_seconds: AtomicU64,
     pub(super) interface_changes: AtomicU64,
     pub(super) recovery: Mutex<BTreeMap<NodeId, RecoverySnapshot>>,
     pub(super) recovery_events: [AtomicU64; RecoveryEvent::COUNT],
@@ -252,6 +255,19 @@ pub(super) fn dials_held() -> bool {
             .borrow()
             .as_ref()
             .is_some_and(|controls| controls.hold_dials.load(Ordering::Relaxed))
+    })
+}
+
+pub(super) fn acknowledgement_stall(default: Duration) -> Duration {
+    ACTIVE.with(|active| {
+        active.borrow().as_ref().map_or(default, |controls| {
+            let seconds = controls.acknowledgement_stall_seconds.load(Ordering::Relaxed);
+            if seconds == 0 {
+                default
+            } else {
+                Duration::from_secs(seconds)
+            }
+        })
     })
 }
 
