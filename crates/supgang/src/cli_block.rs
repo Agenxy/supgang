@@ -43,6 +43,10 @@ struct BlockedOutput {
     /// Why the running service could not start with the saved list, if so.
     #[serde(skip_serializing_if = "Option::is_none")]
     saved_list_problem: Option<String>,
+    /// The saved list is not what Supgang last wrote to it, as when an older
+    /// copy was put back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_list_warning: Option<&'static str>,
     members: Vec<BlockedRow>,
 }
 
@@ -212,6 +216,9 @@ fn listed(directory: &Path) -> Result<BlockedOutput, CommandError> {
         status: "ok",
         service,
         saved_list_problem: member_block::load(directory).err(),
+        saved_list_warning: crate::settings::changed_limit_files(directory)
+            .contains(&crate::settings::LimitFile::BlockedMembers)
+            .then(|| crate::settings::LimitFile::BlockedMembers.warning()),
         members: members
             .into_iter()
             .map(|member| {
@@ -230,6 +237,9 @@ fn listed(directory: &Path) -> Result<BlockedOutput, CommandError> {
 fn render_list(result: &BlockedOutput, output: &mut dyn Write) -> std::io::Result<()> {
     if let Some(problem) = &result.saved_list_problem {
         writeln!(output, "These blocks hold only until Supgang stops: {problem}")?;
+    }
+    if let Some(warning) = result.saved_list_warning {
+        writeln!(output, "Warning: {warning}")?;
     }
     if result.members.is_empty() {
         return writeln!(output, "No member is blocked on this computer.");

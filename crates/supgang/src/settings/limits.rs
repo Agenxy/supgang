@@ -13,15 +13,16 @@
 //! limit is lifted. A crash in between can refuse a start, but never lifts a
 //! limit unnoticed. This guards against accidents, incomplete restores and
 //! clean-ups, not against anyone who can write to the state directory. It
-//! cannot see all the files lost together, nor an older valid file put back.
+//! cannot see all the files lost together. An older valid file put back is
+//! warned about by [`super::written`].
 
 use std::{fs, path::Path, time::Duration};
 
-use super::{SETTINGS_FILE_NAME, Settings, SettingsError, SettingsLock, load_path, record, replace_path};
-use crate::{
-    member_block,
-    storage::{sync_directory, validate_directory},
+use super::{
+    SETTINGS_FILE_NAME, Settings, SettingsError, SettingsLock, encode, load_path, record, replace_path,
+    written::{self, LimitFile},
 };
+use crate::{member_block, storage::sync_directory};
 
 /// Together half a second: many times what one change takes.
 const LOCK_ATTEMPTS: usize = 50;
@@ -173,21 +174,30 @@ fn store(directory: &Path, settings: Settings, blocked: bool) -> Result<(), Sett
     {
         record::write(directory, blocked).map_err(SettingsError::Limits)?;
     }
-    let path = directory.join(SETTINGS_FILE_NAME);
-    replace_path(
-        directory,
-        &path,
-        Saved {
-            settings,
-            limits: wanted,
-        },
-    )?;
+    let text = encode(Saved {
+        settings,
+        limits: wanted,
+    })?;
+    let new = written::digest(text.as_bytes());
+    let tracked = wanted.is_some() || written::present(directory);
+    if tracked {
+        written::expect(directory, LimitFile::Settings, &new);
+    }
+    replace_path(directory, &directory.join(SETTINGS_FILE_NAME), &text)?;
+    if tracked {
+        written::confirm(directory, LimitFile::Settings, &new);
+    }
     // The change is made. A record that asks for too much is settled at the
     // next start, and until then can only refuse one.
     let _settled = match wanted {
         Some(false) if recorded == Ok(Some(true)) => record::write(directory, false).is_ok(),
         Some(_) => true,
-        None => record::remove(directory).is_ok(),
+        None => {
+            record::remove(directory).is_ok() && {
+                written::remove(directory);
+                true
+            }
+        }
     };
     Ok(())
 }
@@ -201,7 +211,8 @@ const fn notes(settings: Settings, blocked: bool) -> Option<bool> {
     }
 }
 
-/// Runs `write`, which replaces the block list, with the notes around it.
+/// Runs `write`, which replaces the block list with `list`, with the notes and
+/// the record of what was written around it.
 ///
 /// # Errors
 ///
@@ -209,9 +220,22 @@ const fn notes(settings: Settings, blocked: bool) -> Option<bool> {
 pub fn around_block_list(
     state_directory: &Path,
     names_someone: bool,
+    list: &[u8],
     write: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let (directory, _lock) = wait_for_lock(state_directory)?;
+    let new = written::digest(list);
+    let write = || {
+        let tracked = names_someone || written::present(&directory);
+        if tracked {
+            written::expect(&directory, LimitFile::BlockedMembers, &new);
+        }
+        write()?;
+        if tracked {
+            written::confirm(&directory, LimitFile::BlockedMembers, &new);
+        }
+        Ok(())
+    };
     let explain = |error: SettingsError| super::explain(&directory, &error);
     let saved = load(&directory).map_err(explain)?;
     let settings = saved.map_or_default(|saved| saved.settings);
@@ -237,6 +261,7 @@ pub fn around_block_list(
             let _undone = store(&directory, settings, false);
         } else if fs::remove_file(directory.join(SETTINGS_FILE_NAME)).is_ok() && sync_directory(&directory).is_ok() {
             let _undone = record::remove(&directory);
+            written::remove(&directory);
         }
     }
     result
@@ -255,8 +280,10 @@ pub(super) fn settle(state_directory: &Path) -> Result<Settings, SettingsError> 
         let right = section == wanted && record::read(directory) == Ok(wanted);
         Ok((settings, (!right).then_some(blocked)))
     };
-    let directory = validate_directory(state_directory)?;
-    if let (settings, None) = settled(&directory)? {
+    let directory = super::validate_directory(state_directory)?;
+    if let (settings, None) = settled(&directory)?
+        && written::settled(&directory)
+    {
         return Ok(settings);
     }
     let (directory, _lock) = wait_for_lock(state_directory).map_err(SettingsError::Limits)?;
@@ -264,6 +291,7 @@ pub(super) fn settle(state_directory: &Path) -> Result<Settings, SettingsError> 
     if let Some(blocked) = unsettled {
         store(&directory, settings, blocked)?;
     }
+    written::settle(&directory);
     Ok(settings)
 }
 

@@ -92,8 +92,40 @@ settles if the files are there and refuses if one is not; or a limit with both i
 
 **What this does not do.** It guards against accidents, incomplete restores and clean-ups. It is no
 protection from someone who controls the owner's account, who can edit or remove all of it. It does not
-detect that the files and their notes were lost together, or that an older but valid file was put
-back. The older file's limits are then in force, and no error is given.
+detect that the files and their notes were lost together.
+
+### An older copy put back
+
+While a limit is set, `owner-limits-written.json` holds the SHA-256 of `settings.toml` and of
+`blocked-members.json` as Supgang last wrote them. The settings count as Supgang would write them, so
+spacing and comments do not matter. If a file differs, as when an older copy came back from a backup:
+
+- `status` lists it in `limit_warnings`, `blocked` in `saved_list_warning`, and `doctor` in its
+  `limit-files` check;
+- each start of the service writes the warning to its standard error.
+
+The tunnel record does not note it. A release that predates the warning counts a line it does not know
+as damaged, and after a move back to one, the record must not look altered.
+
+It only warns. The file is still used as it is, because the owner may edit the settings by hand. Any
+`supgang config set`, or a change to the block list, records the file as it then is and ends the
+warning.
+
+Before a limit file is replaced, the record accepts it as it is and as it will be. After, only the new
+one. A crash at any step therefore gives no false warning, and the next start keeps only the file that
+is there. A record that cannot be read gives a warning of its own, until the next change writes it
+again. If limits were set before this record existed, the next start records the files as they are.
+The record is removed with the last limit, so a computer with no limit has no such file.
+
+What this does not catch:
+
+- a whole state directory put back from a backup: the record comes back with the files it describes,
+  and they match;
+- a file put back after the last limit was lifted, when there is no record. The next start then
+  records it as it is;
+- someone who controls the owner's account, who can rewrite the record too.
+
+It is a check against mistakes, not a defence.
 
 ### What a blocked member cannot do
 
@@ -144,12 +176,12 @@ peer's authenticated node ID, the service name and the outcome:
 
 | Outcome | Meaning |
 | --- | --- |
-| `opened`, `closed` | The tunnel opened; it closed, with how long it was open. A number pairs the two. |
+| `opened`, `closed` | The tunnel opened; it closed with both directions whole, with how long it was open. A number pairs the two. Whole means every byte this computer sent was acknowledged by the other computer's Supgang, and every byte it received was delivered. A local program that leaves after that does not make it a cut. |
 | `not-exposed` | The answering computer does not expose that service. |
 | `at-capacity` | A tunnel limit was reached. |
 | `upstream-unavailable` | The exposed service's own server did not answer. |
 | `blocked` | The member is blocked here. With scope `session`, a whole session was refused. |
-| `failed` | The attempt ended before it was admitted or refused. |
+| `failed` | The attempt ended before it was admitted or refused. On a `closed` event: the open tunnel was cut short, by an error, a lost or silent peer, a side that stopped reading before everything arrived, or a deliberate end such as a block. |
 
 It never holds an address, a port, tunnel bytes, a secret or text a peer chose freely. A name from
 a peer is recorded only after it passes the rules for service names (1 to 16 lowercase letters,

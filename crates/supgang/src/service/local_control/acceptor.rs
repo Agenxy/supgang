@@ -249,6 +249,7 @@ mod tests {
         let stream = ControlRequest::Connect {
             target: crate::ids::NodeId::from_bytes([3; 32]),
             name: [0; 16],
+            framed: true,
         };
         assert!(stream.opens_stream());
         // A stream client reads a code it does not know as final, and has

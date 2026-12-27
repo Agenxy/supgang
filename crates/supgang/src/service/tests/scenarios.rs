@@ -21,6 +21,7 @@ use super::sim_harness::{
     wait_connected, wait_mapped,
 };
 use crate::simnet::{Discard, Firewall6, IpFamily, Nat44, Network, SiteId, SiteSpec, V4Access, V6Access};
+use moved::{STALE_PATH_RETIREMENT, travel};
 
 const HOME_PUBLIC: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 9);
 const HOME_PREFIX: Ipv6Addr = Ipv6Addr::new(0x2600, 1, 2, 3, 0, 0, 0, 0);
@@ -276,58 +277,14 @@ fn publish_forward(world: &World) -> Result<(), Error> {
     wait_mapped(&world.fleet, LAPTOP, SOLIS, mapped)
 }
 
-/// After a move, the connection over the old network must stop being
-/// reported within this bound; the service polls interfaces every five seconds.
-const STALE_PATH_RETIREMENT: Duration = Duration::from_secs(10);
-
-/// Moves the laptop to a new site and waits until its service has noticed:
-/// the connection made over the home LAN is no longer reported.
-fn travel(world: &World, spec: SiteSpec) -> Result<(), Error> {
-    let away = world.network.add_site(spec)?;
-    let solis = world.fleet.computer(SOLIS)?;
-    let laptop = world.fleet.computer(LAPTOP)?;
-    let before = connection(laptop, solis.node)?.ok_or("not connected before travelling")?;
-    let before_history = connection_history(laptop)?;
-    let before_changes = world.fleet.interface_changes(LAPTOP)?;
-    world.network.move_host(laptop.host, Some(away))?;
-    let retired = eventually(STALE_PATH_RETIREMENT, || {
-        if connection(laptop, solis.node)?.is_none_or(|path| path != before) {
-            return Ok(Some(()));
-        }
-        // A home session over global IPv6 may instead be carried to cellular.
-        if departed_home::solis_sees_cellular(world)? {
-            return Ok(Some(()));
-        }
-        // When the home connection used Solis's global IPv6 address and the
-        // destination site reaches that same address through a pinhole, a fast
-        // retire-and-reconnect between polls reports the same remote address.
-        // Only an explicit departure retirement event proves the prior session
-        // ended (ignoring non-departure replacements such as fallback swaps).
-        let history = connection_history(laptop)?;
-        let new_events = history.strip_prefix(before_history.as_slice()).unwrap_or(&[]);
-        let departed = new_events.iter().any(|event| {
-            event.event == "ended"
-                && matches!(
-                    event.reason.as_str(),
-                    "local network left this computer" | "network route changed" | "path went silent"
-                )
-        });
-        Ok(departed.then_some(()))
-    })?;
-    assert!(
-        retired.is_some(),
-        "the connection over the home LAN was still reported {STALE_PATH_RETIREMENT:?} after leaving \
-         (interface_changes={}->{}, history={:?})",
-        before_changes,
-        world.fleet.interface_changes(LAPTOP)?,
-        connection_history(laptop)?,
-    );
-    Ok(())
-}
-
 mod departed_home;
+mod held_tunnel;
 mod identity_preamble;
+mod lan_path_recovery;
+mod lan_path_triggers;
+mod moved;
 mod same_subnet;
+mod tunnel_markers;
 mod tunnel_setup;
 
 /// A refused tunnel says which limit or state refused it and what to do, so
@@ -402,10 +359,21 @@ fn assert_tunnel(world: &World) -> Result<(), Error> {
     let payload = (0..64 * 1024)
         .map(|index| u8::try_from(index % 251).unwrap_or(0))
         .collect::<Vec<_>>();
-    let returned = tunnel_round_trip(laptop, solis.node, "ssh", &payload)?;
-    echo.join().map_err(|_| "echo server panicked")??;
-    assert_eq!(returned, payload, "the tunnel altered or truncated the bytes");
-    Ok(())
+    let round = tunnel_round_trip(laptop, solis.node, "ssh", &payload);
+    let echoed = echo.join().map_err(|_| "echo server panicked")?;
+    if round.as_ref().is_ok_and(|returned| *returned == payload) && echoed.is_ok() {
+        return Ok(());
+    }
+    // Which session carried the tunnel, and why it ended, is the evidence a
+    // cut needs (issue #125).
+    Err(format!(
+        "the tunnel did not carry the bytes whole: round trip {:?}, echo {echoed:?}; laptop history: {:?}; solis \
+         history: {:?}",
+        round.map(|returned| (returned.len(), returned == payload)),
+        connection_history(laptop)?,
+        connection_history(solis)?
+    )
+    .into())
 }
 
 fn assert_unreachable(world: &World) -> Result<(), Error> {
@@ -536,7 +504,7 @@ fn from_a_phone_hotspot_the_laptop_reaches_solis_over_ipv6_when_home_admits_inbo
         4,
     )?;
     travel(&world, cellular_site())?;
-    let path = wait_connected(&world.fleet, LAPTOP, SOLIS, ROAMING)?.ok_or("no connection from the hotspot")?;
+    let path = departed_home::wait_cellular_ipv6(&world)?;
     assert!(path.is_ipv6(), "expected the native IPv6 path, got {path}");
     assert_tunnel(&world)
 }
@@ -566,8 +534,7 @@ fn from_a_phone_hotspot_an_ipv6_pinhole_admits_the_laptop() -> Result<(), Error>
         6,
     )?;
     travel(&world, cellular_site())?;
-    let path = wait_connected(&world.fleet, LAPTOP, SOLIS, ROAMING)?
-        .ok_or_else(|| format!("no connection through the pinhole; {}", world.fleet.histories()))?;
+    let path = departed_home::wait_cellular_ipv6(&world)?;
     assert!(path.is_ipv6(), "expected the native IPv6 path, got {path}");
     assert_tunnel(&world)
 }

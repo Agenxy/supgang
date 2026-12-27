@@ -46,6 +46,16 @@ fn request_encoding_is_canonical_and_bounded() -> Result<(), Box<dyn std::error:
             lost: LostLimits::Forget,
         },
         ControlRequest::BlockedMembers,
+        ControlRequest::Connect {
+            target: NodeId::from_bytes([13_u8; 32]),
+            name: *b"remap\0\0\0\0\0\0\0\0\0\0\0",
+            framed: false,
+        },
+        ControlRequest::Connect {
+            target: NodeId::from_bytes([13_u8; 32]),
+            name: *b"remap\0\0\0\0\0\0\0\0\0\0\0",
+            framed: true,
+        },
     ] {
         let encoded = encode_request(request.clone());
         assert_eq!(decode_request(&encoded)?, request);
@@ -165,6 +175,7 @@ fn expose_target_requests_round_trip_and_reject_ambiguous_targets() -> Result<()
         name: ServiceName::new("remap")?,
         target: ExposureTarget::Unix(UnixTarget::new("/Users/owner/Library/Remap/write.sock")?),
         identity_preamble: Some(PreambleVersion::V1),
+        only: None,
     };
     let loopback = Exposure {
         identity_preamble: None,
@@ -191,6 +202,100 @@ fn expose_target_requests_round_trip_and_reject_ambiguous_targets() -> Result<()
     let mut trailing = good;
     trailing.push(b'x');
     assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
+    Ok(())
+}
+
+#[test]
+fn limited_exposure_requests_round_trip_and_never_decode_to_every_member() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        record::ServiceName,
+        tunnel_policy::{Exposure, OnlyMembers},
+    };
+    let members = OnlyMembers::new(vec![NodeId::from_bytes([3; 32]), NodeId::from_bytes([4; 32])])?;
+    let limited = Exposure {
+        only: Some(members),
+        ..Exposure::loopback(ServiceName::new("web")?, 8080)
+    };
+    let opened = Exposure::loopback(ServiceName::new("web")?, 8080);
+    for request in [
+        ControlRequest::ExposeAccess {
+            exposure: limited.clone(),
+            open: false,
+        },
+        ControlRequest::ExposeAccess {
+            exposure: opened.clone(),
+            open: true,
+        },
+    ] {
+        assert_eq!(decode_request(&encode_request(request.clone()))?, request);
+    }
+    let good = encode_request(ControlRequest::ExposeAccess {
+        exposure: limited,
+        open: false,
+    });
+    let altered = |offset: usize, value: u8| {
+        let mut bytes = good.clone();
+        if let Some(byte) = bytes.get_mut(offset) {
+            *byte = value;
+        }
+        decode_request(&bytes)
+    };
+    // After the 9-byte header: access, then the member count.
+    for (offset, value) in [(9, 0), (9, 1), (9, 3), (10, 0), (10, 1), (10, 3), (10, 17)] {
+        assert!(
+            matches!(altered(offset, value), Err(ControlError::InvalidRequest)),
+            "{offset} {value}"
+        );
+    }
+    // A limit with no member, and an opening that names one.
+    let empty = encode_request(ControlRequest::ExposeAccess {
+        exposure: opened.clone(),
+        open: false,
+    });
+    assert!(matches!(decode_request(&empty), Err(ControlError::InvalidRequest)));
+    let mut naming = encode_request(ControlRequest::ExposeAccess {
+        exposure: opened,
+        open: true,
+    });
+    if let Some(count) = naming.get_mut(10) {
+        *count = 1;
+    }
+    naming.splice(11..11, [3; 32]);
+    assert!(matches!(decode_request(&naming), Err(ControlError::InvalidRequest)));
+    let mut trailing = good;
+    trailing.push(b'x');
+    assert!(matches!(decode_request(&trailing), Err(ControlError::InvalidRequest)));
+    Ok(())
+}
+
+#[test]
+fn the_largest_exposure_listing_fits_one_control_reply() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        caller_preamble::PreambleVersion,
+        record::ServiceName,
+        tunnel_policy::{
+            Exposure, ExposureSnapshot, ExposureTarget, MAX_ONLY_MEMBERS, OnlyMembers, TunnelPolicy, UnixTarget,
+        },
+    };
+    let mut policy = TunnelPolicy::default();
+    // Every path byte is a quote, which JSON escapes to two bytes.
+    let longest = format!("/{}", "\"".repeat(crate::tunnel_policy::MAX_UNIX_PATH_BYTES - 1));
+    let members = (0..MAX_ONLY_MEMBERS)
+        .map(|index| u8::try_from(index).map(|index| NodeId::from_bytes([index; 32])))
+        .collect::<Result<Vec<_>, _>>()?;
+    for index in 0..16 {
+        policy.upsert(Exposure {
+            name: ServiceName::new(format!("service-name-{index:03}"))?,
+            target: ExposureTarget::Unix(UnixTarget::new(longest.clone())?),
+            identity_preamble: Some(PreambleVersion::V1),
+            only: Some(OnlyMembers::new(members.clone())?),
+        })?;
+    }
+    let reply = ControlReply::Exposures {
+        value: ExposureSnapshot::from_policy(&policy, Some(usize::MAX)),
+    };
+    let bytes = serde_json::to_vec(&reply)?;
+    assert!(bytes.len() <= super::MAX_RESPONSE_BYTES, "{}", bytes.len());
     Ok(())
 }
 
@@ -452,5 +557,61 @@ fn error_code_is_stable_optional_and_forward_compatible() -> Result<(), Box<dyn 
     ] {
         assert_eq!(serde_json::to_value(code)?, serde_json::json!(wire));
     }
+    Ok(())
+}
+
+#[test]
+fn a_framed_tunnel_falls_back_to_raw_bytes_on_a_service_that_predates_it() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+    let temporary = crate::storage::test_tempdir()?;
+    let state_directory = temporary.path().join("state");
+    fs::create_dir(&state_directory)?;
+    fs::set_permissions(&state_directory, fs::Permissions::from_mode(0o700))?;
+    let socket = state_directory.join(super::CONTROL_SOCKET_FILE_NAME);
+    let listener = BlockingUnixListener::bind(&socket)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    let reply = |stream: &mut std::os::unix::net::UnixStream, reply: &ControlReply| -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(reply)?;
+        stream.write_all(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes())?;
+        stream.write_all(&bytes)
+    };
+    // An older service: it does not know the framed request, then serves the
+    // unframed one and closes after its answer.
+    let service = std::thread::spawn(move || -> Result<Vec<bool>, String> {
+        let mut framed = Vec::new();
+        for answer in [false, true] {
+            let (mut stream, _) = listener.accept().map_err(|error| error.to_string())?;
+            let mut header = [0_u8; 4];
+            stream.read_exact(&mut header).map_err(|error| error.to_string())?;
+            let mut request = vec![0_u8; usize::try_from(u32::from_be_bytes(header)).unwrap_or(0)];
+            stream.read_exact(&mut request).map_err(|error| error.to_string())?;
+            match decode_request(&request).map_err(|error| error.to_string())? {
+                ControlRequest::Connect { framed: asked, .. } => framed.push(asked),
+                other => return Err(format!("unexpected request {other:?}")),
+            }
+            if answer {
+                reply(&mut stream, &ControlReply::Connected).map_err(|error| error.to_string())?;
+                stream.write_all(b"raw answer").map_err(|error| error.to_string())?;
+            } else {
+                reply(
+                    &mut stream,
+                    &ControlReply::error(super::INVALID_REQUEST_MESSAGE.to_owned()),
+                )
+                .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(framed)
+    });
+    let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new("remap")?);
+    let mut tunnel = super::connect_tunnel(&state_directory, NodeId::from_bytes([7; 32]), name)?;
+    // macOS refuses to set an option on a socket whose far end already
+    // closed; the read then returns at once and needs no timeout.
+    let _far_end_open = tunnel.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut received = Vec::new();
+    tunnel.read_to_end(&mut received)?;
+    assert_eq!(received, b"raw answer");
+    let (_, framed) = tunnel.into_parts();
+    assert!(!framed, "a fallback tunnel claimed to report an abnormal end");
+    assert_eq!(service.join().map_err(|_| "service thread panicked")??, [true, false]);
     Ok(())
 }

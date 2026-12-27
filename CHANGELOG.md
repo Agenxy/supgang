@@ -31,6 +31,94 @@ All notable project changes are recorded here.
   session's tunnel streams until then, so they failed with "the session to the peer failed during
   tunnel setup" after 5 s. The computer that initiates syncs now syncs as soon as a session starts,
   and streams it accepts no longer postpone its next periodic sync.
+- A tunnel held across a session replacement no longer loses the end of a large transfer (#125).
+  Finishing a stream only queues its last bytes, but a tunnel used to count as ended at once, so
+  the replaced session, which drains until its last tunnel ends, could be closed while those bytes
+  were still in flight. **Releases before the framed tunnel stream made such a reply end early and
+  look complete:** the caller read an ordinary end of stream with bytes missing. Later releases
+  reported a cut reply, but still lost the bytes, and an upload cut after the server had finished
+  its reply still looked complete to the caller. A tunnel now keeps its slot until the peer has
+  acknowledged every byte. A slow path that keeps acknowledging is never cut for being slow. If no
+  acknowledgement at all arrives for 45 seconds (QUIC's own idle limit), the tunnel ends as a cut:
+  its stream is reset, the caller gets an error, and the tunnel record shows it closed `failed`.
+  Any tunnel that ends without both directions arriving whole is now recorded that way, not as
+  `closed`. Revocation, blocking, unexposing and shutdown still end a tunnel at once.
+- The framed tunnel stream now carries two end markers. The first says the peer's reply ended
+  whole, and comes as soon as it did, whatever the caller is still doing. The second says that
+  everything the caller sent, through its half-close, was acknowledged by the other computer's
+  Supgang. That proves the other computer's Supgang received the bytes, not that the program
+  behind it read them. `supgang connect` exits 0 only with both once its stdin has ended; without
+  the second it exits 75 and says the reply arrived whole but the upload was not confirmed. If the
+  reply ends while stdin is open with nothing to send, `connect` exits as before, which confirms only the reply.
+  `supgang forward` resets a client that had finished sending when its upload was not confirmed.
+  A reply cut short while the caller was still sending is now always reported as a cut: `forward`
+  resets the client, where it could read as a clean end with bytes missing, and `connect` exits 75
+  rather than 1. `forward` also resets a client whose tunnel could not be opened, and any
+  unfinished connection when it is stopped. It gives a slow client time to read the end of a whole
+  reply, and no longer keeps a connection open for an idle client whose tunnel is gone.
+  Only the local stream between `connect` or `forward` and its own service changes; nothing
+  between computers does, and no released version uses the framed stream.
+- `supgang expose NAME PORT --only MEMBER` limits one exposure to named members, with `--unix` and
+  `--identity-preamble` as before. `--only` takes the usual selectors, may be repeated up to 16
+  times, and is resolved when the command runs; unknown, ambiguous and revoked members are refused.
+  The members are saved by full node ID in `tunnels.json`; an exposure without `--only` is saved
+  exactly as before. The target checks the caller's authenticated identity, the end-to-end one on a
+  relayed session, before it connects to its server. A refused member gets the same answer as for a
+  service that is not exposed, and the target's tunnel record logs it as `not-exposed` with its node
+  ID. Changing the list ends the tunnels open under the old one. Re-running `expose` on a limited
+  service without `--only` is refused; `--everyone` lifts the limit. `exposures` and its JSON list
+  the members, and `status` names the limited exposures (new `limited_exposures` field). A limited
+  exposure uses a new local control request, so an older service refuses it rather than dropping
+  the limit, an older client cannot list or replace it, and an older release refuses to start on a
+  saved limit.
+- `status`, `doctor` and the MCP `status` tool warn when this computer's background service is
+  stopped or cannot start, with the exact command that starts it: a launchd agent or the boot job
+  that is disabled or not loaded, or a systemd user unit that is inactive, failed or masked. A unit
+  that is not enabled, or a service that is not installed, is a note, not a warning. A manager that
+  cannot be read in time, or without administrator rights, is reported as `unknown`, never as
+  stopped. The check only reads the service definition and asks the manager at most two bounded
+  questions, about three seconds in all for `status` and MCP. JSON adds `local_service`; doctor adds
+  the `local-service` check; no existing field changes.
+- `supgang service stop --hold "<reason>"` records that a stop is deliberate. Status then shows
+  `held: <reason>, since <time>` instead of a warning, and `service start` removes the hold. The
+  hold is kept in its own file, `service-hold.json`, which older releases never read, and the reason
+  is never sent to peers.
+- A manual `Install candidate` workflow builds the macOS `supgang` and `supgang-secure-enclave`
+  executables for a commit already on main on a GitHub-hosted runner, and records their SHA-256 and
+  a signature-independent code digest in its log beside a 14-day artifact. An owner can sign those
+  bytes on their own computer, and `tools/macho_code_digest.py` on any computer shows that a signed
+  file is the same build: re-signing changes only the signature and three size fields it ignores.
+- Two computers on one LAN no longer leave it for global IPv6 when the LAN's round trip spikes for a
+  few seconds. A session on a private path (LAN IPv4, unique-local or link-local IPv6) is now only
+  replaced by an internet path once a probe shows the private path no longer answers, so a spike is
+  ridden out on the LAN and a tunnel on it carries on. Either end applies this, so a pair with one
+  older computer behaves the same. When such a move did happen and the IPv6 path then went silent,
+  a tunnel still draining on the old LAN connection held off the return to the LAN for about two
+  minutes; the LAN redial is now admitted in the next retry round (#83).
+- A tunnel cut short no longer looks like a complete one. When the session, the peer or a policy
+  change ends a tunnel before both sides finished, the peer's stream is reset rather than finished,
+  and an exposed TCP server reads a connection reset rather than an end of stream. `supgang connect`
+  exits 75 with a message on stderr, and `supgang forward` resets its local connection. These use a
+  new local stream request that frames the peer's bytes (ADR 0006); the old request is unchanged
+  and still served. A Unix socket target cannot be reset, so it still reads an end of stream and
+  must frame its own protocol.
+- `doctor` on a computer that has not joined a hive reports `not-joined` with the next step and
+  succeeds, instead of reporting that its state failed validation. That covers a missing or empty
+  state directory and one that holds only a valid request key from `join-request`. Damaged or unsafe
+  state still fails as before.
+- `peers`, `fleet` and the MCP `fleet` tool list revoked members that have no saved contact on this
+  computer, which a computer that joined after the revocation never receives. They follow the rows
+  by node ID, marked revoked, with the revocation list's serial for comparing computers. JSON adds
+  `revoked_without_contact` and `revocation_serial`; no existing field changes.
+- A revoked computer no longer makes a partial name or a small typo ambiguous. If a current computer
+  matches loosely, revoked ones are left out. A revoked computer's exact name, tag, fingerprint or node ID
+  still selects it, so commands refuse it as before, and two current matches stay ambiguous.
+- Warn when an older copy of `settings.toml` or `blocked-members.json` is put back. While a limit is
+  set, `owner-limits-written.json` records the SHA-256 of each as Supgang last wrote it. A file that
+  differs is shown by `status` (new `limit_warnings` field), `blocked` (`saved_list_warning`) and
+  `doctor` (`limit-files`), and at each start on standard error. It only warns, as settings may be
+  edited by hand; the next change records the file. A whole state directory put back is not noticed.
+  See ADR 0018.
 - Add `supgang service replace`, which makes the running program the only release a stopped service can
   run. It installs the supervisor and the active release and removes the previous, staged, pending and
   fallback ones, so that neither a failed update nor `supgang update revert` returns to an earlier

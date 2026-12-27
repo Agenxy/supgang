@@ -19,6 +19,7 @@ mod definition;
 mod executable;
 #[cfg(any(target_os = "macos", test))]
 mod guarded;
+pub mod local_health;
 pub mod observation;
 mod refresh;
 pub mod replace;
@@ -26,6 +27,8 @@ pub mod replace;
 mod system_boot;
 
 const SERVICE_NAME: &str = "supgang";
+/// The launchd label of the service, and the prefix of its boot job.
+const LABEL: &str = "org.agenxy.supgang";
 // A service re-install can briefly contend with the update supervisor while
 // the active slot is revalidated, and launchd/systemd may also apply their own
 // restart throttle. Keep this longer than the payload's bounded ten-second
@@ -444,7 +447,7 @@ mod linux {
         }
     }
 
-    fn definition_path(create: bool) -> Result<PathBuf, ServiceError> {
+    pub(super) fn definition_path(create: bool) -> Result<PathBuf, ServiceError> {
         let home = owner_home()?;
         let config = match env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
             Some(value) => {

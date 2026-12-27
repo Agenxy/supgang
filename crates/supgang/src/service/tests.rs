@@ -9,6 +9,8 @@ use super::{
 use crate::{candidate::CandidateKind, ids::NodeId};
 
 mod agent_sign;
+mod expose_only;
+mod expose_only_cli;
 mod exposure_change;
 mod forward;
 mod gang_names;
@@ -25,6 +27,7 @@ mod remote_signing;
 mod scenarios;
 mod sim_harness;
 mod trio;
+mod tunnel_end;
 mod tunnel_log;
 
 const _: () = {

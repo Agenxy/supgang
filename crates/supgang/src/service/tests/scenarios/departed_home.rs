@@ -41,15 +41,15 @@ pub(super) fn solis_sees_cellular(world: &World) -> Result<bool, Error> {
 /// Waits until both ends hold a session over the laptop's cellular IPv6
 /// address: the home session if QUIC carried it there, or a new one. Just
 /// after a move both ends still report a home session made over global IPv6,
-/// so the laptop's own view cannot tell.
-pub(super) fn wait_cellular_ipv6(world: &World) -> Result<(), Error> {
+/// so the laptop's own view cannot tell, and a carried session records no new
+/// connection. Returns the address the laptop reports.
+pub(super) fn wait_cellular_ipv6(world: &World) -> Result<SocketAddr, Error> {
     let solis = world.fleet.computer(SOLIS)?.node;
     eventually(ROAMING, || {
         let local = connection(world.fleet.computer(LAPTOP)?, solis)?.filter(SocketAddr::is_ipv6);
-        Ok((local.is_some() && solis_sees_cellular(world)?).then_some(()))
+        Ok(if solis_sees_cellular(world)? { local } else { None })
     })?
-    .ok_or_else(|| format!("no cellular IPv6 session on both ends; {}", world.fleet.histories()))?;
-    Ok(())
+    .ok_or_else(|| format!("no cellular IPv6 session on both ends; {}", world.fleet.histories()).into())
 }
 
 /// Connects Solis and the laptop in a home without IPv4, `dialer` having

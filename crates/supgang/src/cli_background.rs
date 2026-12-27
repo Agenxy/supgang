@@ -23,6 +23,8 @@ struct ServiceOutput {
     installed: bool,
     running: bool,
     data_preserved: bool,
+    /// The owner's local hold on this service, if any; never sent to peers.
+    hold: Option<crate::service_hold::Hold>,
     #[serde(flatten)]
     observation: platform_service::observation::Observation,
 }
@@ -34,6 +36,13 @@ pub fn service(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> ExitCode {
+    let hold_reason = match command {
+        ServiceCommand::Stop { hold: Some(reason) } => match crate::service_hold::validate_reason(reason) {
+            Ok(reason) => Some(reason.to_owned()),
+            Err(message) => return render_error(&message, json, output, error),
+        },
+        _ => None,
+    };
     let action = match command {
         ServiceCommand::Install {
             endpoints,
@@ -51,7 +60,7 @@ pub fn service(
         }
         ServiceCommand::Status => Action::Status,
         ServiceCommand::Start => Action::Start,
-        ServiceCommand::Stop => Action::Stop,
+        ServiceCommand::Stop { .. } => Action::Stop,
         ServiceCommand::Restart => Action::Restart,
         ServiceCommand::Uninstall => Action::Uninstall,
     };
@@ -61,6 +70,26 @@ pub fn service(
             return render_error(&service_error.to_string(), json, output, error);
         }
     };
+    if let Some(reason) = &hold_reason {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        if let Err(message) = crate::service_hold::save(state_directory, reason, now) {
+            return render_error(&format!("Supgang is stopped, but {message}"), json, output, error);
+        }
+    }
+    let starts = matches!(
+        command,
+        ServiceCommand::Install { .. } | ServiceCommand::Refresh | ServiceCommand::Start | ServiceCommand::Restart
+    );
+    if starts
+        && report.running
+        && let Err(message) = crate::service_hold::clear(state_directory)
+        && writeln!(error, "Warning: {message}; status ignores it while Supgang runs").is_err()
+    {
+        return ExitCode::from(EXIT_FAILURE);
+    }
+    let hold = crate::service_hold::load(state_directory).ok().flatten();
     let value = ServiceOutput {
         startup: report.startup,
         schema: "supgang.service/v1",
@@ -70,6 +99,7 @@ pub fn service(
         installed: report.installed,
         running: report.running,
         data_preserved: report.data_preserved,
+        hold: hold.clone(),
         observation: report.observation.clone(),
     };
     if json {
@@ -102,7 +132,10 @@ pub fn service(
         ServiceCommand::Status if report.installed => "Supgang is installed but is not running.",
         ServiceCommand::Status => "Supgang is not installed as a background service.",
         ServiceCommand::Start => "Supgang is running in the background.",
-        ServiceCommand::Stop => "Supgang is stopped. Your identity and peer history are unchanged.",
+        ServiceCommand::Stop { hold: Some(_) } => {
+            "Supgang is stopped and held. Your identity and peer history are unchanged; `supgang service start` resumes it and removes the hold."
+        }
+        ServiceCommand::Stop { hold: None } => "Supgang is stopped. Your identity and peer history are unchanged.",
         ServiceCommand::Restart => "Supgang restarted and is running in the background.",
         ServiceCommand::Uninstall => {
             "The background service was removed. Your identity and peer history were not deleted."
@@ -122,6 +155,18 @@ pub fn service(
     };
     let show_startup = matches!(command, ServiceCommand::Status | ServiceCommand::Install { .. });
     if writeln!(output, "{message}").is_err() {
+        return ExitCode::from(EXIT_FAILURE);
+    }
+    if !report.running
+        && let Some(hold) = &hold
+        && writeln!(
+            output,
+            "Held: {}, since {}.",
+            hold.reason,
+            crate::service_hold::human_time(hold.since)
+        )
+        .is_err()
+    {
         return ExitCode::from(EXIT_FAILURE);
     }
     if show_startup

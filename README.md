@@ -43,7 +43,12 @@ carries a stable `code` beside its message ([error codes](docs/integration/error
 `--identity-preamble v1` makes the target write one fixed frame naming the authenticated caller
 before any caller byte ([ADR 0015](docs/architecture/0015-caller-identity-preamble.md)). Any local
 process can forge that frame on loopback TCP, so authorize by it only on a Unix socket.
-`supgang exposures` lists named exposures, their preamble setting and tunnel limits without changing policy;
+`--only MEMBER`, repeatable up to 16 times, limits an exposure to the named members; every other member is
+answered as if the service were not exposed, and the attempt is recorded. The members are saved by node ID
+when the command runs, so a member that joins later is not admitted. Re-exposing a limited service needs
+`--only` again, or `--everyone` to open it to every member; changing the list ends the tunnels open under
+the old one.
+`supgang exposures` lists named exposures, their preamble setting, member limit and tunnel limits without changing policy;
 `supgang --json exposures` emits the versioned `supgang.exposures/v1` schema. It reads the
 running service when available and protected saved state otherwise. The listing omits peer
 addresses and owner-mapped endpoints. If the saved total differs from the running admission
@@ -331,6 +336,10 @@ viewing the two screens together. Do not copy the expected value from the reques
 checked. This confirmation prevents a replaced file from enrolling the wrong computer or silently
 moving the joining computer into an attacker's hive.
 
+Until `join` succeeds, `supgang doctor` reports `not-joined` and names the next step: `join-request`
+or `init` on a computer with no state, `join` once a request was made. It succeeds in that case. Any
+other state that does not verify, such as a damaged request key or an unsafe directory, still fails.
+
 Artifacts are created with owner-only permissions and never overwrite an existing path. The request
 and bundle are sensitive authorization material even though neither contains the joining device's
 private key. Move or destroy them according to your own backup policy after the join succeeds.
@@ -520,6 +529,20 @@ supgang service restart
 supgang service uninstall
 ```
 
+`status`, `doctor` and the MCP `status` tool report a background service that is stopped, disabled
+(launchd), masked or inactive (systemd), with the exact command that starts it. To stop it on purpose
+without that warning, record a hold:
+
+```text
+supgang service stop --hold "moving house"
+```
+
+Status then shows `held: moving house, since <time>` instead. The reason is kept in
+`service-hold.json` in the state directory and never leaves this computer. `service start`,
+`restart`, `refresh` and `install` remove it once the service is running. A held computer is still
+silent to its peers. On Linux, a unit that is not enabled with `systemctl --user enable
+supgang.service` is reported as a note: Supgang does not enable it itself.
+
 Uninstalling the service does not delete the hive identity, peer history, tags, or settings. For a
 temporary foreground session instead, use:
 
@@ -571,6 +594,11 @@ produced a current authenticated session. The concise view shows one preferred a
 the preferred address is local, one useful public alternative. Secondary interfaces are collapsed.
 `peers --all`, `resolve`, and JSON expose the complete current candidate set; the detailed human
 view also shows security provenance.
+
+A revoked member whose contact this computer never saved has no row of its own. `peers` still lists
+it by node ID after the rows, as revoked, with the serial of the verified revocation list. JSON and the
+MCP `fleet` tool carry the same in `revoked_without_contact` and `revocation_serial`, so two computers
+can be compared: the same serial means the same revocation list.
 
 `supgang PEER` searches signed computer names, local tags, shown fingerprints, and stable node IDs.
 An exact match wins. A partial name or small typo returns every significant match, ordered by match
@@ -895,8 +923,14 @@ Once you lift the last limit, Supgang removes the section and an older release c
 
 This protects against accidents, incomplete restores and clean-ups. It does not protect against
 someone who controls your account, who can edit these files. Supgang also cannot notice that all of
-them were lost together, or that an older but valid file was put back. After restoring a backup, check
-`supgang blocked` and `supgang config`.
+them were lost together.
+
+If an older copy of `settings.toml` or `blocked-members.json` is put back, `supgang status`,
+`supgang blocked` and `supgang doctor` warn that the file is not what Supgang last wrote. Supgang
+still uses the file: you may have edited the settings yourself. Check them; any `supgang config set`,
+or a change to the block list, records the file as it is and ends the warning. A whole state directory
+put back from a backup is not noticed, because the record comes back with it. After restoring one,
+check `supgang blocked` and `supgang config`.
 
 `supgang tunnel-log` shows this computer's own record of which member opened, or was refused, which
 service and when. `--peer laptop --since 24h` narrows it. It holds no addresses or content, is

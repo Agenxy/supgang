@@ -8,6 +8,9 @@ target an owner-chosen Unix socket instead of a loopback port, and can opt in to
 caller-identity preamble written to the local server before any caller byte. The remote
 request still names only the service.
 
+Amended 25 December 2026: an exposure can be limited to named members. See
+[Member limits](#member-limits).
+
 ## Scope
 
 Add `supgang connect PEER SERVICE` as a byte-only stdin/stdout transport suitable for SSH ProxyCommand.
@@ -32,7 +35,7 @@ and `per_peer`/`total` remain the stream bound), using the existing restricted 1
 nonzero TCP ports and a fixed `127.0.0.1` target. Reject duplicate and unknown fields and unsafe file permissions.
 Removing exposure must deny new streams and cancel existing streams before acknowledgement.
 An exposure grants access to currently authenticated, unrevoked members of this hive;
-document that trust scope prominently. A later per-member policy can narrow it without broadening targets.
+document that trust scope prominently. A member limit (below) narrows it without broadening targets.
 
 The CLI resolves a unique name/tag/fingerprint through the existing local trusted directory.
 A connection request contains the exact node identity and service name, never a peer address in arguments.
@@ -41,6 +44,36 @@ After a bounded request and success reply, transfer that local socket to a bound
 Reject JSON mode for byte transport; stdout must contain only target bytes.
 Failures use static address-free diagnostics on stderr and nonzero exit status.
 No reconnect or stream replay after failure: repeating an SSH byte stream is unsafe.
+
+## Member limits
+
+`supgang expose NAME PORT --only MEMBER` (or `--unix PATH`, with or without the preamble) limits one
+exposure to named members. `--only` takes the usual selectors, may be repeated, and is resolved once,
+when the command runs, against one snapshot of the trusted directory: an unknown, ambiguous or revoked
+member fails the whole command. The policy stores full node IDs, sorted and deduplicated, at most 16
+per exposure, so a later rename, tag or new member never changes who is admitted. A member that joins
+after the exposure was made is outside the list until the owner adds it.
+
+Absence of the field is the only way to mean every member. An empty list, a `null`, a malformed ID or
+more than 16 members fails to load, like any other malformed policy, so an exposure never silently
+widens. An exposure without a limit is saved exactly as before. The largest policy, with every exposure
+limited, is bounded at 32 KiB.
+
+The target checks the session's authenticated node ID, after the service name and before it connects to
+the local server. On a relayed session that is the end-to-end peer's identity, never the relay's,
+because the relay forwards encrypted packets of a session it is not a party to. A refused member gets
+the same one-byte refusal as for a service that is not exposed, so it learns nothing about the
+exposure, and the target records the attempt as `not-exposed` with the caller's node ID, an outcome
+every tunnel-record reader already knows.
+
+Changing the list, as any change to an exposure, ends the tunnels admitted under the old one. Re-running
+`expose` on a limited service without `--only` is refused, by the CLI on saved state and by the running
+service, whichever client sent it; only `--everyone` lifts a limit, and `unexpose` followed by `expose`
+starts afresh. A limited exposure travels on a new local control request that also carries
+`--everyone`; a service from before limits refuses that request, and the client reports that the
+service must be updated. A client from before limits cannot read a listing that holds a limit, and
+cannot replace a limited exposure, because both the listing and the policy reject unknown fields. An
+older release refuses to start on a policy that holds a limit rather than ignoring it.
 
 ## Wire and lifecycle
 

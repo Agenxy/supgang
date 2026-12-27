@@ -70,3 +70,55 @@ fn this_computer_and_unknown_names_are_refused_with_their_codes() -> TestResult 
     assert!(!state_path.join(crate::member_block::FILE_NAME).exists());
     Ok(())
 }
+
+#[test]
+fn an_older_list_put_back_is_shown_by_blocked_status_and_doctor() -> TestResult {
+    let temporary = crate::storage::test_tempdir()?;
+    let state_path = temporary.path().join("state");
+    let state = crate::state::initialize(&state_path)?;
+    let _name = crate::profile::load_or_create(&state_path, state.identity().device.node_id())?;
+    drop(state);
+    let path = state_path.to_str().ok_or("non-UTF-8 test state")?;
+    let list = state_path.join(crate::member_block::FILE_NAME);
+    let first = crate::ids::NodeId::from_bytes([0xab; 32]).to_string();
+    let second = crate::ids::NodeId::from_bytes([0xcd; 32]).to_string();
+    assert!(output(&["supgang", "--state-dir", path, "block", &first]).0);
+    let older = std::fs::read(&list)?;
+    assert!(output(&["supgang", "--state-dir", path, "block", &second]).0);
+    std::fs::write(&list, older)?;
+
+    let warning = crate::settings::LimitFile::BlockedMembers.warning();
+    let (ok, text) = output(&["supgang", "--state-dir", path, "--json", "blocked"]);
+    let blocked = serde_json::from_str::<serde_json::Value>(&text)?;
+    assert!(
+        ok && blocked.get("saved_list_warning") == Some(&warning.into()),
+        "{text}"
+    );
+    let (ok, text) = output(&["supgang", "--state-dir", path, "--json", "status"]);
+    let status = serde_json::from_str::<serde_json::Value>(&text)?;
+    assert!(
+        ok && status.get("limit_warnings") == Some(&serde_json::json!([warning])),
+        "{text}"
+    );
+    let (_, text) = output(&["supgang", "--state-dir", path, "--json", "doctor"]);
+    let doctor = serde_json::from_str::<serde_json::Value>(&text)?;
+    let check = doctor
+        .get("checks")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|checks| {
+            checks
+                .iter()
+                .find(|check| check.get("id") == Some(&"limit-files".into()))
+        })
+        .ok_or("no limit-files check")?;
+    assert_eq!(
+        (check.get("status"), check.get("detail")),
+        (Some(&"warning".into()), Some(&warning.into()))
+    );
+    let (ok, text) = output(&["supgang", "--state-dir", path, "blocked"]);
+    assert!(
+        ok && text.starts_with("Warning: blocked-members.json is not what"),
+        "{text}"
+    );
+    Ok(())
+}

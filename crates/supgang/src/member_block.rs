@@ -22,7 +22,8 @@ const VERSION: u16 = 1;
 /// Most members one computer can block: a whole hive.
 pub const MAX_BLOCKED: usize = MAX_HIVE_MEMBERS;
 /// Above the encoding of `MAX_BLOCKED` entries, each under 128 bytes.
-const MAX_BYTES: usize = 128 * MAX_BLOCKED + 256;
+/// Largest list file.
+pub const MAX_BYTES: usize = 128 * MAX_BLOCKED + 256;
 
 /// One blocked member.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -163,20 +164,23 @@ pub fn save(directory: &Path, blocked: &BlockedMembers, lost: LostLimits) -> Res
         LostLimits::Refuse => drop(load(&directory)?),
         LostLimits::Forget => settings::accept_lost_block_list(&directory)?,
     }
-    settings::around_block_list(&directory, !blocked.members.is_empty(), || replace(&directory, blocked))
-}
-
-fn replace(directory: &Path, blocked: &BlockedMembers) -> Result<(), String> {
     let failed = |step: &str| format!("the list of blocked members could not be saved: {step} failed");
     let bytes = serde_json::to_vec(&Document {
         version: VERSION,
         blocked: blocked.entries(),
     })
     .map_err(|_| failed("encoding"))?;
+    settings::around_block_list(&directory, !blocked.members.is_empty(), &bytes, || {
+        replace(&directory, &bytes)
+    })
+}
+
+fn replace(directory: &Path, bytes: &[u8]) -> Result<(), String> {
+    let failed = |step: &str| format!("the list of blocked members could not be saved: {step} failed");
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(|_| failed("naming the replacement"))?;
     let temporary = directory.join(format!(".blocked-members-{}.tmp", hex::encode(random)));
-    let result = artifact::write_new(&temporary, &bytes, MAX_BYTES)
+    let result = artifact::write_new(&temporary, bytes, MAX_BYTES)
         .map_err(|error| failed(&format!("writing the replacement ({error})")))
         .and_then(|()| fs::rename(&temporary, directory.join(FILE_NAME)).map_err(|_| failed("the replacement")))
         .and_then(|()| storage::sync_directory(directory).map_err(|_| failed("the directory sync")));

@@ -279,11 +279,46 @@ impl Fleet {
         Ok(())
     }
 
+    /// Stops or resumes one computer's dialling of every peer.
+    pub(super) fn hold_dials(&self, index: usize, held: bool) -> Result<(), Error> {
+        self.computer(index)?.controls.hold_dials.store(held, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Makes one computer ignore the path class rule, as an older release.
+    pub(super) fn ignore_path_class(&self, index: usize) -> Result<(), Error> {
+        self.computer(index)?
+            .controls
+            .ignore_path_class
+            .store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Makes one computer refuse every connection from a peer it already holds
+    /// one for, as a peer that has not yet noticed its session died does.
+    pub(super) fn reject_duplicates(&self, index: usize) -> Result<(), Error> {
+        self.computer(index)?
+            .controls
+            .reject_duplicate
+            .store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub(super) fn shorten_drain(&self, index: usize, drain_after: Duration) -> Result<(), Error> {
         self.computer(index)?
             .controls
             .drain_limit_seconds
             .store(drain_after.as_secs(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Shortens how long a finished tunnel on `index` waits with nothing
+    /// acknowledged before it ends as a cut.
+    pub(super) fn shorten_acknowledgement_stall(&self, index: usize, stall: Duration) -> Result<(), Error> {
+        self.computer(index)?
+            .controls
+            .acknowledgement_stall_seconds
+            .store(stall.as_secs(), Ordering::Relaxed);
         Ok(())
     }
 
@@ -654,10 +689,9 @@ pub(super) fn open_tunnel(
     computer: &Computer,
     target: NodeId,
     name: &str,
-) -> Result<std::os::unix::net::UnixStream, Error> {
+) -> Result<control::tunnel_stream::Tunnel, Error> {
     let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
-    let stream = control::connect_service(&computer.path, target, name)?;
-    stream.set_nonblocking(false)?;
+    let stream = control::connect_tunnel(&computer.path, target, name)?;
     stream.set_read_timeout(Some(Duration::from_mins(1)))?;
     Ok(stream)
 }
@@ -671,8 +705,7 @@ pub(super) fn tunnel_round_trip(
     payload: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
-    let mut stream = control::connect_service(&computer.path, target, name)?;
-    stream.set_nonblocking(false)?;
+    let mut stream = control::connect_tunnel(&computer.path, target, name)?;
     stream.set_read_timeout(Some(Duration::from_secs(20)))?;
     stream.write_all(payload)?;
     stream.shutdown(std::net::Shutdown::Write)?;

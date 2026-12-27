@@ -594,7 +594,8 @@ older release starting (invariant 23).
 and what other members tell it, until the root revokes it. It can still make this computer verify a
 handshake, within the pending-session limits. The record's hash chain has no key, so a program running
 as the owner can rewrite the record, or lift the block and remove the notes that ask for it. An older
-valid copy of the limits put back from a backup is not detected. A crash loses up to 15 minutes of
+valid copy of one limit file put back from a backup is warned about, never refused; a whole state
+directory put back is not detected. A crash loses up to 15 minutes of
 repeat counts.
 
 ## Verification evidence in this snapshot

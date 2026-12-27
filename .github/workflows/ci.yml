@@ -456,6 +456,12 @@ jobs:
           persist-credentials: false
           ref: 8cd382495d1517b64638c7f7ab88157a432cb574
           path: older-release
+      - name: Check out the last release without exposure member limits
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 91b1216fcdf4ca8fe2b66877c0e193cc6e770480
+          path: older-release-exposures
       - name: Install the Python script runner
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -471,11 +477,12 @@ jobs:
           workspaces: |
             . -> target
             older-release -> target
-      - name: Build both releases
+            older-release-exposures -> target
+      - name: Build this release and the two older ones
         run: |
           cargo build --locked --package supgang
-          cd older-release
-          cargo build --locked --package supgang
+          (cd older-release && cargo build --locked --package supgang)
+          (cd older-release-exposures && cargo build --locked --package supgang)
       - name: Run the older release with and without limits, with no network
         timeout-minutes: 10
         run: |
@@ -484,6 +491,9 @@ jobs:
           sudo ip netns exec offline sudo -u "$USER" env "PATH=$PATH" "HOME=$HOME" \
             uv run --offline --script tools/older_release_refuses.py \
             --old older-release/target/debug/supgang --new target/debug/supgang
+          sudo ip netns exec offline sudo -u "$USER" env "PATH=$PATH" "HOME=$HOME" \
+            uv run --offline --script tools/older_release_refuses.py --checks exposure-limit \
+            --old older-release-exposures/target/debug/supgang --new target/debug/supgang
 
   advisories:
     name: RustSec advisories

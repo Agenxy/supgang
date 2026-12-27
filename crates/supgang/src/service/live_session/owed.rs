@@ -30,6 +30,10 @@ pub(in crate::service) fn schedule_owed_peers(
     tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
+    #[cfg(test)]
+    if crate::service::test_controls::dials_held() {
+        return;
+    }
     let Ok(unix_now) = unix_time() else {
         return;
     };

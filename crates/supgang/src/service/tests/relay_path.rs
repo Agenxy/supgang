@@ -43,7 +43,7 @@ fn home(public: Ipv4Addr, lan: Ipv4Addr) -> SiteSpec {
     }
 }
 
-fn connection(fleet: &Fleet, index: usize, peer: NodeId) -> Result<Option<PeerConnection>, Error> {
+pub(super) fn connection(fleet: &Fleet, index: usize, peer: NodeId) -> Result<Option<PeerConnection>, Error> {
     let Some(ControlReply::Peers { value }) = request(&fleet.computer(index)?.path, ControlRequest::Peers)? else {
         return Ok(None);
     };
@@ -55,14 +55,25 @@ fn connection(fleet: &Fleet, index: usize, peer: NodeId) -> Result<Option<PeerCo
         .and_then(|row| row.connection))
 }
 
-fn relayed_via(connection: &PeerConnection, relay: NodeId) -> bool {
+pub(super) fn relayed_via(connection: &PeerConnection, relay: NodeId) -> bool {
     matches!(&connection.route, Some(PeerRoute::Relayed { relay: named }) if named.node_id == relay.to_string())
         && connection.remote_address.is_none()
 }
 
-#[test]
-fn a_member_reaches_an_unreachable_member_through_a_granted_relay() -> Result<(), Error> {
-    let network = Network::new(0x0016);
+/// The relay B (index 0), and A and C (1 and 2), each behind a symmetric
+/// gateway: what a relayed test starts from.
+pub(super) struct RelayedFleet {
+    pub network: Arc<Network>,
+    pub fleet: Fleet,
+    pub hosts: [crate::simnet::HostId; 3],
+    pub site_c: crate::simnet::SiteId,
+    pub nodes: [NodeId; 3],
+}
+
+/// Starts the relay, A and C, checks that nothing relays before the grant,
+/// grants B the relay role, and waits until A and C are joined through it.
+pub(super) fn relayed_fleet(seed: u64) -> Result<RelayedFleet, Error> {
+    let network = Network::new(seed);
     let lab = network.add_site(SiteSpec {
         v4: Some(V4Access::Public { first: LAB }),
         v6: None,
@@ -115,6 +126,24 @@ fn a_member_reaches_an_unreachable_member_through_a_granted_relay() -> Result<()
     })?
     .ok_or("C never labelled A relayed")?;
     assert!(at_c.remote_address.is_none());
+    Ok(RelayedFleet {
+        network,
+        fleet,
+        hosts,
+        site_c,
+        nodes: [relay, a, c],
+    })
+}
+
+#[test]
+fn a_member_reaches_an_unreachable_member_through_a_granted_relay() -> Result<(), Error> {
+    let RelayedFleet {
+        network,
+        fleet,
+        hosts,
+        site_c,
+        nodes: [relay, a, c],
+    } = relayed_fleet(0x0016)?;
     // The direct sessions to the relay stay direct.
     let to_relay = connection(&fleet, 1, relay)?.ok_or("A lost the lab")?;
     assert_eq!(to_relay.route, Some(PeerRoute::Direct));

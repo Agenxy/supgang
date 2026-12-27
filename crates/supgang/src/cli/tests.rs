@@ -1,6 +1,8 @@
 use super::{doctor::reachability_check, run};
 
+mod doctor_not_joined;
 mod error_codes;
+mod service_hold;
 
 #[test]
 fn every_command_name_is_reserved_against_new_tags() {
@@ -88,6 +90,7 @@ fn exposures_lists_saved_policy_without_mapped_addresses() -> Result<(), Box<dyn
         name: crate::record::ServiceName::new("remap")?,
         target: crate::tunnel_policy::ExposureTarget::Unix(crate::tunnel_policy::UnixTarget::new(socket)?),
         identity_preamble: Some(crate::caller_preamble::PreambleVersion::V1),
+        only: None,
     })?;
     // The policy file contains an address; the CLI summary must never copy it.
     policy.mapped.push("8.8.8.8:4433".parse()?);

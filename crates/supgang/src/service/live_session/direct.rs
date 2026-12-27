@@ -7,6 +7,7 @@ use quinn::Endpoint;
 
 use super::{
     Footing, LiveSessionState, OutboundDials, RememberedPeerSchedule, SessionTaskResult, SessionTasks, completed,
+    path_class,
     recovery::{on_link_bypass_candidates, recovery_candidates},
 };
 use crate::{
@@ -79,15 +80,7 @@ pub(super) fn schedule_direct_peer(
     };
     let quality_replacement = live.quality.wants_replacement(*target, now);
     if let Some(active) = live.active.get(target).filter(|active| !active.is_relayed()) {
-        // A connected peer is dialled only over a directly attached path,
-        // unless its live path is measurably degraded. Never redial its same
-        // address as a candidate for a quality replacement.
-        let current = crate::candidate::canonical_socket_address(active.remote_address());
-        candidates.retain(|(_, address)| {
-            let ip = address.ip().to_canonical();
-            crate::candidate::canonical_socket_address(*address) != current
-                && (quality_replacement || networks.iter().any(|network| network.contains(ip)))
-        });
+        path_class::retain_for_connected(&mut candidates, active.remote_address(), &networks, quality_replacement);
     }
     *dial_cursor = dial_cursor.wrapping_add(1);
     if quality_replacement {

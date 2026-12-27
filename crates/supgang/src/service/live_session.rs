@@ -29,6 +29,7 @@ mod completion;
 mod dials;
 mod direct;
 mod owed;
+pub(super) mod path_class;
 mod recovery;
 mod relayed;
 mod session_tasks;
@@ -251,7 +252,10 @@ impl LiveSessionState<'_> {
         if !old.old_live {
             return self.admit_authenticated(connection, exchange, origin, Some(old.id), VecDeque::new());
         }
-        if self.draining.contains(exchange.peer)
+        // A drain slot holds tunnels from a replaced session. It blocks only a
+        // further replacement of a session that is still active: with none,
+        // the newcomer evicts nothing and must not wait for the drain.
+        if (self.draining.contains(exchange.peer) && self.active.contains_key(&exchange.peer))
             || (self.replacements.len() >= self.config.max_active_peers
                 && !self.replacements.contains_key(&exchange.peer))
         {

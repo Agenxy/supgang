@@ -14,9 +14,11 @@ use crate::storage::{self, no_follow_flag, sync_directory, validate_directory, v
 
 mod limits;
 mod record;
+mod written;
 
 use limits::Saved;
 pub use limits::{LostLimits, accept_lost_block_list, around_block_list, block_list_is_lost, check_missing_block_list};
+pub use written::{FILE_NAME as WRITTEN_FILE_NAME, LimitFile, changed_limit_files, limit_file_warnings};
 
 /// Name of the optional owner-only configuration document.
 pub const SETTINGS_FILE_NAME: &str = "settings.toml";
@@ -182,6 +184,16 @@ pub fn load_for_start(state_directory: &Path) -> Result<Settings, String> {
     limits::settle(state_directory).map_err(|error| explain(state_directory, &error))
 }
 
+/// Writes each of [`limit_file_warnings`] to standard error for a starting
+/// service. Only a notice: a hand-edited settings file is still used as it is.
+pub fn warn_of_changed_limit_files(state_directory: &Path) {
+    use std::io::Write as _;
+    let mut stderr = std::io::stderr();
+    for warning in limit_file_warnings(state_directory) {
+        let _written = writeln!(stderr, "supgang: warning: {warning}");
+    }
+}
+
 /// Loads the settings, or says which file is unusable and how to recover. The
 /// defaults are looser than what an owner may have saved, so nothing falls
 /// back to them.
@@ -321,11 +333,16 @@ fn load_path(path: &Path) -> Result<Option<Saved>, SettingsError> {
     .map_err(|_| SettingsError::InvalidFile)
 }
 
-fn replace_path(directory: &Path, path: &Path, saved: Saved) -> Result<(), SettingsError> {
+/// The settings as Supgang writes them.
+fn encode(saved: Saved) -> Result<String, SettingsError> {
     let text = toml::to_string(&SettingsDocument::from(saved)).map_err(|_| SettingsError::InvalidFile)?;
     if text.is_empty() || u64::try_from(text.len()).map_or(true, |length| length > MAX_SETTINGS_BYTES) {
         return Err(SettingsError::InvalidFile);
     }
+    Ok(text)
+}
+
+fn replace_path(directory: &Path, path: &Path, text: &str) -> Result<(), SettingsError> {
     let temporary = temporary_path(directory)?;
     let result = (|| {
         let mut file = OpenOptions::new()
