@@ -2,14 +2,19 @@
 //!
 //! Each end may finish the two in a different order, so neither order nor
 //! timing may decide: an end that closed one while its peer closed the other
-//! would leave the pair with none. Only what both ends see alike counts: the
-//! kind of path first, then who dialled.
+//! would leave the pair with none. Only what both ends see alike counts: a
+//! direct path before a relayed one, then who dialled. Whether a path is
+//! private does not: a home router that sends a computer's own traffic back
+//! in can show one end a public address and the other a private one. A pair
+//! left on the internet this way still moves to its LAN, with proof
+//! (`liveness::superseded`).
 
 use std::net::SocketAddr;
 
 use crate::{
     ids::NodeId,
-    service::{ConnectionOrigin, liveness::is_worse_path, peer_actor::is_preferred},
+    relay_flow::socket::is_flow_address,
+    service::{ConnectionOrigin, peer_actor::is_preferred},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,13 +24,12 @@ pub(super) enum Kept {
 }
 
 /// The session both ends keep, or nothing when the two rank the same: the
-/// same end dialled both, over the same kind of path.
+/// same end dialled both, and both or neither are relayed.
 pub(super) fn kept(existing: (SocketAddr, bool), offered: (SocketAddr, bool)) -> Option<Kept> {
-    if is_worse_path(existing.0, offered.0) {
-        return Some(Kept::Existing);
-    }
-    if is_worse_path(offered.0, existing.0) {
-        return Some(Kept::Offered);
+    match (is_flow_address(existing.0), is_flow_address(offered.0)) {
+        (false, true) => return Some(Kept::Existing),
+        (true, false) => return Some(Kept::Offered),
+        _ => {}
     }
     match (existing.1, offered.1) {
         (true, false) => Some(Kept::Existing),
@@ -57,23 +61,25 @@ mod tests {
         let lan = SocketAddr::from(([192, 168, 1, 20], 44_330));
         let internet = SocketAddr::from(([203, 0, 113, 20], 44_330));
         let relayed = crate::relay_flow::socket::flow_address(1);
-        for first in [lan, internet, relayed] {
-            for second in [lan, internet, relayed] {
+        // Each path as the two ends see it; the third is one that a home
+        // router sends back in.
+        let paths = [(lan, lan), (internet, internet), (internet, lan), (relayed, relayed)];
+        for fallback in paths {
+            for preferred in paths {
                 // One end finishes the fallback first, the other the preferred.
-                let fallback_first = kept((first, false), (second, true));
-                let preferred_first = kept((second, true), (first, false));
+                let fallback_first = kept((fallback.0, false), (preferred.0, true));
+                let preferred_first = kept((preferred.1, true), (fallback.1, false));
                 assert!(
                     matches!(
                         (fallback_first, preferred_first),
                         (Some(Kept::Existing), Some(Kept::Offered)) | (Some(Kept::Offered), Some(Kept::Existing))
                     ),
-                    "{first} and {second}: {fallback_first:?}, {preferred_first:?}"
+                    "{fallback:?} and {preferred:?}: {fallback_first:?}, {preferred_first:?}"
                 );
             }
         }
         assert_eq!(kept((relayed, true), (internet, false)), Some(Kept::Offered));
-        assert_eq!(kept((lan, false), (internet, true)), Some(Kept::Existing));
-        assert_eq!(kept((internet, false), (internet, true)), Some(Kept::Offered));
+        assert_eq!(kept((lan, false), (internet, true)), Some(Kept::Offered));
         assert_eq!(kept((internet, true), (internet, true)), None);
     }
 

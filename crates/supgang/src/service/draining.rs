@@ -62,6 +62,10 @@ impl DrainingConnections {
     /// since the peer may not have switched yet and may still open tunnels
     /// on it.
     pub(super) fn begin(&mut self, peer: NodeId, connection: ActiveConnection, successor: usize, now: Instant) {
+        if connection.close_reason().is_some() {
+            // Its tunnels ended with it; an older drain may still be alive.
+            return;
+        }
         if !connection.has_tunnels() {
             self.supersede_until_switch(peer, connection, b"superseded path has no tunnels", successor, now);
             return;

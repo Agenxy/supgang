@@ -251,9 +251,15 @@ impl LiveSessionState<'_> {
             return Ok(());
         }
         // The peer may have dialled this one before it saw the fallback this
-        // end already held.
+        // end already held. This end did compare the two, so a worse path
+        // is refused while the fallback lives.
         let preferred_over_fallback = current
-            .filter(|_| fallback && preferred && kept == Some(crossed::Kept::Offered))
+            .filter(|current| {
+                fallback
+                    && preferred
+                    && (current.close_reason().is_some()
+                        || !super::liveness::is_worse_path(current.remote_address(), connection.remote_address()))
+            })
             .map(live);
         if current.is_some() && unseen.is_none() && superseded.is_none() && preferred_over_fallback.is_none() {
             #[cfg(test)]
@@ -283,7 +289,7 @@ impl LiveSessionState<'_> {
         if !old.old_live {
             return self.admit_authenticated(connection, exchange, origin, Some(old.id), VecDeque::new());
         }
-        if self.needs_taken_drain_slot(exchange.peer)
+        if (crossed.is_none() && self.needs_taken_drain_slot(exchange.peer))
             || (self.replacements.len() >= self.config.max_active_peers
                 && !self.replacements.contains_key(&exchange.peer))
         {
@@ -368,12 +374,8 @@ impl LiveSessionState<'_> {
                 .get(&exchange.peer)
                 .is_some_and(|active| active.stable_id() == *stale)
         });
-        if selected_old.is_some() && self.needs_taken_drain_slot(exchange.peer) {
-            // One drain slot per peer: keep the already-held tunnels instead
-            // of evicting them for another quality migration.
-            connection.close(2_u8.into(), b"previous tunnel drain in progress");
-            return Ok(());
-        }
+        // The peer already has this session, so closing it to spare an older
+        // drain would leave the pair with none.
         // Only the exact connection compared before authentication can move
         // to the drain slot. Keep it until the replacement is admitted.
         let old = selected_old.and_then(|_| self.active.remove(&exchange.peer));
