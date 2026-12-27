@@ -4,6 +4,27 @@ All notable project changes are recorded here.
 
 ## Unreleased
 
+- Supgang now installs and runs on Linux as it does on macOS (part of #131), and CI proves it under
+  real systemd with two accounts, SSH logins, ufw and firewalld.
+  - `supgang init` and `supgang service install` work on a stock Ubuntu account,
+    whose login makes folders such as `~/.config` writable by the account's group. **They used to
+    refuse them** without naming the folder. Group write is accepted only when the group is the
+    account's own and nobody else is in it. Any other folder that others can write to is still
+    refused, and the message names it and the exact `chmod` command.
+  - `supgang service status` no longer calls a running service `disabled-by-owner` because its
+    systemd unit is not enabled, which is how `service install` leaves it. Only a masked unit is.
+  - The service commands work in a shell without a login session, as under cron or `sudo -u`. If
+    systemd runs nothing for the account, they say so and name the command that changes it.
+  - `status` and `doctor` say when the service would stop at logout or not start before login, with
+    the commands. On Linux, `doctor` has a new check, `platform-parity`, for what is weaker there
+    than on macOS and has no such command.
+  - Automatic address discovery leaves out the bridges of Docker networks, LXD, Incus, LXC,
+    libvirt guests, VirtualBox and VMware.
+  - `tools/setup_linux.py` starts Supgang at boot and opens its UDP port in an active ufw or
+    firewalld. It shows its plan first, undoes its steps if one fails, and `--uninstall` undoes only
+    what it did. `tools/setup_fleet.py` picks the setup by each computer's own system.
+  - The `Install candidate` workflow also builds Linux for amd64 and arm64, for glibc 2.34 or newer,
+    and CI runs the complete gate on arm64.
 - A tunnel held across a session replacement no longer loses the end of a large transfer (#125).
   Finishing a stream only queues its last bytes, but a tunnel used to count as ended at once, so
   the replaced session, which drains until its last tunnel ends, could be closed while those bytes
