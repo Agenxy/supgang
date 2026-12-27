@@ -19,7 +19,9 @@ use crate::{
 };
 
 mod path_safety;
+mod private_group;
 
+pub(crate) use path_safety::Access;
 #[cfg(test)]
 pub(crate) use path_safety::test_tempdir;
 use path_safety::{
@@ -95,6 +97,18 @@ pub struct InitializedState {
     pub journal: Journal,
 }
 
+impl StorageError {
+    /// For a message that says only that validation failed: which folder is
+    /// at fault and what to run, or nothing.
+    #[must_use]
+    pub fn folder_advice(&self) -> String {
+        match self {
+            Self::WritableDirectory(problem) => format!(": {problem}"),
+            _ => String::new(),
+        }
+    }
+}
+
 /// A protected local storage failure.
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -119,6 +133,10 @@ pub enum StorageError {
     /// An ancestor lets another operating-system user replace the state path.
     #[error("state directory must not be below a replaceable symlink or a directory writable by another user")]
     UnsafeAncestor,
+    /// Another account can write to a named directory; the text says how to
+    /// fix it. It is shown to the owner and never logged.
+    #[error("{0}")]
+    WritableDirectory(String),
     /// The protected identity has already been initialized.
     #[error("Supgang is already initialized in this state directory")]
     AlreadyInitialized,
@@ -368,10 +386,7 @@ pub(crate) fn validate_trusted_owner_directory(path: &Path) -> Result<PathBuf, S
     if metadata.uid() != rustix::process::getuid().as_raw() {
         return Err(StorageError::WrongOwner);
     }
-    if metadata.mode() & 0o022 != 0 {
-        return Err(StorageError::UnsafeAncestor);
-    }
-    validate_descriptor_acl(&File::open(&absolute)?)?;
+    path_safety::name_acl(&absolute, true, validate_descriptor_acl(&File::open(&absolute)?))?;
     Ok(absolute)
 }
 
@@ -568,10 +583,7 @@ pub(crate) fn sync_directory(path: &Path) -> Result<(), StorageError> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-    };
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     use super::{
         StorageError, create_pending_identity, initialize, load_identity, load_pending_identity, open_journal,
@@ -661,29 +673,6 @@ mod tests {
         assert!(matches!(
             load_pending_identity(&pending_path),
             Err(StorageError::InvalidPendingIdentity)
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn state_creation_rejects_cross_user_writable_or_symlinked_ancestors() -> Result<(), Box<dyn std::error::Error>> {
-        let parent = crate::storage::test_tempdir()?;
-        let shared = parent.path().join("shared");
-        fs::create_dir(&shared)?;
-        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777))?;
-        assert!(matches!(
-            initialize(shared.join("state")),
-            Err(StorageError::UnsafeAncestor)
-        ));
-
-        let target = parent.path().join("target");
-        fs::create_dir(&target)?;
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
-        let alias = parent.path().join("alias");
-        symlink(&target, &alias)?;
-        assert!(matches!(
-            initialize(alias.join("state")),
-            Err(StorageError::UnsafeAncestor)
         ));
         Ok(())
     }

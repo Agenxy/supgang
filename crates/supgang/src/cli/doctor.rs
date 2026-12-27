@@ -259,6 +259,8 @@ pub(super) fn run(
     };
     checks.push(state_check);
     checks.push(local_service_check(state_directory, running));
+    #[cfg(target_os = "linux")]
+    checks.push(platform_parity_check());
     checks.push(reachability_check(live_reachability.as_ref()));
     checks.push(release_awareness_check(
         live_running_release.as_ref(),
@@ -357,6 +359,20 @@ fn local_service_check(state_directory: &std::path::Path, running: bool) -> Doct
         },
     }
 }
+
+/// What is weaker here than on macOS and has no command that changes it (ADR
+/// 0012). Startup at login and at boot does; `local-service` reports those.
+#[cfg(target_os = "linux")]
+fn platform_parity_check() -> DoctorCheck {
+    DoctorCheck {
+        id: "platform-parity",
+        status: "note",
+        detail: PLATFORM_PARITY.to_owned(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+const PLATFORM_PARITY: &str = "weaker on Linux than on macOS, with nothing to run that changes it: this release keeps no signing key in hardware here, so there is no encrypted vault and no agent signing; and Linux does not check who published the program when it starts, so compare its SHA-256 yourself before you install it";
 
 /// Warns about a limit file that is not what Supgang last wrote to it, as when
 /// an older copy was put back. Never an error: the owner may edit settings.

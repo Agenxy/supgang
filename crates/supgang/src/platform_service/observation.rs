@@ -62,9 +62,23 @@ impl Observation {
     }
 }
 
+/// The command for a manager query. On Linux it can reach the account's own
+/// systemd instance also from a shell without a login session.
+#[cfg(target_os = "linux")]
+fn manager_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    super::user_session::prepare(&mut command);
+    command
+}
+
+#[cfg(not(target_os = "linux"))]
+fn manager_command(program: &Path) -> Command {
+    Command::new(program)
+}
+
 /// Checks a manager exit status without retaining its potentially large inventory.
 pub(super) fn status(program: &Path, arguments: &[&str]) -> Result<bool, ServiceError> {
-    let mut child = Command::new(program)
+    let mut child = manager_command(program)
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -113,7 +127,7 @@ pub(super) fn bounded_output(
     arguments: &[&str],
     timeout: Duration,
 ) -> Result<(std::process::ExitStatus, String), ServiceError> {
-    let mut child = Command::new(program)
+    let mut child = manager_command(program)
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -252,6 +266,36 @@ pub(super) fn systemd_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     found
 }
 
+/// Whether systemd refuses to start the unit. Unlike launchd's list of
+/// disabled jobs, `disabled` here only means that nothing starts the unit at
+/// login, which is how `supgang service install` leaves it.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn systemd_blocked(enablement: &str) -> bool {
+    matches!(enablement, "masked" | "masked-runtime")
+}
+
+/// The parent of a process of this account. A minimal Linux has no `ps`.
+#[cfg(target_os = "linux")]
+fn parent_pid(pid: u32) -> Option<u32> {
+    let mut text = String::new();
+    std::fs::File::open(format!("/proc/{pid}/status"))
+        .ok()?
+        .take(MAX_OUTPUT)
+        .read_to_string(&mut text)
+        .ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("PPid:"))
+        .and_then(|value| nonzero_pid(value.trim()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn parent_pid(pid: u32) -> Option<u32> {
+    match command(Path::new("/bin/ps"), &["-p", &pid.to_string(), "-o", "ppid="]) {
+        Ok((true, parent)) => nonzero_pid(parent.trim()),
+        _ => None,
+    }
+}
+
 fn nonzero_pid(text: &str) -> Option<u32> {
     text.parse().ok().filter(|value| *value != 0)
 }
@@ -272,29 +316,16 @@ pub(super) fn observe_systemd(report: &mut Report, state: &Path, definition: &Pa
     }
     report.observation.manager_pid = systemd_field(&text, "MainPID").and_then(nonzero_pid);
     let enablement = systemd_field(&text, "UnitFileState").ok_or(ServiceError::Manager)?;
-    let disabled = matches!(enablement, "disabled" | "masked" | "masked-runtime");
+    let blocked = systemd_blocked(enablement);
     report.observation.manager_enablement = Some(enablement.to_owned());
     report.observation.service_identity =
         Some("supgang.service; Supgang peer address discovery; journal: supgang".to_owned());
-    let uid = rustix::process::getuid().as_raw().to_string();
-    let linger = command(
-        Path::new("/usr/bin/loginctl"),
-        &["show-user", &uid, "--property=Linger"],
-    );
-    report.observation.lingering = if let Ok((true, linger)) = linger {
-        match systemd_field(&linger, "Linger") {
-            Some("yes") => Some(true),
-            Some("no") => Some(false),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    report.observation.lingering = super::user_session::lingering();
     let loaded = matches!(
         systemd_field(&text, "ActiveState"),
         Some("active" | "activating" | "deactivating")
     );
-    observe_control(report, state, definition, loaded, disabled)
+    observe_control(report, state, definition, loaded, blocked)
 }
 
 fn observe_control(
@@ -311,10 +342,7 @@ fn observe_control(
     match control::request_observed(state, ControlRequest::Status) {
         Ok(Some((ControlReply::Status { value }, pid))) => {
             report.observation.socket_pid = Some(pid);
-            let process = pid.to_string();
-            if let Ok((true, parent)) = command(Path::new("/bin/ps"), &["-p", &process, "-o", "ppid="]) {
-                report.observation.socket_parent_pid = nonzero_pid(parent.trim());
-            }
+            report.observation.socket_parent_pid = parent_pid(pid);
             report.observation.version_note = version_note(&value.version);
             report.observation.running_version = Some(value.version);
             report.observation.running_commit = (!value.commit.is_empty()).then_some(value.commit);

@@ -14,6 +14,17 @@ fn installed(manager: Manager, loaded: bool, blocked: bool, login_startup: Optio
         loaded,
         blocked,
         login_startup,
+        not_lingering: None,
+    }
+}
+
+fn unit(loaded: bool, enabled: bool, lingers: bool) -> Facts {
+    Facts::Installed {
+        manager: Manager::SystemdUser,
+        loaded,
+        blocked: false,
+        login_startup: Some(enabled),
+        not_lingering: (!lingers).then(|| "ana".to_owned()),
     }
 }
 
@@ -160,19 +171,25 @@ fn an_exhausted_budget_asks_nothing() {
 #[test]
 fn systemd_states_are_read_exactly() -> Result<(), String> {
     assert_eq!(
-        systemd_facts("ActiveState=inactive\nUnitFileState=disabled\n")?,
+        systemd_facts("ActiveState=inactive\nUnitFileState=disabled\n", None)?,
         installed(Manager::SystemdUser, false, false, Some(false))
     );
     assert_eq!(
-        systemd_facts("ActiveState=failed\nUnitFileState=masked\n")?,
+        systemd_facts("ActiveState=failed\nUnitFileState=masked\n", None)?,
         installed(Manager::SystemdUser, false, true, Some(false))
     );
     assert_eq!(
-        systemd_facts("ActiveState=active\nUnitFileState=enabled\n")?,
+        systemd_facts("ActiveState=active\nUnitFileState=enabled\n", None)?,
         installed(Manager::SystemdUser, true, false, Some(true))
     );
-    assert!(systemd_facts("ActiveState=active\n").is_err());
-    assert!(systemd_facts("ActiveState=active\nActiveState=inactive\nUnitFileState=enabled\n").is_err());
+    assert!(systemd_facts("ActiveState=active\n", None).is_err());
+    assert!(
+        systemd_facts(
+            "ActiveState=active\nActiveState=inactive\nUnitFileState=enabled\n",
+            None
+        )
+        .is_err()
+    );
     Ok(())
 }
 
@@ -209,4 +226,32 @@ fn the_command_names_a_state_directory_that_is_not_the_default() {
         command_prefix(Path::new("/tmp/it's here")),
         "supgang --state-dir '/tmp/it'\\''s here'"
     );
+}
+
+#[test]
+fn a_running_unit_that_would_not_return_says_why_and_how_to_fix_it() {
+    const ENABLE: &str = "systemctl --user enable supgang.service";
+    const LINGER: &str = "sudo loginctl enable-linger ana";
+    let both = format!("{ENABLE}, then {LINGER}");
+    for (enabled, lingers, command, words) in [
+        (false, false, Some(both.as_str()), "stops when you log out"),
+        (false, true, Some(ENABLE), "not enabled"),
+        (true, false, Some(LINGER), "does not start before you log in"),
+        (true, true, None, "Supgang is running"),
+    ] {
+        let running = assess(&unit(true, enabled, lingers), true, Ok(None), SUPGANG);
+        assert_eq!(running.state, "running");
+        assert_eq!(running.level, if command.is_some() { "note" } else { "ok" });
+        assert_eq!(running.start_command.as_deref(), command);
+        assert!(running.detail.contains(words), "{}", running.detail);
+
+        // A stopped service first needs a start; the gaps come after it.
+        let stopped = assess(&unit(false, enabled, lingers), false, Ok(None), SUPGANG);
+        assert_eq!((stopped.state, stopped.level), ("stopped", "warning"));
+        assert_eq!(stopped.start_command.as_deref(), Some("supgang service start"));
+        assert_eq!(
+            command.is_some_and(|command| stopped.detail.contains(command)),
+            command.is_some()
+        );
+    }
 }
