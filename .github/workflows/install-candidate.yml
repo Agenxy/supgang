@@ -7,6 +7,12 @@ name: Install candidate
 # computer, and anyone can check that a signed file is this build with
 # tools/macho_code_digest.py, which ignores the signature. Nothing here signs,
 # publishes a release or uses a secret.
+#
+# The Linux jobs follow the same rules for amd64 and arm64. A Linux program has
+# no signature to add, so its SHA-256 in this log is what an owner compares.
+# They build on Ubuntu 22.04, and so need glibc 2.34 or newer on the computer
+# that runs them: RHEL 9, Ubuntu 22.04, Debian 12, Fedora 35 or anything later. The job
+# reads the real requirement from the program and fails if it is newer.
 
 defaults:
   run:
@@ -114,6 +120,65 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: supgang-macos-${{ inputs.commit }}
+          path: ${{ runner.temp }}/candidate/bin/
+          if-no-files-found: error
+          retention-days: 14
+
+  build-linux:
+    name: Build install candidate (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-22.04
+          - platform: linux-arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ inputs.commit }}
+      OLDEST_GLIBC: GLIBC_2.34
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+      - name: Select the commit, which must be on main
+        run: |
+          printf '%s\n' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { echo 'commit must be 40 lowercase hex characters' >&2; exit 2; }
+          git merge-base --is-ancestor "$COMMIT" HEAD || { echo 'commit is not on main' >&2; exit 2; }
+          git checkout --quiet --detach "$COMMIT"
+          git log -1 --format='Building %H (%cI) %s'
+      - name: Build supgang
+        run: cargo install --locked --force --root "$RUNNER_TEMP/candidate" --path crates/supgang-cli
+      - name: Check which glibc and libraries the program needs
+        working-directory: ${{ runner.temp }}/candidate/bin
+        run: |
+          objdump -p supgang | awk '$1 == "NEEDED" { print $2 }' | tee LIBRARIES
+          if grep -Ev '^(libc|libm|libgcc_s|ld-linux-x86-64|ld-linux-aarch64)[.]so[.][0-9]+$' LIBRARIES; then
+            echo 'the program needs a library that a plain Linux system may not have' >&2
+            exit 1
+          fi
+          needs=$(objdump -T supgang | grep -Eo 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1)
+          [ -n "$needs" ] || { echo 'no glibc requirement could be read' >&2; exit 1; }
+          newest=$(printf '%s\n' "$needs" "$OLDEST_GLIBC" | sort -V | tail -n 1)
+          [ "$newest" = "$OLDEST_GLIBC" ] || { echo "the program needs $needs, newer than $OLDEST_GLIBC" >&2; exit 1; }
+          printf 'needs %s; allowed up to %s\n' "$needs" "$OLDEST_GLIBC" | tee GLIBC
+      - name: Record digests
+        working-directory: ${{ runner.temp }}/candidate/bin
+        run: |
+          ./supgang --version
+          sha256sum supgang | tee SHA256SUMS
+          printf '%s\n' "$COMMIT" > COMMIT
+      - name: Upload the candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: supgang-${{ matrix.platform }}-${{ inputs.commit }}
           path: ${{ runner.temp }}/candidate/bin/
           if-no-files-found: error
           retention-days: 14
