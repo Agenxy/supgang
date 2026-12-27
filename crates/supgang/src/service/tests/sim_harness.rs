@@ -289,6 +289,15 @@ impl Fleet {
         Ok(())
     }
 
+    /// Leaves the replacements one computer starts to prove unproved.
+    pub(super) fn hold_proofs(&self, index: usize, held: bool) -> Result<(), Error> {
+        self.computer(index)?
+            .controls
+            .hold_proofs
+            .store(held, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Makes one computer ignore the path class rule, as an older release.
     pub(super) fn ignore_path_class(&self, index: usize) -> Result<(), Error> {
         self.computer(index)?

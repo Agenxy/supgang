@@ -80,6 +80,8 @@ struct SessionSnapshot {
     /// authenticated replacement over a new path can test whether it is gone.
     registered: BTreeMap<NodeId, Connection>,
     recent_admissions: BTreeMap<NodeId, usize>,
+    /// The connection still proving itself for each peer, for the same test.
+    proving: BTreeMap<NodeId, Connection>,
 }
 
 pub(super) struct SessionTaskResult {
@@ -92,6 +94,9 @@ pub(super) struct SessionTaskResult {
     registered_old: Option<(usize, bool)>,
     /// The registered connection this authenticated path may replace.
     superseded: Option<super::liveness::Superseded>,
+    /// A connection to the same peer that was still proving itself and no
+    /// longer answers.
+    silent_proof: Option<usize>,
 }
 
 /// One candidate per peer. The old connection stays active while this
@@ -119,8 +124,7 @@ async fn completed(
     origin: ConnectionOrigin,
     claimed_outbound_slot: bool,
     authenticated: Option<(AuthenticatedExchange, Connection)>,
-    registered: &BTreeMap<NodeId, Connection>,
-    recent_admissions: &BTreeMap<NodeId, usize>,
+    snapshot: &SessionSnapshot,
 ) -> SessionTaskResult {
     #[cfg(test)]
     if claimed_outbound_slot {
@@ -132,16 +136,19 @@ async fn completed(
     }
     let registered_old = authenticated
         .as_ref()
-        .and_then(|(exchange, _)| registered.get(&exchange.peer))
+        .and_then(|(exchange, _)| snapshot.registered.get(&exchange.peer))
         .map(|connection| (connection.stable_id(), true))
         .or_else(|| {
             authenticated
                 .as_ref()
-                .and_then(|(exchange, _)| recent_admissions.get(&exchange.peer).map(|id| (*id, false)))
+                .and_then(|(exchange, _)| snapshot.recent_admissions.get(&exchange.peer).map(|id| (*id, false)))
         });
-    let superseded = match &authenticated {
-        Some((exchange, connection)) => super::liveness::superseded(registered, exchange.peer, connection).await,
-        None => None,
+    let (superseded, silent_proof) = match &authenticated {
+        Some((exchange, connection)) => tokio::join!(
+            super::liveness::superseded(&snapshot.registered, exchange.peer, connection),
+            super::liveness::silent(snapshot.proving.get(&exchange.peer)),
+        ),
+        None => (None, None),
     };
     SessionTaskResult {
         origin,
@@ -150,6 +157,7 @@ async fn completed(
         authenticated,
         registered_old,
         superseded,
+        silent_proof,
     }
 }
 
@@ -193,6 +201,11 @@ impl LiveSessionState<'_> {
                 .map(|(peer, active)| (*peer, active.connection().clone()))
                 .collect(),
             recent_admissions: self.quality.recent_admissions(tokio::time::Instant::now()),
+            proving: self
+                .replacements
+                .iter()
+                .map(|(peer, pending)| (*peer, pending.connection.clone()))
+                .collect(),
         }
     }
 
@@ -332,7 +345,13 @@ impl LiveSessionState<'_> {
         let local = self.local_node;
         let retry_interval = self.config.retry_interval;
         let blocks = self.blocks();
+        #[cfg(test)]
+        let held = super::test_controls::proofs_held();
         self.replacement_tasks.spawn(async move {
+            #[cfg(test)]
+            if held {
+                std::future::pending::<()>().await;
+            }
             let deferred = tokio::select! {
                 proved = super::replacement_proof::prove(&connection, local, peer, &page, &root, retry_interval) => proved,
                 () = blocks.until_blocked(&peer) => None,
@@ -567,14 +586,7 @@ pub(super) fn schedule_incoming_peer(
             }
             _ => None,
         };
-        completed(
-            ConnectionOrigin::Inbound,
-            false,
-            authenticated,
-            &snapshot.registered,
-            &snapshot.recent_admissions,
-        )
-        .await
+        completed(ConnectionOrigin::Inbound, false, authenticated, &snapshot).await
     });
 }
 
@@ -616,14 +628,7 @@ pub(super) fn schedule_rendezvous_offers(
                 offer.address,
             )
             .await;
-            completed(
-                ConnectionOrigin::Outbound,
-                false,
-                authenticated,
-                &snapshot.registered,
-                &snapshot.recent_admissions,
-            )
-            .await
+            completed(ConnectionOrigin::Outbound, false, authenticated, &snapshot).await
         });
     }
 }

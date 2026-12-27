@@ -149,8 +149,7 @@ pub(super) fn spawn_dial(
             ConnectionOrigin::Outbound,
             claims_outbound_slot,
             authenticated,
-            &snapshot.registered,
-            &snapshot.recent_admissions,
+            &snapshot,
         )
         .await;
         SessionTaskResult {

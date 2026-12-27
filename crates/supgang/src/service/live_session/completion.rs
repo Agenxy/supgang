@@ -23,6 +23,17 @@ pub(in crate::service) fn finish_ready_sessions(
             let source = connection.remote_address();
             let peer = exchange.peer;
             let expires_at = exchange.authorization_expires_at;
+            // A candidate whose peer left in the middle of its proof would
+            // otherwise refuse this one until the proof times out.
+            if let Some(silent) = completed.silent_proof
+                && live
+                    .replacements
+                    .get(&peer)
+                    .is_some_and(|pending| pending.connection.stable_id() == silent)
+                && let Some(pending) = live.replacements.remove(&peer)
+            {
+                pending.connection.close(2_u8.into(), b"replacement went silent");
+            }
             live.finish_authenticated(
                 connection,
                 exchange,

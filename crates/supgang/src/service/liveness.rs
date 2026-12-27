@@ -58,6 +58,12 @@ pub async fn is_live(connection: &Connection) -> bool {
     false
 }
 
+/// The connection's ID if there is one and it no longer reaches its peer.
+pub(super) async fn silent(connection: Option<&Connection>) -> Option<usize> {
+    let connection = connection?;
+    (!is_live(connection).await).then(|| connection.stable_id())
+}
+
 /// Whether moving a session from `existing` to `offered` gives up a direct
 /// path for a relayed one, or a private one for the internet.
 pub(super) fn is_worse_path(existing: SocketAddr, offered: SocketAddr) -> bool {

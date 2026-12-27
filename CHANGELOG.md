@@ -35,6 +35,9 @@ All notable project changes are recorded here.
   other, the session in use could be ended before the other computer had switched, which cut tunnels
   and requests just started on it. It now ends only once the peer has proved the new one and had two
   seconds to switch, and a dial the peer has not answered is given up once a session exists.
+- Let a computer that moves twice in quick succession reconnect at once. When it left while its peer was
+  still settling on a new connection to it, the peer refused every connection from its next network for
+  about 15 seconds. A connection that no longer answers now gives way.
 - Pass on a gang name changed within a second of another change. The other members ignored the second
   announcement and kept the old name for up to five minutes.
 - Notice within about 15 seconds that a peer vanished while a tunnel was still finishing on a replaced

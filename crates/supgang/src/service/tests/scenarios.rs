@@ -284,6 +284,7 @@ mod lan_path_recovery;
 mod lan_path_triggers;
 mod moved;
 mod same_subnet;
+mod silent_proof;
 mod tunnel_markers;
 mod tunnel_setup;
 

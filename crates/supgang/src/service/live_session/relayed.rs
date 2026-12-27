@@ -90,13 +90,6 @@ fn schedule_relayed_peer(
             }
         };
         path.attempt_finished(target);
-        completed(
-            ConnectionOrigin::Outbound,
-            false,
-            authenticated,
-            &snapshot.registered,
-            &snapshot.recent_admissions,
-        )
-        .await
+        completed(ConnectionOrigin::Outbound, false, authenticated, &snapshot).await
     });
 }
