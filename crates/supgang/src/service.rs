@@ -418,7 +418,7 @@ async fn service_loop(
         silence.observe(&active);
         path_quality.observe(&active, now);
         history.observe(&active, unix_time()?);
-        unheard.observe_service((&active, directory, &known_networks), &update_context.blocks, now);
+        unheard.observe_service(&active, directory, &update_context.blocks, now);
         publish_gossip_if(
             directory_changed,
             &page_sender,

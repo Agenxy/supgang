@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{MAX_STEP, Member, UnheardWatch};
-use crate::{ids::NodeId, member_silence};
+use super::{MAX_STEP, Member, UnheardWatch, has_network};
+use crate::{ids::NodeId, member_silence, network::InterfaceNetwork};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -188,4 +188,31 @@ fn members_that_left_the_directory_are_forgotten_and_the_ledger_is_bounded() {
     assert_eq!(watch.ledger().members.len(), crate::state::MAX_HIVE_MEMBERS);
     watch.observe(start + Duration::from_secs(1), true, std::iter::once(member(QUIET)));
     assert_eq!(watch.ledger().members.len(), 1);
+}
+
+/// A Mac keeps loopback and link-local addresses with every network off, so
+/// they must not make an offline computer count its members as unheard.
+#[test]
+fn addresses_an_interface_gives_itself_are_no_network() -> Result<(), Error> {
+    let network = |address: &str, netmask: &str| -> Result<InterfaceNetwork, Error> {
+        Ok(InterfaceNetwork::new(address.parse()?, netmask.parse()?))
+    };
+    let offline = [
+        network("127.0.0.1", "255.0.0.0")?,
+        network("::1", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")?,
+        network("fe80::1", "ffff:ffff:ffff:ffff::")?,
+        network("169.254.7.9", "255.255.0.0")?,
+    ];
+    assert!(!has_network(&[]));
+    assert!(!has_network(&offline));
+    for (address, netmask) in [
+        ("192.168.1.20", "255.255.255.0"),
+        ("2001:db8::20", "ffff:ffff:ffff:ffff::"),
+        ("fd00::20", "ffff:ffff:ffff:ffff::"),
+    ] {
+        let mut online = offline.to_vec();
+        online.push(network(address, netmask)?);
+        assert!(has_network(&online), "{address} was not taken for a network");
+    }
+    Ok(())
 }

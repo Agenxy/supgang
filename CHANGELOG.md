@@ -7,9 +7,10 @@ All notable project changes are recorded here.
 - `peers`, `fleet`, `status`, `doctor` and the MCP `fleet` tool point out a member this computer
   has heard nothing from for longer than a limit: no authenticated session and no newer, unexpired
   record signed by that member. The running service counts only its own running time in which this
-  computer had a network address, so a computer that was stopped, asleep or just started does not
-  report everyone at once, and changing the clock changes no count. The text says how long nothing
-  was heard, never that a member is online or offline. The limit is twice the 6-hour record
+  computer had a network (loopback, link-local and tunnel addresses are none), so a computer that
+  was stopped, asleep, offline or just started does not report everyone at once, and changing the
+  clock changes no count. The text says how long nothing was heard, never that a member is online
+  or offline. The limit is twice the 6-hour record
   lifetime, 12 hours, unless `supgang config silence --after-hours N` (1 to 720) sets one for the
   fleet or, with `--member`, for one member; `--default` removes it. Members tagged `away` or
   `occasional`, blocked members and revoked members are never pointed out. JSON adds `silence` to

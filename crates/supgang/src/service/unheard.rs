@@ -6,25 +6,27 @@
 //! [`MAX_STEP`], so a loop that stalled, or a clock that kept counting through
 //! sleep, adds no more than that; the monotonic clocks Supgang runs on do not
 //! advance while the computer sleeps. Nothing is added while this computer has
-//! no network address but loopback, while the member is blocked here, or
-//! before the first turn: a service that just started, or came back after
-//! being stopped, resumes the saved counts without adding the time it was
-//! away. The time of day is used only to tell whether a newer record from the
+//! no network, while the member is blocked here, or before the first turn: a
+//! service that just started, or came back after being stopped, resumes the
+//! saved counts without adding the time it was away. Loopback, link-local and
+//! tunnel addresses are no network: a Mac keeps them with every network off.
+//! A bridge to local virtual machines still looks like one. The time of day is used only to tell whether a newer record from the
 //! member is still unexpired, so changing the clock changes no count.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
 use tokio::time::Instant;
 
-use super::{active::ActiveConnection, blocks::Blocks};
+use super::{AUTOMATIC_INTERFACE_REFRESH_SECONDS, active::ActiveConnection, blocks::Blocks};
 use crate::{
     ids::NodeId,
     member_silence::{self, Ledger, Unheard},
-    network::InterfaceNetwork,
+    network::{self, InterfaceNetwork},
     peer_directory::PeerDirectory,
     state::MAX_HIVE_MEMBERS,
 };
@@ -70,6 +72,8 @@ pub(super) struct UnheardWatch {
     state_directory: Option<PathBuf>,
     counts: BTreeMap<NodeId, Count>,
     last_turn: Option<Instant>,
+    /// Whether this computer had a network when last checked, and when.
+    network_check: Option<(Instant, bool)>,
     saved_at: Option<Instant>,
     changed: bool,
     /// A member was heard again after a count that was saved; say so soon.
@@ -111,14 +115,15 @@ impl UnheardWatch {
     /// One turn of the service loop: counts, then saves if it is time.
     pub(super) fn observe_service(
         &mut self,
-        (active, directory, networks): (&BTreeMap<NodeId, ActiveConnection>, &PeerDirectory, &[InterfaceNetwork]),
+        active: &BTreeMap<NodeId, ActiveConnection>,
+        directory: &PeerDirectory,
         blocks: &Blocks,
         now: Instant,
     ) {
         // Without a time of day no record counts as fresh; sessions still do.
         let unix = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
+            .map_or(u64::MAX, |since| since.as_secs());
         let members = directory
             .entries()
             .iter()
@@ -134,11 +139,25 @@ impl UnheardWatch {
                     blocked: blocks.contains(node),
                 }
             });
-        let networked = networks.iter().any(|network| !network.address().is_loopback());
+        let networked = self.networked(now);
         self.observe(now, networked, members);
         if self.save_due(now) {
             self.save(now);
         }
+    }
+
+    /// Whether this computer has a network, read again at the interval at
+    /// which the service looks for interface changes.
+    fn networked(&mut self, now: Instant) -> bool {
+        const RECHECK: Duration = Duration::from_secs(AUTOMATIC_INTERFACE_REFRESH_SECONDS);
+        if let Some((checked, networked)) = self.network_check
+            && now.saturating_duration_since(checked) < RECHECK
+        {
+            return networked;
+        }
+        let networked = network::automatic_interface_networks().is_ok_and(|networks| has_network(&networks));
+        self.network_check = Some((now, networked));
+        networked
     }
 
     /// Counts one turn. `networked` is whether this computer has an address
@@ -219,6 +238,15 @@ impl UnheardWatch {
                 .collect(),
         }
     }
+}
+
+/// Whether any of these addresses is one another computer could reach over a
+/// network: not loopback, and not link-local, which an interface gives itself.
+fn has_network(networks: &[InterfaceNetwork]) -> bool {
+    networks.iter().any(|network| match network.address().to_canonical() {
+        IpAddr::V4(address) => !address.is_loopback() && !address.is_link_local(),
+        IpAddr::V6(address) => !address.is_loopback() && !address.is_unicast_link_local(),
+    })
 }
 
 /// The service saves what it counted when it stops, however it stops.
