@@ -24,6 +24,7 @@ use crate::simnet::{Discard, Firewall6, IpFamily, Nat44, Network, SiteId, SiteSp
 use moved::{STALE_PATH_RETIREMENT, travel};
 
 const HOME_PUBLIC: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 9);
+const HOTEL_PUBLIC: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
 const HOME_PREFIX: Ipv6Addr = Ipv6Addr::new(0x2600, 1, 2, 3, 0, 0, 0, 0);
 const CELLULAR_PREFIX: Ipv6Addr = Ipv6Addr::new(0x2607, 4, 5, 6, 0, 0, 0, 0);
 const SOLIS: usize = 0;
@@ -226,7 +227,7 @@ fn home_site(gateway: HomeGateway) -> SiteSpec {
 fn hotel_site() -> SiteSpec {
     SiteSpec {
         v4: Some(V4Access::Translated {
-            public: Ipv4Addr::new(8, 8, 8, 8),
+            public: HOTEL_PUBLIC,
             lan: Ipv4Addr::new(10, 20, 0, 0),
             nat: Nat44::symmetric(),
         }),

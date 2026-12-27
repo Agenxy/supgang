@@ -447,6 +447,7 @@ fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
             (fallback_origin, super::Footing::default()),
             None,
             Some((existing_id.wrapping_add(1), true)),
+            None,
         )?;
         assert_eq!(
             active.get(&peer.node_id()).map(|active| active.stable_id()),
@@ -489,6 +490,7 @@ fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
                 (preferred_origin, super::Footing::default()),
                 None,
                 registered_old,
+                None,
             )?;
             let held = active.get(&peer.node_id()).ok_or("fallback dropped before proof")?;
             assert_eq!(held.stable_id(), existing_id);
@@ -523,6 +525,7 @@ fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
             (ConnectionOrigin::Outbound, super::Footing::default()),
             None,
             None,
+            None,
         )?;
         assert_eq!(
             active.get(&peer.node_id()).map(|active| active.stable_id()),
@@ -555,6 +558,7 @@ fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
             capacity,
             exchange(),
             (ConnectionOrigin::Outbound, super::Footing::default()),
+            None,
             None,
             None,
         )?;

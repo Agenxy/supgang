@@ -83,6 +83,8 @@ pub(super) struct UnheardWatch {
     /// A member was heard again after a count that was saved; say so soon.
     heard_again: bool,
     writer: Arc<Writer>,
+    /// The last write was to say that a member was heard again.
+    wrote_heard_again: bool,
     /// The write in progress beside the service loop, at most one.
     writing: Option<tokio::task::JoinHandle<()>>,
     writes: u64,
@@ -240,7 +242,10 @@ impl UnheardWatch {
         if self.is_writing() {
             return false;
         }
-        self.changed |= self.writer.failed.swap(false, Ordering::AcqRel);
+        if self.writer.failed.swap(false, Ordering::AcqRel) {
+            self.changed = true;
+            self.heard_again |= self.wrote_heard_again;
+        }
         let wait = if self.heard_again { PROMPT_SAVE } else { SAVE_INTERVAL };
         self.changed
             && self
@@ -257,7 +262,7 @@ impl UnheardWatch {
     fn save(&mut self, now: Instant) {
         self.saved_at = Some(now);
         self.changed = false;
-        self.heard_again = false;
+        self.wrote_heard_again = std::mem::take(&mut self.heard_again);
         let Some(state_directory) = self.state_directory.clone() else {
             return;
         };

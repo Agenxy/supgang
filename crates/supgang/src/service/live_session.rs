@@ -96,7 +96,7 @@ pub(super) struct SessionTaskResult {
     superseded: Option<super::liveness::Superseded>,
     /// A connection to the same peer that was still proving itself and no
     /// longer answers.
-    silent_proof: Option<usize>,
+    silent_proof: Option<super::liveness::Silent>,
 }
 
 /// One candidate per peer. The old connection stays active while this
@@ -216,6 +216,7 @@ impl LiveSessionState<'_> {
         (origin, footing): (ConnectionOrigin, Footing),
         superseded: Option<super::liveness::Superseded>,
         registered_old: Option<(usize, bool)>,
+        silent_proof: Option<super::liveness::Silent>,
     ) -> Result<(), ServiceError> {
         if let Some(reason) = self.refused(&exchange.peer) {
             connection.close(3_u8.into(), reason);
@@ -311,22 +312,24 @@ impl LiveSessionState<'_> {
         }
         let peer = exchange.peer;
         if let Some(pending) = self.replacements.get(&peer) {
-            if !crossed::beats_pending(
-                self.local_node,
-                peer,
-                (pending.connection.remote_address(), pending.origin),
-                (connection.remote_address(), origin),
-            ) || pending.old_id != old.id
+            // A candidate whose computer left can never be proved. It must not
+            // refuse that computer's next connection until the proof times out.
+            let gone = silent_proof.is_some_and(|silent| silent.still(&pending.connection));
+            if !gone
+                && (!crossed::beats_pending(
+                    self.local_node,
+                    peer,
+                    (pending.connection.remote_address(), pending.origin),
+                    (connection.remote_address(), origin),
+                ) || pending.old_id != old.id)
             {
                 connection.close(2_u8.into(), b"replacement already in progress");
                 return Ok(());
             }
-            // Prefer the same connection on both peers when
+            // Otherwise prefer the same connection on both peers when
             // simultaneous dials start proof on different paths.
             if let Some(fallback) = self.replacements.remove(&peer) {
-                fallback
-                    .connection
-                    .close(2_u8.into(), b"preferred replacement superseded fallback");
+                fallback.connection.close(2_u8.into(), b"candidate gave way to another");
             }
         }
         self.replacements.insert(
@@ -350,7 +353,7 @@ impl LiveSessionState<'_> {
         self.replacement_tasks.spawn(async move {
             #[cfg(test)]
             if held {
-                std::future::pending::<()>().await;
+                connection.closed().await;
             }
             let deferred = tokio::select! {
                 proved = super::replacement_proof::prove(&connection, local, peer, &page, &root, retry_interval) => proved,
