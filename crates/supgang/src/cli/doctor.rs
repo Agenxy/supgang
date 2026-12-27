@@ -74,6 +74,30 @@ pub(super) fn render_custody(custody: &CustodyOutput, out: &mut dyn std::io::Wri
     Ok(())
 }
 
+/// What a Linux computer's key hardware gives, and where it is weaker than a
+/// Mac's (ADR 0012).
+#[cfg(any(target_os = "linux", test))]
+fn vault_hardware_check(custody: &CustodyOutput) -> DoctorCheck {
+    let availability = custody
+        .capabilities
+        .iter()
+        .find(|capability| capability.kind == CustodyKind::Tpm2)
+        .map(|capability| capability.availability);
+    let (status, detail) = match availability {
+        Some(Availability::Ready) => (
+            "ok",
+            "the vault can use this computer's TPM 2.0, and secrets it returns are encrypted on the way; weaker than on a Mac: owner presence cannot be confirmed, so operations that need it are refused, and clearing the TPM destroys the keys".to_owned(),
+        ),
+        Some(Availability::Unavailable(reason)) => ("warning", format!("vault commands are refused: {reason}")),
+        Some(Availability::NotBuilt) | None => ("warning", "vault commands are refused on this platform".to_owned()),
+    };
+    DoctorCheck {
+        id: "vault-hardware",
+        status,
+        detail,
+    }
+}
+
 const fn kind_name(kind: CustodyKind) -> &'static str {
     match kind {
         CustodyKind::SecureEnclave => "Secure Enclave",
@@ -281,6 +305,9 @@ pub(super) fn run(
         }
         .to_owned(),
     });
+    let custody = CustodyOutput::current(identity_result.is_ok());
+    #[cfg(target_os = "linux")]
+    checks.push(vault_hardware_check(&custody));
     let failed = identity_result.is_err() || !state_ok || checks.iter().any(|check| check.status == "error");
     let result = DoctorOutput {
         schema: "supgang.doctor/v1",
@@ -290,7 +317,7 @@ pub(super) fn run(
         strict_mode: true,
         public_dependencies: 0,
         checks,
-        custody: CustodyOutput::current(identity_result.is_ok()),
+        custody,
         update_notice,
     };
     let rendered = if json {
@@ -373,7 +400,7 @@ fn platform_parity_check() -> DoctorCheck {
 }
 
 #[cfg(target_os = "linux")]
-const PLATFORM_PARITY: &str = "weaker on Linux than on macOS, with nothing to run that changes it: this release keeps no signing key in hardware here, so there is no encrypted vault and no agent signing; and Linux does not check who published the program when it starts, so compare its SHA-256 yourself before you install it";
+const PLATFORM_PARITY: &str = "weaker on Linux than on macOS, with nothing to run that changes it: no hardware here can confirm that you are present, so operations that need it are refused, and `vault-hardware` says whether this computer's TPM can hold the vault key; and Linux does not check who published the program when it starts, so compare its SHA-256 yourself before you install it";
 
 /// Warns about a limit file that is not what Supgang last wrote to it, as when
 /// an older copy was put back. Never an error: the owner may edit settings.
@@ -505,6 +532,25 @@ fn render_doctor_human(result: &DoctorOutput, output: &mut dyn Write) -> ExitCod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vault_hardware_states_what_is_weaker_and_how_to_get_access() {
+        let check = |availability| {
+            vault_hardware_check(&CustodyOutput {
+                provider: None,
+                capabilities: vec![CustodyCapability {
+                    kind: CustodyKind::Tpm2,
+                    availability,
+                }],
+            })
+        };
+        let ready = check(Availability::Ready);
+        assert_eq!(ready.status, "ok");
+        assert!(ready.detail.contains("owner presence cannot be confirmed"));
+        let denied = check(Availability::Unavailable(custody::UnavailableReason::TpmPermission));
+        assert_eq!(denied.status, "warning");
+        assert!(denied.detail.contains("/dev/tpmrm0") && denied.detail.contains("tss"));
+    }
 
     #[test]
     fn custody_json_is_additive_and_does_not_guess_at_an_unreadable_identity() -> Result<(), Box<dyn std::error::Error>>

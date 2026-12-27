@@ -37,14 +37,10 @@ fn capability_matrix_is_complete_ordered_and_honest_on_each_platform() {
         .iter()
         .find(|c| c.kind == CustodyKind::Tpm2)
         .map(|c| c.availability);
-    assert_eq!(
-        tpm,
-        Some(if cfg!(target_os = "linux") {
-            Availability::NotBuilt
-        } else {
-            Availability::Unavailable(UnavailableReason::WrongPlatform)
-        })
-    );
+    let foreign = Some(Availability::Unavailable(UnavailableReason::WrongPlatform));
+    // Tests never look at the machine's own TPM.
+    let missing = Some(Availability::Unavailable(UnavailableReason::TpmMissing));
+    assert_eq!(tpm, if cfg!(target_os = "linux") { missing } else { foreign });
 }
 
 #[test]

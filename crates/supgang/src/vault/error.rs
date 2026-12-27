@@ -1,5 +1,6 @@
 //! Public vault refusal types with no secret-bearing messages.
 
+use super::PlatformVaultKey;
 use crate::{artifact, device_key::custody::CustodyError, storage};
 use std::io;
 use thiserror::Error;
@@ -79,7 +80,7 @@ pub enum VaultError {
     #[error("the named vault entry is not an LMS root")]
     NotLmsKey,
     /// Older LMS roots remain readable but cannot sign without a per-root
-    /// Secure Enclave presence wrap created before the seed existed.
+    /// presence-gated wrap created before the seed existed.
     #[error("the LMS root lacks a presence-bound seed wrap and cannot sign; create a new root")]
     LmsPresenceRequired,
     /// The NC0 package header, size, or contents are invalid.
@@ -128,8 +129,22 @@ pub enum VaultError {
     #[error("another vault change is in progress; retry the command")]
     Busy,
     /// The enclave key is unusable here, for the stated reason.
-    #[error("the vault needs this Mac's Secure Enclave: {0}")]
+    #[error("the vault needs {hardware}: {0}", hardware = PlatformVaultKey::HARDWARE)]
     Enclave(#[from] CustodyError),
+    /// The vault file came from a computer with other key hardware.
+    #[error(
+        "this vault is sealed to {hardware} and cannot be used on {computer}; store the secrets again in a new vault here",
+        computer = PlatformVaultKey::COMPUTER
+    )]
+    SealedElsewhere {
+        /// The hardware that made the vault key.
+        hardware: &'static str,
+    },
+    /// No hardware here can confirm that the owner is present.
+    #[error(
+        "this needs the owner's presence, which Supgang can confirm only with Touch ID on a Mac; Linux has no equivalent yet, and a PIN does not count"
+    )]
+    PresenceUnavailable,
     /// The vault file is malformed, from another computer or tampered with.
     #[error("the vault file is invalid, belongs to another computer, or was altered")]
     Corrupt,

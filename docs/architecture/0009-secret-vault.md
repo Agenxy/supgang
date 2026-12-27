@@ -175,6 +175,19 @@ individual local programs.
    Callers without a stable signature, such as interpreters, keep only owner-scoped grants, and
    the grant says so.
 
+## Linux
+
+Added 27 December 2026. On Linux the vault key is a P-256 agreement key in the computer's TPM 2.0
+([ADR 0003](0003-hardware-held-keys-and-certified-subordinates.md#the-tpm-20-provider)). The file format, encryption, audit
+and commands are the same; only the custody kind in the file differs, and each platform refuses the
+other's file. There is still no file custody for a vault, on any platform.
+
+- Clearing the TPM makes the vault unreadable. Reads and additions then fail and leave the file as
+  it is. The way on is to move `vault.cbor` away and store the secrets again.
+- LMS roots (ADR 0010) need the owner's presence, which Linux cannot confirm, so they are refused.
+- Any process of the owner's user can use the vault, as on a Mac. So can other members of the
+  group that owns `/dev/tpmrm0`, but only with a copy of the vault file, which is owner-only.
+
 ## Consequences
 
 - `make install` now builds the helper and installs it beside `supgang`, signing it when

@@ -19,6 +19,7 @@ const CORE_PACKAGE: &str = "supgang-core";
 const KDF_KAT_TEST_TARGET: &str = "lms_kdf_kat";
 const KDF_KAT_SOURCE: &str = "crates/supgang-cli/tests/lms_kdf_kat.rs";
 const LMS_CEREMONY_VERIFY_TEST: &str = "cli_lms_verify::tests::ceremony_file_verifies_and_wrong_inputs_refuse";
+const SWTPM_TEST_FILTERS: [&str; 2] = ["device_key::tpm2::swtpm::", "vault::swtpm::"];
 const SCENARIO_TEST_FILTER: &str = "service::tests::scenarios::";
 
 /// Runs policy and Rust documentation checks for docs-only pull requests.
@@ -210,6 +211,40 @@ pub fn run_ci_package(root: &Path, output: &mut dyn Write, error: &mut dyn Write
     packaged_deps::verify_packaged_workspace(root, output, error)?;
     packaged_deps::check_rehearsal_graph(root, output, error)?;
     writeln!(output, "Supgang CI package verification passed.").map_err(|write_error| write_error.to_string())
+}
+
+/// Runs the TPM 2.0 tests against a software TPM. They are ignored everywhere
+/// else, and fail rather than skip when `swtpm` is missing.
+pub fn run_ci_tpm(root: &Path, output: &mut dyn Write, error: &mut dyn Write) -> Result<(), String> {
+    let scratch = test_scratch()?;
+    let test_env = scratch.as_deref().map_or_else(Vec::new, |dir| vec![("TMPDIR", dir)]);
+    for filter in SWTPM_TEST_FILTERS {
+        let matched = count_matching_core_tests(root, filter, &test_env)?;
+        if matched == 0 {
+            return Err(format!(
+                "software TPM test filter {filter:?} matched zero tests in {CORE_PACKAGE}; they exist only on Linux"
+            ));
+        }
+        writeln!(output, "Running {matched} software TPM tests for {filter}.")
+            .map_err(|write_error| write_error.to_string())?;
+        run_cargo_with_env(
+            root,
+            &[
+                "test",
+                "--locked",
+                "--package",
+                CORE_PACKAGE,
+                "--lib",
+                "--",
+                "--ignored",
+                filter,
+            ],
+            &test_env,
+            output,
+            error,
+        )?;
+    }
+    writeln!(output, "Supgang CI software TPM tests passed.").map_err(|write_error| write_error.to_string())
 }
 
 fn workspace_metadata(root: &Path) -> Result<Value, String> {

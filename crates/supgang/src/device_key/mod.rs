@@ -22,7 +22,7 @@ mod sealed;
 #[cfg(target_os = "macos")]
 pub mod secure_enclave;
 pub mod signature;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub mod tpm2;
 
 #[cfg(test)]

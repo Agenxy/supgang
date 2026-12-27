@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     cli::render_json,
     storage::{no_follow_flag, sync_directory},
-    vault::{self, ReleaseLog, SecureEnclave},
+    vault::{self, Enclave as _, PlatformVaultKey, ReleaseLog},
 };
 
 #[derive(Serialize)]
@@ -55,11 +55,12 @@ pub(super) fn keygen(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> Result<ExitCode, String> {
+    PlatformVaultKey.presence().map_err(|problem| problem.to_string())?;
     owner_terminal()?;
     let started = Instant::now();
     writeln!(error, "Generating NC0 LMS root {name}; computing 1,048,576 leaves.")
         .map_err(|_| "could not show key generation progress")?;
-    let identity = vault::lms_keygen(state_directory, &SecureEnclave, name, note, |done, total| {
+    let identity = vault::lms_keygen(state_directory, &PlatformVaultKey, name, note, |done, total| {
         if done % 65_536 == 0 || done == total {
             let _ = writeln!(error, "LMS tree: {done}/{total} leaves");
         }
@@ -81,7 +82,7 @@ pub(super) fn public_key(
     output: &mut dyn Write,
 ) -> Result<ExitCode, String> {
     let identity =
-        vault::lms_public_key(state_directory, &SecureEnclave, name).map_err(|problem| problem.to_string())?;
+        vault::lms_public_key(state_directory, &PlatformVaultKey, name).map_err(|problem| problem.to_string())?;
     show_public(name, &identity, json, output)
 }
 
@@ -126,6 +127,7 @@ pub(super) fn sign(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> Result<ExitCode, String> {
+    PlatformVaultKey.presence().map_err(|problem| problem.to_string())?;
     owner_terminal()?;
     if target.exists() {
         return Err("signed package output already exists".to_owned());
@@ -136,7 +138,7 @@ pub(super) fn sign(
         _ => return Err("choose exactly one release-log position".to_owned()),
     };
     let package = vault::lms_package(input).map_err(|problem| problem.to_string())?;
-    let preview = vault::lms_preview(state_directory, &SecureEnclave, name, release_log)
+    let preview = vault::lms_preview(state_directory, &PlatformVaultKey, name, release_log)
         .map_err(|problem| problem.to_string())?;
     let digest = hex::encode(package.digest());
     writeln!(
@@ -149,7 +151,7 @@ pub(super) fn sign(
     let started = Instant::now();
     let signed = vault::lms_sign(
         state_directory,
-        &SecureEnclave,
+        &PlatformVaultKey,
         name,
         &package,
         release_log,
@@ -261,6 +263,7 @@ pub(super) fn advance(
     output: &mut dyn Write,
     error: &mut dyn Write,
 ) -> Result<ExitCode, String> {
+    PlatformVaultKey.presence().map_err(|problem| problem.to_string())?;
     owner_terminal()?;
     writeln!(
         error,
@@ -268,7 +271,7 @@ pub(super) fn advance(
     )
     .map_err(|_| "could not show LMS advance preview")?;
     confirm(error, &format!("ADVANCE {to_q}"))?;
-    let identity = vault::lms_advance(state_directory, &SecureEnclave, name, to_q, after_q)
+    let identity = vault::lms_advance(state_directory, &PlatformVaultKey, name, to_q, after_q)
         .map_err(|problem| problem.to_string())?;
     if json {
         return Ok(render_json(
