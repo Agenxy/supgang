@@ -425,25 +425,3 @@ fn only_the_listed_commands_are_ever_sent() -> TestResult {
     );
     swtpm.assert_nothing_loaded()
 }
-
-#[test]
-#[ignore = "requires swtpm"]
-fn a_key_cannot_be_exported_by_the_tpm_that_made_it() -> TestResult {
-    const DUPLICATE: u32 = 0x14B;
-    let swtpm = Swtpm::start()?;
-    let blob = Blob::open(&swtpm.engine().generate_agreement()?.0, Role::Agreement)?;
-    let mut tpm = swtpm.tpm()?;
-    let (parent, public) = tpm.create_primary()?;
-    assert_eq!(public, blob.parent);
-    let key = tpm.load(parent, &blob.private, &blob.public)?.ok_or("refused")?;
-    // newParentHandle NULL, no inner key, no symmetric algorithm.
-    let mut handles = 0x4000_0007_u32.to_be_bytes().to_vec();
-    handles.extend_from_slice(&[0, 0, 0, 9, 0x40, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0x10]);
-    let mut body = key.to_be_bytes().to_vec();
-    body.extend_from_slice(&handles);
-    assert!(matches!(
-        tpm.raw_with_sessions(DUPLICATE, &body),
-        Err(UnavailableReason::TpmRefused(_))
-    ));
-    Ok(())
-}

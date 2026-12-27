@@ -375,8 +375,8 @@ fn named(reader: &mut Reader<'_>, public: &PublicArea) -> Result<(), Malformed> 
 
 #[cfg(test)]
 mod testing {
-    //! Raw commands only tests send.
-    use super::{TAG_SESSIONS, Tpm, UnavailableReason};
+    //! A question only tests ask.
+    use super::{Tpm, UnavailableReason};
 
     const CAPABILITY_HANDLES: u32 = 1;
 
@@ -385,11 +385,6 @@ mod testing {
         pub fn first_handle(&mut self, first: u32) -> Result<Option<Vec<u8>>, UnavailableReason> {
             let entry = self.capability(CAPABILITY_HANDLES, first, 4)?;
             Ok(entry.filter(|entry| entry.first().copied() == first.to_be_bytes().first().copied()))
-        }
-
-        /// A command with two handles, which no production command has.
-        pub fn raw_with_sessions(&mut self, code: u32, body: &[u8]) -> Result<(), UnavailableReason> {
-            self.command(code, TAG_SESSIONS, body).map(|_| ())
         }
     }
 }
