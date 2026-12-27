@@ -516,6 +516,9 @@ fn run_computer(
         ready.send(())?;
         let closing = endpoint.clone();
         tokio::select! {
+            // The service refuses unusable settings on its first poll. Asked to
+            // stop at once, this computer must still report that refusal.
+            biased;
             result = service_loop(endpoint, identity, control_listener, path, &mut local, &mut directory, config) => {
                 result.map_err(Error::from)
             }
