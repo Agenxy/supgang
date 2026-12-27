@@ -21,7 +21,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::sim_harness::{Computer, Error, connection, eventually, open_tunnel};
 use super::{
-    HomeGateway, Ipv6Policy, LAPTOP, QUALITY_MIGRATION, ROAMING, SOLIS, World, cellular_site, connection_history,
+    HomeGateway, Ipv6Policy, LAPTOP, QUALITY_MIGRATION, SOLIS, World, cellular_site, connection_history,
     paired_at_home, publish_forward,
 };
 use crate::simnet::IpFamily;
@@ -139,10 +139,9 @@ fn held_across_replacement(seed: u64, flow: Flow, reply: Vec<u8>) -> Result<Held
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
     world.network.move_host(laptop.host, Some(away))?;
-    eventually(ROAMING, || {
-        Ok(connection(laptop, solis.node)?.filter(SocketAddr::is_ipv6))
-    })?
-    .ok_or("the laptop did not establish the initial IPv6 session")?;
+    // The computers may have met at home over the same global address, so wait
+    // for a session from the new network, not one the move is about to end.
+    super::departed_home::wait_cellular_ipv6(&world)?;
     let mut held = open_tunnel(laptop, solis.node, "ssh")?;
     held.write_all(b"held")?;
     world.network.set_family_loss_permille(away, IpFamily::V4, 0)?;
