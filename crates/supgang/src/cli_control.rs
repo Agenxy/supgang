@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod gang_names;
+mod row_lines;
 mod status;
 
 pub use gang_names::{gang_name_remove, gang_name_set, gang_names};
@@ -263,6 +264,7 @@ pub fn fleet_snapshot(state_directory: &Path) -> Result<(cli_peer::PeersOutput, 
         Err(control_error) => return Err(control_error.into()),
     };
     cli_peer::apply_tags(state_directory, &mut result).map_err(CommandError::local_state)?;
+    crate::member_silence::apply(state_directory, &mut result);
     let book = cli_peer::gang_name_book(state_directory).map_err(CommandError::local_state)?;
     cli_peer::apply_gang_names(&book, &mut result);
     Ok((result, book))
@@ -441,17 +443,8 @@ fn render_computer(
         }
     }
     *hidden = hidden.saturating_add(computer.addresses.len().saturating_sub(shown.len()));
-    render_services(computer, output)?;
+    row_lines::render_services_and_silence(computer, output)?;
     writeln!(output)
-}
-
-/// One line per advertised service: what the computer says it runs and
-/// where, never whether it answers.
-fn render_services(computer: &cli_peer::PeerRow, output: &mut dyn Write) -> std::io::Result<()> {
-    for service in &computer.services {
-        writeln!(output, "  {:<6} {} on port {}", "runs", service.name, service.port)?;
-    }
-    Ok(())
 }
 
 fn peer_status_label(computer: &cli_peer::PeerRow) -> &str {
@@ -514,7 +507,7 @@ fn render_all_addresses(computer: &cli_peer::PeerRow, output: &mut dyn Write) ->
             }
         )?;
     }
-    render_services(computer, output)?;
+    row_lines::render_services_and_silence(computer, output)?;
     writeln!(output)
 }
 

@@ -57,6 +57,7 @@ mod silence;
 #[cfg(test)]
 mod test_controls;
 mod tunnel;
+mod unheard;
 mod update_delivery;
 
 use active::ActiveConnection;
@@ -87,7 +88,6 @@ use peer_actor::{PeerActorRegistry, PeerUpdateContext, reap_ready_tasks, registe
 use retry_schedule::should_attempt_peer;
 use retry_schedule::{aligned_retry_delay, next_service_wait, retry_epoch};
 use update_delivery::UpdateDeliveryQueue;
-
 /// Full-handshake deadline for one address candidate.
 pub const CONNECT_TIMEOUT_SECONDS: u64 = 4;
 /// Mutual-authentication and one-page reconciliation deadline.
@@ -114,7 +114,6 @@ pub const MAX_PENDING_OUTBOUND_SESSIONS: usize = 8;
 pub const CANDIDATE_RACE_DELAY_MILLIS: u64 = 125;
 /// Interval for detecting automatic local interface changes without polling a public service.
 pub const AUTOMATIC_INTERFACE_REFRESH_SECONDS: u64 = 5;
-
 /// Explicit service network policy. Nothing is discovered through a public dependency.
 #[derive(Clone, Debug)]
 pub struct ServiceConfig {
@@ -348,6 +347,7 @@ async fn service_loop(
     let mut silence = silence::SilenceWatch::default();
     let mut path_quality = path_quality::PathQualityWatch::default();
     let mut history = history::ConnectionHistory::default();
+    let mut unheard = unheard::UnheardWatch::load(state_directory);
     let mut release_log = crate::release::ReleaseNoticeLog::new();
     let (control_publisher, control_snapshots) = local_control::ControlPublisher::new();
     let (control_forward, mut forwarded_control) = tokio::sync::mpsc::channel(local_control::CONTROL_FORWARD_QUEUE);
@@ -416,6 +416,7 @@ async fn service_loop(
         silence.observe(active.iter());
         path_quality.observe(&active, now);
         history.observe(&active, unix_time()?);
+        unheard.observe_service(&active, directory, &update_context.blocks, now);
         publish_gossip_if(
             directory_changed,
             &page_sender,
@@ -569,7 +570,6 @@ async fn service_loop(
             next_dial = tokio::time::Instant::now()
                 + aligned_retry_delay(hive_id, system_time_since_epoch()?, config.retry_interval);
         }
-
         #[cfg(test)]
         test_controls::record_recovery(&active, &replacements, &path_quality, outbound.round_in_flight(), now);
         let wait = silence.bound_wait(draining.bound_wait(next_service_wait(

@@ -605,6 +605,21 @@ pub enum ConfigCommand {
         #[arg(long)]
         forget_lost_limits: bool,
     },
+    /// Show or change how long a member may go unheard before `peers`,
+    /// `status` and `doctor` point it out. Only time this computer's service
+    /// ran counts; members tagged away or occasional are never pointed out.
+    #[command(group(clap::ArgGroup::new("limit")))]
+    Silence {
+        /// Hours, from 1 through 720; the default is 12.
+        #[arg(long, value_name = "HOURS", group = "limit", value_parser = clap::value_parser!(u16).range(1..=720))]
+        after_hours: Option<u16>,
+        /// Return the limit to the default, or a member's to the fleet's.
+        #[arg(long, group = "limit")]
+        default: bool,
+        /// Change only this member's limit: a name, tag, fingerprint or node ID.
+        #[arg(long, value_name = "MEMBER", requires = "limit")]
+        member: Option<String>,
+    },
 }
 
 fn parse_on_off(value: &str) -> Result<bool, String> {
