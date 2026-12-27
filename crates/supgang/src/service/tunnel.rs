@@ -236,6 +236,9 @@ pub(super) struct IncomingSession {
     pub(super) authorization: SessionAuthorization,
     /// Taken from the session's authentication, never from stream bytes.
     pub(super) caller: CallerIdentity,
+    /// The session's connection, watched for acknowledgements while a
+    /// finished tunnel waits for its last bytes to arrive.
+    pub(super) connection: quinn::Connection,
 }
 
 pub(super) fn dispatch_incoming(
@@ -333,15 +336,20 @@ impl LocalStream {
         }
     }
 
-    async fn relay(&mut self, send: &mut SendStream, receive: &mut RecvStream, idle: Duration) -> std::io::Result<()> {
+    async fn relay(
+        &mut self,
+        streams: (&mut SendStream, &mut RecvStream),
+        connection: &quinn::Connection,
+        idle: Duration,
+    ) -> std::io::Result<()> {
         match &mut self.kind {
             LocalKind::Tcp(stream) => {
                 let (read, write) = stream.split();
-                relay::bridge(read, (write, false), send, receive, idle).await
+                relay::bridge(read, (write, false), streams, connection, idle).await
             }
             LocalKind::Unix(stream) => {
                 let (read, write) = stream.split();
-                relay::bridge(read, (write, false), send, receive, idle).await
+                relay::bridge(read, (write, false), streams, connection, idle).await
             }
         }
     }
@@ -384,7 +392,11 @@ async fn incoming(
     _admission: Permits,
     mut attempt: Attempt,
 ) {
-    let IncomingSession { authorization, caller } = session;
+    let IncomingSession {
+        authorization,
+        caller,
+        connection,
+    } = session;
     let mut grants = runtime.grants.subscribe();
     let setup = async {
         if !authorization.is_current(unix_time().map_err(|_| Outcome::Failed)?) {
@@ -434,7 +446,7 @@ async fn incoming(
         Ok(Err(outcome)) => return attempt.refuse(outcome),
         Err(_) => return,
     };
-    let _open = attempt.open();
+    let mut open = attempt.open();
     let idle = Duration::from_secs(runtime.policy.borrow().idle_seconds);
     let mut local = local;
     let mut send = relay::Resetting::new(send);
@@ -451,11 +463,12 @@ async fn incoming(
         biased;
         () = authorization.wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => false,
         () = cancellation => false,
-        result = local.relay(send.stream(), &mut receive, idle) => result.is_ok(),
+        result = local.relay((send.stream(), &mut receive), &connection, idle) => result.is_ok(),
     };
     if clean {
         send.ended_cleanly();
         local.ended_cleanly();
+        open.ended_cleanly();
     }
 }
 
@@ -544,15 +557,16 @@ pub(super) async fn outgoing(
     {
         return;
     }
-    let _open = attempt.open();
+    let mut open = attempt.open();
     let idle = Duration::from_secs(runtime.policy.borrow().idle_seconds);
     let (mut send, mut receive) = (relay::Resetting::new(send), receive);
     let (read, write) = local.split();
     let clean = tokio::select! {
-        result = relay::bridge(read, (write, framed), send.stream(), &mut receive, idle) => result.is_ok(),
+        result = relay::bridge(read, (write, framed), (send.stream(), &mut receive), active.connection(), idle) => result.is_ok(),
         () = active.authorization().wait_until_invalid(unix_time().unwrap_or(u64::MAX)) => false,
     };
     if clean {
         send.ended_cleanly();
+        open.ended_cleanly();
     }
 }

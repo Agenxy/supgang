@@ -195,19 +195,19 @@ impl Intake {
     pub(super) fn closed(
         &mut self,
         clock: (Instant, u64),
-        what: &Occurrence,
+        (what, outcome): (&Occurrence, Outcome),
         tunnel: Option<u64>,
         duration_seconds: u64,
     ) {
         if tunnel.is_some() {
-            let mut entry = what.entry(clock.1, Event::Closed, Outcome::Closed);
+            let mut entry = what.entry(clock.1, Event::Closed, outcome);
             entry.tunnel = tunnel;
             entry.duration_seconds = Some(duration_seconds);
             self.push(entry);
             return;
         }
         if let Some(peer) = self.peer((what.peer, what.direction), clock.0) {
-            let kind = peer.bounded(what.kind(Outcome::Closed));
+            let kind = peer.bounded(what.kind(outcome));
             peer.count(kind, clock, 1, Some(duration_seconds));
         }
     }

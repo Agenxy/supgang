@@ -76,7 +76,8 @@ fn both_ends_record_what_opened_what_was_refused_and_who_was_blocked() -> Result
 
     let expected = [
         (Direction::Inbound, Scope::Tunnel, Outcome::Opened),
-        (Direction::Inbound, Scope::Tunnel, Outcome::Closed),
+        // The block cut the tunnel short, and the record says so.
+        (Direction::Inbound, Scope::Tunnel, Outcome::Failed),
         (Direction::Inbound, Scope::Tunnel, Outcome::NotExposed),
         (Direction::Inbound, Scope::Tunnel, Outcome::UpstreamUnavailable),
         (Direction::Outbound, Scope::Tunnel, Outcome::Blocked),
@@ -96,7 +97,7 @@ fn both_ends_record_what_opened_what_was_refused_and_who_was_blocked() -> Result
         let outbound = |outcome| count(&records, owner, Direction::Outbound, Scope::Tunnel, outcome) > 0;
         Ok([
             Outcome::Opened,
-            Outcome::Closed,
+            Outcome::Failed,
             Outcome::NotExposed,
             Outcome::UpstreamUnavailable,
         ]
