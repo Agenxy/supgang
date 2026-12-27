@@ -214,7 +214,14 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<ConfigCommand>,
     },
-    /// Keep tokens sealed to this Mac's Secure Enclave for your agents and tools.
+    #[cfg_attr(
+        target_os = "macos",
+        doc = "Keep tokens sealed to this Mac's Secure Enclave for your agents and tools."
+    )]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        doc = "Keep tokens sealed to this computer's TPM 2.0 for your agents and tools."
+    )]
     Vault {
         #[command(subcommand)]
         command: VaultCommand,

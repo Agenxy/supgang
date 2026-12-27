@@ -376,7 +376,8 @@ fn reseal_next_q(document: &mut Document, index: usize, state: &LmsState, next_q
 /// Generate an H20/W1 root using streaming treehash, then seal SEED and I.
 ///
 /// # Errors
-/// Refuses invalid names, collisions, unavailable custody and storage errors.
+/// Refuses a platform without owner presence, invalid names, collisions,
+/// unavailable custody and storage errors.
 pub fn keygen(
     state_directory: &Path,
     enclave: &dyn Enclave,
@@ -384,6 +385,7 @@ pub fn keygen(
     note: &str,
     progress: impl FnMut(u32, u32),
 ) -> Result<LmsPublic, VaultError> {
+    enclave.presence()?;
     validate_name(name)?;
     validate_note(note)?;
     let (directory, _lock) = Lock::acquire(state_directory)?;
@@ -540,6 +542,7 @@ pub fn preview(
     name: &str,
     log: ReleaseLog,
 ) -> Result<SignPreview, VaultError> {
+    enclave.presence()?;
     validate_name(name)?;
     let directory = validate_directory(state_directory)?;
     let document = load(&directory)?.ok_or_else(|| VaultError::NotFound(name.to_owned()))?;
@@ -573,6 +576,7 @@ pub fn sign(
     expected_q: u32,
     progress: impl FnMut(u32, u32),
 ) -> Result<LmsSigned, VaultError> {
+    enclave.presence()?;
     validate_name(name)?;
     let (directory, _lock) = Lock::acquire(state_directory)?;
     append_audit(&directory, "lms-sign", name, None).map_err(|_| VaultError::Audit)?;
@@ -652,6 +656,7 @@ pub fn advance(
     target: u32,
     after_q: u32,
 ) -> Result<LmsPublic, VaultError> {
+    enclave.presence()?;
     validate_name(name)?;
     let (directory, _lock) = Lock::acquire(state_directory)?;
     let mut document = load(&directory)?.ok_or_else(|| VaultError::NotFound(name.to_owned()))?;

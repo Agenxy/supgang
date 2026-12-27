@@ -491,7 +491,9 @@ accept trait objects; neither consumer knows a platform API.
 
 `capabilities()` always lists Secure Enclave, TPM 2.0, security key and file,
 once each, in that order. On Linux, Secure Enclave is `WrongPlatform`, TPM 2.0
-is `NotBuilt`, security key is `NotBuilt`, and file is ready. On macOS TPM 2.0
+is ready or names why not (`NotBuilt` until 27 December 2026, see
+[the TPM provider](#the-tpm-20-provider)), security key is `NotBuilt`, and file
+is ready. On macOS TPM 2.0
 is `WrongPlatform`; the enclave probe distinguishes no hardware from a missing
 helper or a native refusal. `NotBuilt` is a first-class visible answer.
 Owner cancellation, timeout, malformed helper output and concurrent helper
@@ -558,13 +560,7 @@ attestation. A device cannot prove to anyone else where its key lives.
 Replacing a helper with owner-run software illustrates that limit; a peer
 cannot infer hardware residence from a signature or a probe string.
 
-The declared Linux provider is `device_key/tpm2.rs`. Implementing it needs
-`tss-esapi` (absent from the offline cache), the native TSS stack, a reviewed
-owner-access policy for `/dev/tpmrm0`, primary-key parameters plus a wrapped
-child inside `SealedKey::bytes`, and an explicit TPM PIN/presence policy.
-Adding provider operations changes that one source file and no interface;
-dependency and native packaging declarations will of course also be needed.
-There is no Linux hardware claim before real-host validation.
+The Linux provider is `device_key/tpm2.rs`. This package only declared it.
 
 This package supplies the custody primitive, not the completed signer policy
 above. The digest-signing helper does not validate an authority manifest,
@@ -578,6 +574,52 @@ invalid live identity reports a null provider, not an assumed fallback.
 No migration, FROST share sealing, TPM or security-key implementation,
 platform attestation, iOS membership, or whole-machine rollback protection
 is supplied by package 8.
+
+## The TPM 2.0 provider
+
+Added 27 December 2026. It has been tested against a software TPM (`swtpm`)
+only, not yet on a real one.
+
+**No TSS.** The plan was `tss-esapi` and the native TSS stack. Supgang needs
+eight commands, so it encodes them itself and the release stays one binary
+with no native library, no new dependency and no `unsafe`: GetCapability,
+CreatePrimary, Create, Load, Sign, ECDH_ZGen, StartAuthSession and FlushContext.
+It sends no others. It never writes TPM storage, clears the TPM, or changes its
+passwords. It opens `/dev/tpmrm0`, the kernel's resource manager, and nothing
+else; no setting or environment variable redirects it.
+
+**Keys.** The parent is the TCG storage primary (ECC P-256, AES-128-CFB, owner
+hierarchy, empty authorization, all-zero unique field). The TPM derives the same
+parent from its seed each time, so nothing is stored in it. Each key is a P-256
+child, for signing or for key agreement and never both, that is `fixedTPM` and
+`fixedParent`, so the TPM refuses to duplicate it. `SealedKey::bytes` is
+canonical CBOR `[1, use, parent public, key public, wrapped private]`. Every
+public area must equal the template byte for byte apart from its point.
+
+**Loss.** Clearing the TPM changes the seed. The derived parent then differs from
+the recorded one, and Supgang says that the TPM was cleared or replaced. A
+record altered on disk under an unchanged TPM is reported as invalid instead.
+The vault checks the key before it seals anything more to it.
+
+**Traffic.** A discrete TPM sits on a bus that can be read with a probe. The
+agreed secret is the one answer worth reading, so that command runs in a session
+salted to the parent key, which encrypts and authenticates the answer. The
+parent key is the one in the record, so a device put on the bus later cannot
+stand in for the TPM. One put there before the key was made could. Signatures
+are public and are verified before use.
+
+**Presence.** A TPM cannot tell whether the owner is there. `Required` is refused
+before the TPM is touched, and a PIN is not accepted in its place.
+
+**Bounds.** Messages are at most 4096 bytes, eight tries when the TPM asks to be
+asked again, one operation at a time per process, and a time limit for each
+operation. A kernel driver can block past any limit, so each operation runs on
+its own thread: the caller is answered in time, and the next one is refused as
+busy until the first has returned. Every handle is flushed, also after an error;
+the resource manager drops the rest when the device is closed.
+
+**Access.** Distributions give the device to a group, commonly `tss`. Supgang
+names the fix and never changes the device's permissions.
 
 ## Review
 

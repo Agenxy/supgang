@@ -604,10 +604,67 @@ fn the_audit_log_stays_bounded_and_keeps_the_newest_lines() -> Result<(), Box<dy
 #[ignore = "requires the sibling Swift helper and a real Secure Enclave"]
 fn real_enclave_round_trips() -> Result<(), Box<dyn std::error::Error>> {
     let (_temporary, path) = state_directory()?;
-    add(&path, &super::SecureEnclave, "token", "", b"enclave value", false)?;
+    add(&path, &super::PlatformVaultKey, "token", "", b"enclave value", false)?;
     assert_eq!(
-        reveal(&path, &super::SecureEnclave, "token", None)?.as_slice(),
+        reveal(&path, &super::PlatformVaultKey, "token", None)?.as_slice(),
         b"enclave value"
     );
     Ok(())
+}
+
+#[test]
+fn a_vault_from_the_other_platform_is_refused_by_name() -> Result<(), Box<dyn std::error::Error>> {
+    use super::enclave::require_platform;
+    let (mac, linux) = (CustodyKind::SecureEnclave, CustodyKind::Tpm2);
+    for (kind, platform, hardware) in [
+        (linux, Some(mac), "a Linux computer's TPM"),
+        (mac, Some(linux), "a Mac's Secure Enclave"),
+        (mac, None, "a Mac's Secure Enclave"),
+        (linux, None, "a Linux computer's TPM"),
+    ] {
+        let refusal = require_platform(kind, platform).err().ok_or("accepted")?;
+        assert!(refusal.to_string().contains(hardware), "{refusal}");
+    }
+    require_platform(mac, Some(mac))?;
+    require_platform(linux, Some(linux))?;
+
+    // Every way into the file, on this platform, for the other one's vault.
+    let (_temporary, path) = state_directory()?;
+    add(&path, &Software, "token", "", b"value", false)?;
+    let file = path.join(VAULT_FILE_NAME);
+    let mut document = decode(&fs::read(&file)?)?;
+    document.key = SealedKey {
+        kind: if cfg!(target_os = "linux") { mac } else { linux },
+        bytes: vec![1; 32],
+    };
+    save(&path, &document)?;
+    let before = fs::read(&file)?;
+    let elsewhere = |result: Result<(), VaultError>| matches!(result, Err(VaultError::SealedElsewhere { .. }));
+    assert!(elsewhere(list(&path).map(|_| ())));
+    assert!(elsewhere(
+        add(&path, &Software, "more", "", b"value", false).map(|_| ())
+    ));
+    assert!(elsewhere(reveal(&path, &Software, "token", None).map(|_| ())));
+    assert!(elsewhere(keygen(&path, &Software, "key", "").map(|_| ())));
+    assert!(elsewhere(remove(&path, "token")));
+    assert_eq!(fs::read(&file)?, before);
+    Ok(())
+}
+
+#[test]
+fn messages_name_this_platforms_hardware_only() {
+    let refusal = VaultError::from(crate::device_key::custody::CustodyError::KindMismatch).to_string();
+    assert_eq!(refusal.contains("Mac"), cfg!(target_os = "macos"), "{refusal}");
+    assert_eq!(refusal.contains("TPM"), cfg!(target_os = "linux"), "{refusal}");
+}
+
+#[test]
+fn reservation_records_are_never_kept_under_a_key_without_owner_presence() {
+    for kind in [CustodyKind::Tpm2, CustodyKind::SecurityKey] {
+        let key = SealedKey { kind, bytes: vec![1] };
+        assert!(matches!(
+            super::backup::exclude(std::path::Path::new("/missing"), &key),
+            Err(VaultError::PresenceUnavailable)
+        ));
+    }
 }

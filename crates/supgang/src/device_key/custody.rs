@@ -15,7 +15,7 @@ pub use super::{file::FileProvider, sealed::SealedKey};
 pub enum CustodyKind {
     /// Apple's Secure Enclave, through the optional native helper.
     SecureEnclave,
-    /// A TPM 2.0 primary key and wrapped child.
+    /// A Linux computer's TPM 2.0: a key wrapped by a recreated parent.
     Tpm2,
     /// An external security key; no implementation is built yet.
     SecurityKey,
@@ -57,6 +57,38 @@ pub enum UnavailableReason {
     /// One helper operation is already running; no queue is formed.
     #[error("a custody helper operation is already running")]
     HelperBusy,
+    /// No TPM resource manager device exists.
+    #[error("this computer has no TPM 2.0 device (/dev/tpmrm0); if it has a TPM, turn it on in the firmware settings")]
+    TpmMissing,
+    /// A TPM 1.2, or one without an algorithm the keys need.
+    #[error("this computer's TPM is version 1.2, or lacks P-256 or another algorithm that Supgang needs")]
+    TpmUnsupported,
+    /// The device exists but this account may not open it.
+    #[error(
+        "this account may not use the TPM; add it to the group that owns /dev/tpmrm0 (commonly tss: sudo usermod -aG tss \"$USER\"), then sign out completely and sign in again"
+    )]
+    TpmPermission,
+    /// The storage hierarchy needs an authorization Supgang neither has nor sets.
+    #[error("the TPM's owner hierarchy has a password or is turned off, and Supgang does not change that")]
+    TpmOwnerAuth,
+    /// The parent key did not come back: cleared, replaced or another computer.
+    #[error("the TPM was cleared or replaced, or this key was made on another computer; the key cannot be used again")]
+    TpmChanged,
+    /// The TPM refused a command, with its numeric response code only.
+    #[error("the TPM refused the operation (response code {0:#x})")]
+    TpmRefused(u32),
+    /// The operating system refused the TPM device, with its error number only.
+    #[error("the TPM device could not be used (system error {0})")]
+    TpmDevice(i32),
+    /// The operation did not finish inside its time limit.
+    #[error("the TPM did not answer in time")]
+    TpmTimedOut,
+    /// A response was malformed or failed its authentication.
+    #[error("the TPM returned an invalid or altered response")]
+    TpmProtocol,
+    /// Another operation kept the TPM for the whole time limit.
+    #[error("the TPM is busy; try again")]
+    TpmBusy,
 }
 
 /// Whether a provider can be used in this build on this machine.

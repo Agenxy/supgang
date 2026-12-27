@@ -42,6 +42,18 @@ All notable project changes are recorded here.
   announcement and kept the old name for up to five minutes.
 - Notice within about 15 seconds that a peer vanished while a tunnel was still finishing on a replaced
   session. It took 45. An update notice no longer disappears briefly while a session is replaced.
+- `supgang vault`, `sign`, `vault keygen` and `ssh-agent` now work on Linux, with the vault key in
+  the computer's TPM 2.0 (part of #131). Supgang talks to the kernel's `/dev/tpmrm0` itself, with
+  no new dependency and no native library. The key cannot leave the TPM, and there is no fallback
+  to a file. What the TPM returns while a secret is read is encrypted between the TPM and Supgang.
+  Messages tell apart no TPM, a TPM 1.2 or one without P-256, no permission to use it (with the
+  group to join), a TPM with an owner password, and a TPM that was cleared or replaced. Supgang
+  never clears the TPM, writes to its storage or changes its passwords.
+  Weaker than on a Mac: no hardware can confirm that the owner is present, so the LMS roots are
+  refused on Linux, and `supgang doctor` says so in a new `vault-hardware` check. A vault file
+  copied from a Mac is refused on Linux, and the reverse, with a message that says which hardware
+  sealed it. `--from-keychain` stays on macOS. Nothing changes on a Mac.
+  **So far this was tested only on a software TPM 2.0**, in CI, not yet on a physical chip.
 - `peers`, `fleet`, `status`, `doctor` and the MCP `fleet` tool point out a member this computer
   has heard nothing from for longer than a limit: no authenticated session and no newer, unexpired
   record signed by that member. The running service counts only its own running time in which this
