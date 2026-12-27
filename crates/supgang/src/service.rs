@@ -295,7 +295,7 @@ async fn service_loop(
     let mut active = BTreeMap::<NodeId, ActiveConnection>::new();
     let mut draining = draining::DrainingConnections::default();
     let mut replacements = BTreeMap::<NodeId, PendingReplacement>::new();
-    let mut replacement_tasks = tokio::task::JoinSet::<ReplacementResult>::new();
+    let mut replacement_tasks = live_session::Finishing::<ReplacementResult>::default();
     let mut noncanonical_outbound = BTreeSet::<NodeId>::new();
     let mut rendezvous_intents = rendezvous::RendezvousIntents::new();
     let mut sync_mutation_budget = local_control::SyncMutationBudget::new();
@@ -582,7 +582,11 @@ async fn service_loop(
         // reader sees; connections superseded this turn close only after it.
         let activity = poll_control_or_incoming(
             &mut forwarded_control,
-            relay_path::accept_any(&endpoint, Some(&relay_path)),
+            live_session::incoming_or_finished(
+                relay_path::accept_any(&endpoint, Some(&relay_path)),
+                [&mut outbound_tasks, &mut inbound_tasks, &mut priority_inbound_tasks],
+                &mut replacement_tasks,
+            ),
             wait,
             local_state,
             directory,

@@ -10,9 +10,9 @@
 
 use std::{collections::HashMap, net::IpAddr};
 
-use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
+use tokio::task::{AbortHandle, Id, JoinError};
 
-use super::{OutboundDials, SessionTaskResult};
+use super::{OutboundDials, SessionTaskResult, finishing::Finishing};
 use crate::{ids::NodeId, network::InterfaceNetwork};
 
 /// The networks this computer was on when an attempt began.
@@ -59,7 +59,7 @@ struct Attempt {
 /// One pool of session attempts. The callers bound its length.
 #[derive(Default)]
 pub(in crate::service) struct SessionTasks {
-    tasks: JoinSet<SessionTaskResult>,
+    tasks: Finishing<SessionTaskResult>,
     /// Every attempt still wanted. A task missing here was ended as obsolete,
     /// and its result is discarded.
     wanted: HashMap<Id, Attempt>,
@@ -83,12 +83,17 @@ impl SessionTasks {
     /// The next finished attempt that is still wanted, with its footing.
     pub(super) fn try_join_next(&mut self) -> Option<Result<(Footing, SessionTaskResult), JoinError>> {
         loop {
-            let joined = self.tasks.try_join_next_with_id()?;
+            let joined = self.tasks.try_join_next()?;
             let id = joined.as_ref().map_or_else(JoinError::id, |(id, _)| *id);
             if let Some(attempt) = self.wanted.remove(&id) {
                 return Some(joined.map(|(_, result)| (attempt.footing, result)));
             }
         }
+    }
+
+    /// Waits until an attempt has finished, without taking its result.
+    pub(super) async fn finished(&mut self) {
+        self.tasks.finished().await;
     }
 
     /// Ends every attempt that does not hold on `networks`, and records the
@@ -160,7 +165,7 @@ mod tests {
             assert!(dials.dialing(&kept));
             assert!(!dials.dialing(&ended) && !dials.round_in_flight());
             // The ended task's cancellation is not reported as a failure.
-            while tasks.tasks.len() > 1 {
+            while tasks.tasks.unfinished() > 1 {
                 tokio::task::yield_now().await;
                 assert!(tasks.try_join_next().is_none());
             }

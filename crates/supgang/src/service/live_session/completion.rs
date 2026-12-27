@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{LiveSessionState, OutboundDials, PendingReplacement, ReplacementResult, SessionTasks};
+use super::{Finishing, LiveSessionState, OutboundDials, PendingReplacement, ReplacementResult, SessionTasks};
 use crate::service::{
     ConnectionOrigin, ServiceError, active::SessionAuthorization, admission::InboundAdmission, unix_time,
 };
@@ -44,7 +44,7 @@ pub(in crate::service) fn finish_ready_sessions(
 
 pub(in crate::service) fn finish_ready_replacements(live: &mut LiveSessionState<'_>) -> Result<(), ServiceError> {
     while let Some(joined) = live.replacement_tasks.try_join_next() {
-        let result = joined?;
+        let (_, result) = joined?;
         let peer = result.exchange.peer;
         let id = result.connection.stable_id();
         let current = live
@@ -82,7 +82,7 @@ pub(in crate::service) fn finish_ready_replacements(live: &mut LiveSessionState<
 
 pub(in crate::service) async fn cancel_pending_replacements(
     replacements: &mut BTreeMap<NodeId, PendingReplacement>,
-    tasks: &mut tokio::task::JoinSet<ReplacementResult>,
+    tasks: &mut Finishing<ReplacementResult>,
     reason: &'static [u8],
 ) {
     tasks.shutdown().await;

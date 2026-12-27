@@ -28,6 +28,7 @@ use super::make_local_contact;
 mod completion;
 mod dials;
 mod direct;
+mod finishing;
 mod owed;
 pub(super) mod path_class;
 mod recovery;
@@ -37,6 +38,7 @@ pub(super) use completion::{
     cancel_departed_replacements, cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions,
 };
 pub(super) use dials::OutboundDials;
+pub(super) use finishing::{Finishing, incoming_or_finished};
 pub(super) use owed::schedule_owed_peers;
 #[cfg(test)]
 use recovery::eligible_hints;
@@ -56,7 +58,7 @@ pub(super) struct LiveSessionState<'a> {
     pub(super) active: &'a mut BTreeMap<NodeId, ActiveConnection>,
     pub(super) draining: &'a mut super::draining::DrainingConnections,
     pub(super) replacements: &'a mut BTreeMap<NodeId, PendingReplacement>,
-    pub(super) replacement_tasks: &'a mut tokio::task::JoinSet<ReplacementResult>,
+    pub(super) replacement_tasks: &'a mut Finishing<ReplacementResult>,
     pub(super) quality: &'a mut super::path_quality::PathQualityWatch,
     pub(super) noncanonical_outbound: &'a mut BTreeSet<NodeId>,
     pub(super) known_networks: &'a [network::InterfaceNetwork],

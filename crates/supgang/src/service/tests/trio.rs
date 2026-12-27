@@ -130,7 +130,7 @@ pub(super) fn open_settled(computer: &Computer, target: NodeId, name: &str) -> R
 }
 
 /// The computer's recent connection events, for a failure message.
-fn recent_connections(computer: &Computer) -> Vec<String> {
+pub(super) fn recent_connections(computer: &Computer) -> Vec<String> {
     match request(&computer.path, ControlRequest::Status) {
         Ok(Some(ControlReply::Status { value })) => value
             .recent_connections

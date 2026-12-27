@@ -438,7 +438,7 @@ fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
         };
         let mut draining = super::super::draining::DrainingConnections::default();
         let mut replacements = BTreeMap::new();
-        let mut replacement_tasks = tokio::task::JoinSet::new();
+        let mut replacement_tasks = super::Finishing::default();
         let mut quality = super::super::path_quality::PathQualityWatch::default();
         noncanonical_outbound.insert(peer.node_id());
         let preferred_origin = if local_state.identity().device.node_id() < peer.node_id() {
