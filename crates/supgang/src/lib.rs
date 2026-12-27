@@ -45,6 +45,7 @@ pub mod invitation;
 pub mod journal;
 pub(crate) mod mcp;
 pub(crate) mod member_block;
+pub(crate) mod member_silence;
 pub mod membership;
 pub mod merge;
 pub mod network;
