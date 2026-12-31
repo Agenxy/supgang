@@ -382,7 +382,12 @@ fn assert_unreachable(world: &World) -> Result<(), Error> {
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
     let false_connection = eventually(REFUSAL_WATCH, || connection(laptop, solis.node))?;
-    assert_eq!(false_connection, None, "a connection was reported where no path exists");
+    assert_eq!(
+        false_connection,
+        None,
+        "a connection was reported where no path exists; {}",
+        world.fleet.histories()
+    );
     Ok(())
 }
 

@@ -544,8 +544,7 @@ fn a_replaced_fallback_is_never_read_as_a_disconnection() -> Result<(), Box<dyn 
             local_state,
             draining
         ));
-        // It ends the fallback a grace period later: the peer may still be
-        // proving the preferred connection, not yet using it.
+        // The fallback ends a grace period later: the peer may still be proving.
         let now = tokio::time::Instant::now();
         draining.reap(local_state.revocations(), now);
         assert!(
