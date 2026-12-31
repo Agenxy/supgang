@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use tokio::time::Instant;
 
-use super::{MAX_ANCHOR_PEERS, active::ActiveConnection};
+use super::{MAX_ANCHOR_PEERS, active::ActiveConnection, silence::SilenceWatch};
 use crate::{ids::NodeId, revocation::SignedRevocationList};
 
 const DRAIN_LIMIT: Duration = Duration::from_mins(10);
@@ -25,6 +25,12 @@ const MAX_SUPERSEDED: usize = MAX_ANCHOR_PEERS;
 /// exchange before it either admits that connection or abandons it.
 const HANDOVER_LIMIT: Duration = Duration::from_secs(super::CONNECT_TIMEOUT_SECONDS + super::SESSION_TIMEOUT_SECONDS);
 
+/// How long a replaced connection stays open once the peer was seen using its
+/// successor. The first exchange there can still be the peer proving the
+/// successor (`replacement_proof`), just before it registers it and publishes
+/// that; closing at once made the peer report a disconnection in between.
+pub(super) const SWITCH_GRACE: Duration = Duration::from_secs(2);
+
 struct Superseded {
     peer: NodeId,
     connection: ActiveConnection,
@@ -41,6 +47,9 @@ struct Superseded {
 pub(super) struct DrainingConnections {
     slots: BTreeMap<NodeId, Drain>,
     superseded: Vec<Superseded>,
+    /// Notices a peer that vanished while its tunnels were still draining.
+    /// Without it they would hang until QUIC's much longer idle timeout.
+    silence: SilenceWatch,
 }
 
 impl DrainingConnections {
@@ -53,12 +62,16 @@ impl DrainingConnections {
     /// since the peer may not have switched yet and may still open tunnels
     /// on it.
     pub(super) fn begin(&mut self, peer: NodeId, connection: ActiveConnection, successor: usize, now: Instant) {
-        if let Some(previous) = self.slots.remove(&peer) {
-            previous.connection.invalidate(b"newer tunnel drain replaced old drain");
+        if connection.close_reason().is_some() {
+            // Its tunnels ended with it; an older drain may still be alive.
+            return;
         }
         if !connection.has_tunnels() {
             self.supersede_until_switch(peer, connection, b"superseded path has no tunnels", successor, now);
             return;
+        }
+        if let Some(previous) = self.slots.remove(&peer) {
+            previous.connection.invalidate(b"newer tunnel drain replaced old drain");
         }
         self.drain(peer, connection, now);
     }
@@ -126,14 +139,9 @@ impl DrainingConnections {
         successor: usize,
         now: Instant,
     ) {
-        // One handover per peer: a newer one replaces the older outright.
-        self.superseded.retain(|held| {
-            let older = held.peer == peer;
-            if older {
-                held.connection.invalidate(held.reason);
-            }
-            !older
-        });
+        // One handover per peer: a newer one ends the older, whose tunnels
+        // still drain if the slot is free.
+        self.release_where(now, |held| held.peer == peer);
         self.hold(peer, connection, reason, successor, now);
     }
 
@@ -194,18 +202,32 @@ impl DrainingConnections {
         });
     }
 
-    /// The peer sent on its connection `connection_id`, which its actor does
-    /// only once it has admitted that connection: a connection this end
-    /// replaced with it is no longer the peer's connection and ends, once
-    /// published.
+    /// The peer sent on its connection `connection_id`, which it does only
+    /// when it has admitted that connection or is about to: a connection this
+    /// end replaced with it ends [`SWITCH_GRACE`] later.
     pub(super) fn successor_in_use(&mut self, peer: NodeId, connection_id: usize) {
-        self.release_where(Instant::now(), |held| {
-            held.published && held.peer == peer && held.awaiting == connection_id
-        });
+        let soon = Instant::now() + SWITCH_GRACE;
+        for held in &mut self.superseded {
+            if held.peer == peer && held.awaiting == connection_id {
+                held.deadline = held.deadline.min(soon);
+            }
+        }
     }
 
     pub(super) fn reap(&mut self, revocations: &SignedRevocationList, now: Instant) {
         self.release_where(now, |held| held.published && now >= held.deadline);
+        for (peer, id, reason) in self.silence.take_gone() {
+            if self
+                .slots
+                .get(&peer)
+                .is_some_and(|drain| drain.connection.stable_id() == id)
+                && let Some(drain) = self.slots.remove(&peer)
+            {
+                drain.connection.invalidate(reason);
+            }
+        }
+        self.silence
+            .observe(self.slots.iter().map(|(peer, drain)| (peer, &drain.connection)));
         self.slots.retain(|peer, drain| {
             let reason = if revocations.contains(peer) {
                 Some(b"peer revoked".as_slice())

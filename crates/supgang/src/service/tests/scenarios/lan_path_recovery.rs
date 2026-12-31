@@ -50,6 +50,7 @@ pub(super) fn on_one_lan(seed: u64, silent: IpFamily) -> Result<World, Error> {
     let world = World { network, home, fleet };
     let on_v4 = matches!(silent, IpFamily::V6);
     on_family(&world, on_v4, PAIRED)?.ok_or("the computers never connected over the working family")?;
+    super::moved::settle(&world)?;
     Ok(world)
 }
 

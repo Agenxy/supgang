@@ -9,7 +9,6 @@
 //! simulated; identity, admission, scheduling, gossip and tunnels are real.
 
 use std::{
-    io::{Read as _, Write as _},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering, mpsc},
@@ -31,6 +30,11 @@ use crate::{
     state, transport, transport_storage,
 };
 
+mod tunnels;
+pub(super) use tunnels::{
+    expose_echo, expose_echo_with_timeout, expose_echoes, expose_echoes_with_timeout, open_tunnel, tunnel_round_trip,
+};
+
 pub(super) type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// The UDP port every simulated computer listens on, as installed services do.
@@ -39,7 +43,9 @@ pub(super) const PORT: u16 = 44_330;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Running {
-    stop: tokio::sync::oneshot::Sender<()>,
+    /// Sends whether the stop is graceful, as `supgang service stop` is, or
+    /// abrupt, as a crash or power loss is.
+    stop: tokio::sync::oneshot::Sender<bool>,
     thread: thread::JoinHandle<Result<(), String>>,
 }
 
@@ -283,6 +289,15 @@ impl Fleet {
         Ok(())
     }
 
+    /// Leaves the replacements one computer starts to prove unproved.
+    pub(super) fn hold_proofs(&self, index: usize, held: bool) -> Result<(), Error> {
+        self.computer(index)?
+            .controls
+            .hold_proofs
+            .store(held, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Makes one computer ignore the path class rule, as an older release.
     pub(super) fn ignore_path_class(&self, index: usize) -> Result<(), Error> {
         self.computer(index)?
@@ -347,6 +362,22 @@ impl Fleet {
                 .get(index)
                 .map_or(0, |counter| counter.load(Ordering::Relaxed))
         }))
+    }
+
+    /// Every computer's recent connection events, to explain a failure.
+    pub(super) fn histories(&self) -> String {
+        let mut out = String::new();
+        for (index, computer) in self.computers.iter().enumerate() {
+            if let Ok(Some(ControlReply::Status { value })) = request(&computer.path, ControlRequest::Status) {
+                let events = value
+                    .recent_connections
+                    .iter()
+                    .map(|event| format!("{} {} {} {}", event.at, event.event, event.path, event.reason))
+                    .collect::<Vec<_>>();
+                let _written = std::fmt::Write::write_fmt(&mut out, format_args!("computer {index}: {events:?}; "));
+            }
+        }
+        out
     }
 
     pub(super) fn recovery_snapshot(
@@ -425,7 +456,17 @@ impl Fleet {
     pub(super) fn stop(&mut self, index: usize) -> Result<(), Error> {
         let computer = self.computers.get_mut(index).ok_or("no such computer")?;
         let running = computer.running.take().ok_or("not running")?;
-        let _ignored = running.stop.send(());
+        let _ignored = running.stop.send(false);
+        running.thread.join().map_err(|_| "simulated computer panicked")??;
+        Ok(())
+    }
+
+    /// Stops one computer's service as `supgang service stop` or a refresh
+    /// does: it closes its connections, so its peers see them end at once.
+    pub(super) fn shut_down(&mut self, index: usize) -> Result<(), Error> {
+        let computer = self.computers.get_mut(index).ok_or("no such computer")?;
+        let running = computer.running.take().ok_or("not running")?;
+        let _ignored = running.stop.send(true);
         running.thread.join().map_err(|_| "simulated computer panicked")??;
         Ok(())
     }
@@ -435,7 +476,7 @@ impl Drop for Fleet {
     fn drop(&mut self) {
         for computer in &mut self.computers {
             if let Some(running) = computer.running.take() {
-                let _ignored = running.stop.send(());
+                let _ignored = running.stop.send(false);
                 let _ignored = running.thread.join();
             }
         }
@@ -453,7 +494,7 @@ fn run_computer(
         crate::release::ReleaseIdentity,
         Duration,
     ),
-    stopped: tokio::sync::oneshot::Receiver<()>,
+    stopped: tokio::sync::oneshot::Receiver<bool>,
     ready: &mpsc::Sender<()>,
 ) -> Result<(), Error> {
     let _view = simulated::install(Arc::new(HostView::new(Arc::clone(network), host)));
@@ -482,11 +523,22 @@ fn run_computer(
             Arc::new(quinn::TokioRuntime),
         )?;
         ready.send(())?;
+        let closing = endpoint.clone();
         tokio::select! {
+            // The service refuses unusable settings on its first poll. Asked to
+            // stop at once, this computer must still report that refusal.
+            biased;
             result = service_loop(endpoint, identity, control_listener, path, &mut local, &mut directory, config) => {
                 result.map_err(Error::from)
             }
-            _ = stopped => Ok(()),
+            graceful = stopped => {
+                // As `events::stop_if_requested` does on a stop signal.
+                if graceful.unwrap_or(false) {
+                    closing.close(0_u8.into(), b"service shutdown");
+                    let _idle = tokio::time::timeout(Duration::from_secs(2), closing.wait_idle()).await;
+                }
+                Ok(())
+            }
         }
     })
 }
@@ -569,111 +621,4 @@ pub(super) fn wait_mapped(fleet: &Fleet, from: usize, to: usize, address: std::n
         })
     })?
     .ok_or_else(|| "the peer never received the mapped address".into())
-}
-
-/// Exposes `name` on `computer`, served by a one-shot loopback echo server.
-pub(super) fn expose_echo(computer: &Computer, name: &str) -> Result<thread::JoinHandle<Result<(), String>>, Error> {
-    expose_echo_with_timeout(computer, name, Duration::from_secs(20))
-}
-
-pub(super) fn expose_echo_with_timeout(
-    computer: &Computer,
-    name: &str,
-    read_timeout: Duration,
-) -> Result<thread::JoinHandle<Result<(), String>>, Error> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    let echo = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().map_err(|error| error.to_string())?;
-        stream
-            .set_read_timeout(Some(read_timeout))
-            .map_err(|error| error.to_string())?;
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
-        stream.write_all(&bytes).map_err(|error| error.to_string())?;
-        stream
-            .shutdown(std::net::Shutdown::Write)
-            .map_err(|error| error.to_string())
-    });
-    let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
-    match request(&computer.path, ControlRequest::Expose { name, port })? {
-        Some(ControlReply::ExposureChanged) => Ok(echo),
-        other => Err(format!("exposure refused: {other:?}").into()),
-    }
-}
-
-/// Exposes `name` on `computer`, served by a loopback echo server that
-/// answers up to `connections` concurrent connections, each after end of input.
-pub(super) fn expose_echoes(
-    computer: &Computer,
-    name: &str,
-    connections: usize,
-) -> Result<thread::JoinHandle<Result<(), String>>, Error> {
-    expose_echoes_with_timeout(computer, name, connections, Duration::from_mins(1))
-}
-
-pub(super) fn expose_echoes_with_timeout(
-    computer: &Computer,
-    name: &str,
-    connections: usize,
-    read_timeout: Duration,
-) -> Result<thread::JoinHandle<Result<(), String>>, Error> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    let echo = thread::spawn(move || {
-        let mut handlers = Vec::new();
-        for _ in 0..connections {
-            let (mut stream, _) = listener.accept().map_err(|error| error.to_string())?;
-            handlers.push(thread::spawn(move || {
-                stream
-                    .set_read_timeout(Some(read_timeout))
-                    .map_err(|error| error.to_string())?;
-                let mut bytes = Vec::new();
-                stream.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
-                stream.write_all(&bytes).map_err(|error| error.to_string())?;
-                stream
-                    .shutdown(std::net::Shutdown::Write)
-                    .map_err(|error| error.to_string())
-            }));
-        }
-        for handler in handlers {
-            handler.join().map_err(|_| "echo handler panicked".to_owned())??;
-        }
-        Ok(())
-    });
-    let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
-    match request(&computer.path, ControlRequest::Expose { name, port })? {
-        Some(ControlReply::ExposureChanged) => Ok(echo),
-        other => Err(format!("exposure refused: {other:?}").into()),
-    }
-}
-
-/// Opens a tunnel from `computer` to `target`'s named service.
-pub(super) fn open_tunnel(
-    computer: &Computer,
-    target: NodeId,
-    name: &str,
-) -> Result<control::tunnel_stream::Tunnel, Error> {
-    let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
-    let stream = control::connect_tunnel(&computer.path, target, name)?;
-    stream.set_read_timeout(Some(Duration::from_mins(1)))?;
-    Ok(stream)
-}
-
-/// Carries `payload` through `supgang connect` from `computer` to `target`'s
-/// named service and returns what came back after end of input.
-pub(super) fn tunnel_round_trip(
-    computer: &Computer,
-    target: NodeId,
-    name: &str,
-    payload: &[u8],
-) -> Result<Vec<u8>, Error> {
-    let name = crate::tunnel_policy::encoded_name(&crate::record::ServiceName::new(name)?);
-    let mut stream = control::connect_tunnel(&computer.path, target, name)?;
-    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-    stream.write_all(payload)?;
-    stream.shutdown(std::net::Shutdown::Write)?;
-    let mut received = Vec::new();
-    stream.read_to_end(&mut received)?;
-    Ok(received)
 }

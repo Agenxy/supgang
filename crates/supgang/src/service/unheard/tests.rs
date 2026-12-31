@@ -5,7 +5,11 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::{MAX_STEP, Member, UnheardWatch, has_network};
-use crate::{ids::NodeId, member_silence, network::InterfaceNetwork};
+use crate::{
+    ids::NodeId,
+    member_silence::{self, Ledger, Unheard},
+    network::InterfaceNetwork,
+};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -214,5 +218,32 @@ fn addresses_an_interface_gives_itself_are_no_network() -> Result<(), Error> {
         online.push(network(address, netmask)?);
         assert!(has_network(&online), "{address} was not taken for a network");
     }
+    Ok(())
+}
+
+#[test]
+fn a_write_still_waiting_never_replaces_the_counts_saved_on_stop() -> Result<(), Error> {
+    let temporary = crate::storage::test_tempdir()?;
+    let state = temporary.path().join("state");
+    drop(crate::state::initialize(&state)?);
+    let ledger = |seconds| Ledger {
+        members: std::iter::once((
+            QUIET,
+            Unheard {
+                seconds,
+                generation: 1,
+                sequence: 1,
+            },
+        ))
+        .collect(),
+    };
+    let writer = super::Writer::default();
+    writer.write(&state, &ledger(40), 2);
+    writer.write(&state, &ledger(30), 1);
+    let saved = member_silence::load_ledger(&state)?.ok_or("nothing saved")?;
+    assert_eq!(saved.members.get(&QUIET).map(|unheard| unheard.seconds), Some(40));
+    writer.write(&state, &ledger(50), 3);
+    let saved = member_silence::load_ledger(&state)?.ok_or("nothing saved")?;
+    assert_eq!(saved.members.get(&QUIET).map(|unheard| unheard.seconds), Some(50));
     Ok(())
 }

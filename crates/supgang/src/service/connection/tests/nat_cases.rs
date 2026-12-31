@@ -184,7 +184,7 @@ fn dual_stack_dialer_reaches_ipv4_without_waiting_for_an_ipv6_batch_to_fail() ->
             .collect::<Vec<_>>();
         let exchange = async {
             tokio::join!(
-                super::super::dial_candidates(&client.endpoint, &auth, &candidates, None),
+                super::super::dial_candidates(&client.endpoint, &auth, &candidates, None, None),
                 server.accept(&key)
             )
         };
@@ -227,7 +227,7 @@ fn candidate_specific_transport_pin_does_not_replace_expected_device_identity() 
         let candidates = [(&wrong_device, public)];
         let exchange = async {
             tokio::join!(
-                super::super::dial_candidates(&client.endpoint, &auth, &candidates, None),
+                super::super::dial_candidates(&client.endpoint, &auth, &candidates, None, None),
                 server.accept(&key)
             )
         };
@@ -237,6 +237,43 @@ fn candidate_specific_transport_pin_does_not_replace_expected_device_identity() 
             "a matching TLS key cannot substitute another device identity"
         );
         assert!(inbound.is_err());
+        client.endpoint.close(0_u8.into(), b"test complete");
+        server.endpoint.close(0_u8.into(), b"test complete");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_dial_the_peer_has_not_answered_yields_to_a_session_made_meanwhile() -> Result<(), Box<dyn std::error::Error>> {
+    transport::build_runtime()?.block_on(async {
+        let lab = Arc::new(NatLab::default());
+        let root = RootIdentity::generate()?;
+        let key = root.verifying_key();
+        let public = "9.9.9.9:44330".parse()?;
+        let client = Peer::new(
+            &root,
+            1,
+            lab.socket("10.0.0.2:44330".parse()?, "8.8.8.8:56000".parse()?, Policy::Restricted)?,
+        )?;
+        // It never accepts, like a computer whose service is still starting.
+        let server = Peer::new(&root, 2, lab.socket(public, public, Policy::Public)?)?;
+        let auth = client.authentication(&key);
+        let candidates = [(&server.contact, public)];
+        let (yields, yielding) = tokio::sync::watch::channel(false);
+        let mut dial = std::pin::pin!(super::super::dial_candidates(
+            &client.endpoint,
+            &auth,
+            &candidates,
+            None,
+            Some(yielding)
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut dial)
+                .await
+                .is_err()
+        );
+        yields.send_replace(true);
+        assert!(tokio::time::timeout(Duration::from_secs(1), dial).await?.is_none());
         client.endpoint.close(0_u8.into(), b"test complete");
         server.endpoint.close(0_u8.into(), b"test complete");
         Ok(())

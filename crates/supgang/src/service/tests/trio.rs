@@ -7,7 +7,7 @@ use std::{
     net::{Ipv4Addr, Shutdown},
     sync::Arc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use super::sim_harness::{Computer, Error, Fleet, eventually, request, wait_connected};
@@ -97,19 +97,75 @@ pub(super) fn live_echo_port() -> Result<u16, Error> {
     Ok(port)
 }
 
-/// Opens a tunnel, retrying while the session settles after startup.
+/// Opens a tunnel, retrying while the session settles after startup. A failure
+/// names what each attempt met and the computer's recent connections.
 pub(super) fn open_settled(computer: &Computer, target: NodeId, name: &str) -> Result<Tunnel, Error> {
-    let mut stream = eventually(PAIRING, || {
-        let Ok(mut stream) = super::sim_harness::open_tunnel(computer, target, name) else {
-            return Ok(None);
+    let started = Instant::now();
+    let mut met = Vec::<String>::new();
+    let opened = eventually(PAIRING, || {
+        let problem = match super::sim_harness::open_tunnel(computer, target, name) {
+            Ok(mut stream) => {
+                if echoes(&mut stream) {
+                    return Ok(Some(stream));
+                }
+                "opened, then carried nothing back".to_owned()
+            }
+            Err(error) => error.to_string(),
         };
-        Ok(echoes(&mut stream).then_some(stream))
-    })?
-    .ok_or("the exposed service never accepted a tunnel")?;
+        if met.last().is_none_or(|last| !last.ends_with(&problem)) {
+            met.push(format!("after {:.1?}: {problem}", started.elapsed()));
+        }
+        Ok(None)
+    })?;
+    let mut stream = opened.ok_or_else(|| {
+        format!(
+            "the exposed service never accepted a tunnel; met {met:?}; connections {:?}",
+            recent_connections(computer)
+        )
+    })?;
     if !echoes(&mut stream) {
         return Err("a new tunnel did not carry bytes".into());
     }
     Ok(stream)
+}
+
+/// Session changes one refused tunnel may meet; more would mean the sessions
+/// keep replacing each other.
+const MAX_INTERRUPTIONS: usize = 3;
+
+/// Asks for a tunnel the target must refuse, and asks again while the answer
+/// is only that the session changed meanwhile, as `connect` does: such an
+/// attempt may never have reached the target.
+pub(super) fn refused(computer: &Computer, target: NodeId, name: &str) -> Result<(), Error> {
+    for _ in 0..MAX_INTERRUPTIONS {
+        match super::sim_harness::open_tunnel(computer, target, name) {
+            Ok(_) => return Err(format!("{name} was opened").into()),
+            Err(error) if error.to_string() == crate::control::PEER_SESSION_FAILED => {}
+            Err(_) => return Ok(()),
+        }
+    }
+    Err(format!(
+        "{name} never got an answer; connections {:?}",
+        recent_connections(computer)
+    )
+    .into())
+}
+
+/// The computer's recent connection events, for a failure message.
+pub(super) fn recent_connections(computer: &Computer) -> Vec<String> {
+    match request(&computer.path, ControlRequest::Status) {
+        Ok(Some(ControlReply::Status { value })) => value
+            .recent_connections
+            .iter()
+            .map(|event| {
+                format!(
+                    "{} {} {} {} {}",
+                    event.at, event.peer, event.event, event.path, event.reason
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Whether one round trip completes on an open tunnel.

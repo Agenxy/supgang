@@ -24,6 +24,10 @@ const ATTEMPTS: u32 = 2;
 const MIN_WINDOW: Duration = Duration::from_millis(500);
 const MAX_WINDOW: Duration = Duration::from_millis(2_500);
 const POLL: Duration = Duration::from_millis(20);
+/// How long a candidate answers nothing before another may take its place.
+/// The peer may still hold it, and only a loss this end alone sees could make
+/// the two disagree, so this is far longer than one probe.
+const SILENCE: Duration = Duration::from_secs(3);
 
 /// Why a registered connection may yield to an authenticated candidate.
 /// A usable old path needs the peer's application-level replacement proof.
@@ -56,6 +60,50 @@ pub async fn is_live(connection: &Connection) -> bool {
         }
     }
     false
+}
+
+/// A connection still proving itself that answered nothing for [`SILENCE`].
+#[derive(Clone, Copy)]
+pub(super) struct Silent {
+    id: usize,
+    received: u64,
+}
+
+impl Silent {
+    /// Whether `connection` is the one probed and still heard nothing since.
+    pub(super) fn still(self, connection: &Connection) -> bool {
+        connection.stable_id() == self.id && connection.stats().udp_rx.datagrams == self.received
+    }
+}
+
+/// Probes a connection still proving itself until it answers, closes, or has
+/// answered nothing for [`SILENCE`].
+pub(super) async fn silent(connection: Option<&Connection>) -> Option<Silent> {
+    let connection = connection?;
+    let verdict = Silent {
+        id: connection.stable_id(),
+        received: connection.stats().udp_rx.datagrams,
+    };
+    let started = tokio::time::Instant::now();
+    loop {
+        if is_live(connection).await {
+            return None;
+        }
+        if connection.close_reason().is_some() || started.elapsed() >= SILENCE {
+            return Some(verdict);
+        }
+    }
+}
+
+/// Whether moving a session from `existing` to `offered` gives up a direct
+/// path for a relayed one, or a private one for the internet.
+pub(super) fn is_worse_path(existing: SocketAddr, offered: SocketAddr) -> bool {
+    let relayed = crate::relay_flow::socket::is_flow_address;
+    match (relayed(existing), relayed(offered)) {
+        (true, _) => false,
+        (false, true) => true,
+        (false, false) => super::live_session::path_class::is_downgrade(existing.ip(), offered.ip()),
+    }
 }
 
 /// The registered connection a newly authenticated one supersedes, if the
@@ -138,4 +186,30 @@ pub(super) async fn superseded(
         id: existing.stable_id(),
         old_live: existing.close_reason().is_none(),
     })
+}
+
+#[cfg(test)]
+mod path_tests {
+    use std::net::SocketAddr;
+
+    use super::is_worse_path;
+
+    #[test]
+    fn a_direct_path_is_never_given_up_for_a_relay_nor_a_lan_for_the_internet() {
+        let lan = SocketAddr::from(([192, 168, 1, 20], 44_330));
+        let internet = SocketAddr::from(([203, 0, 113, 20], 44_330));
+        let relayed = crate::relay_flow::socket::flow_address(1);
+        for (existing, offered, worse) in [
+            (lan, internet, true),
+            (lan, relayed, true),
+            (internet, relayed, true),
+            (internet, lan, false),
+            (relayed, internet, false),
+            (relayed, lan, false),
+            (relayed, relayed, false),
+            (internet, internet, false),
+        ] {
+            assert_eq!(is_worse_path(existing, offered), worse, "{existing} to {offered}");
+        }
+    }
 }

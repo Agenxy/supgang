@@ -17,6 +17,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     net::IpAddr,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -78,6 +82,39 @@ pub(super) struct UnheardWatch {
     changed: bool,
     /// A member was heard again after a count that was saved; say so soon.
     heard_again: bool,
+    writer: Arc<Writer>,
+    /// The last write was to say that a member was heard again.
+    wrote_heard_again: bool,
+    /// The write in progress beside the service loop, at most one.
+    writing: Option<tokio::task::JoinHandle<()>>,
+    writes: u64,
+}
+
+/// Writes the counts to disk. A write waits for the disk, which can take
+/// seconds on a slow or busy one, so the loop hands it to a blocking thread.
+#[derive(Debug, Default)]
+struct Writer {
+    /// The latest write on disk, so an earlier one still waiting for its turn
+    /// never replaces the counts saved when the service stops.
+    latest: Mutex<u64>,
+    failed: AtomicBool,
+}
+
+impl Writer {
+    fn write(&self, state_directory: &Path, ledger: &Ledger, number: u64) {
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        if *latest >= number {
+            return;
+        }
+        let saved = member_silence::save_ledger(state_directory, ledger).is_ok();
+        if saved {
+            *latest = number;
+        }
+        drop(latest);
+        if !saved {
+            self.failed.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl UnheardWatch {
@@ -201,7 +238,14 @@ impl UnheardWatch {
         self.changed |= self.counts.len() != before;
     }
 
-    fn save_due(&self, now: Instant) -> bool {
+    fn save_due(&mut self, now: Instant) -> bool {
+        if self.is_writing() {
+            return false;
+        }
+        if self.writer.failed.swap(false, Ordering::AcqRel) {
+            self.changed = true;
+            self.heard_again |= self.wrote_heard_again;
+        }
         let wait = if self.heard_again { PROMPT_SAVE } else { SAVE_INTERVAL };
         self.changed
             && self
@@ -209,17 +253,24 @@ impl UnheardWatch {
                 .is_none_or(|saved| now.saturating_duration_since(saved) >= wait)
     }
 
-    /// Saves the counts now. A failed save is retried at the next interval;
-    /// only local status commands read the file.
+    fn is_writing(&self) -> bool {
+        self.writing.as_ref().is_some_and(|write| !write.is_finished())
+    }
+
+    /// Saves the counts beside the loop. A failed save is retried at the next
+    /// interval; only local status commands read the file.
     fn save(&mut self, now: Instant) {
         self.saved_at = Some(now);
-        let Some(state_directory) = &self.state_directory else {
+        self.changed = false;
+        self.wrote_heard_again = std::mem::take(&mut self.heard_again);
+        let Some(state_directory) = self.state_directory.clone() else {
             return;
         };
-        if member_silence::save_ledger(state_directory, &self.ledger()).is_ok() {
-            self.changed = false;
-            self.heard_again = false;
-        }
+        self.writes = self.writes.saturating_add(1);
+        let (writer, ledger, number) = (Arc::clone(&self.writer), self.ledger(), self.writes);
+        self.writing = Some(tokio::task::spawn_blocking(move || {
+            writer.write(&state_directory, &ledger, number);
+        }));
     }
 
     pub(super) fn ledger(&self) -> Ledger {
@@ -249,11 +300,15 @@ fn has_network(networks: &[InterfaceNetwork]) -> bool {
     })
 }
 
-/// The service saves what it counted when it stops, however it stops.
+/// The service saves what it counted when it stops, however it stops, after
+/// any write still in progress.
 impl Drop for UnheardWatch {
     fn drop(&mut self) {
-        if self.changed {
-            self.save(Instant::now());
+        if (self.changed || self.is_writing() || self.writer.failed.load(Ordering::Acquire))
+            && let Some(state_directory) = &self.state_directory
+        {
+            self.writer
+                .write(state_directory, &self.ledger(), self.writes.saturating_add(1));
         }
     }
 }

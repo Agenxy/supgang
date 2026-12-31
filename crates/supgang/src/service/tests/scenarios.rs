@@ -21,9 +21,10 @@ use super::sim_harness::{
     wait_connected, wait_mapped,
 };
 use crate::simnet::{Discard, Firewall6, IpFamily, Nat44, Network, SiteId, SiteSpec, V4Access, V6Access};
-use moved::{STALE_PATH_RETIREMENT, connected_after_move, travel};
+use moved::{STALE_PATH_RETIREMENT, travel};
 
 const HOME_PUBLIC: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 9);
+const HOTEL_PUBLIC: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
 const HOME_PREFIX: Ipv6Addr = Ipv6Addr::new(0x2600, 1, 2, 3, 0, 0, 0, 0);
 const CELLULAR_PREFIX: Ipv6Addr = Ipv6Addr::new(0x2607, 4, 5, 6, 0, 0, 0, 0);
 const SOLIS: usize = 0;
@@ -66,11 +67,8 @@ fn a_live_but_degraded_ipv6_path_moves_to_clean_ipv4() -> Result<(), Error> {
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
     world.network.move_host(laptop.host, Some(away))?;
-    eventually(ROAMING, || {
-        Ok(connection(laptop, solis.node)?.filter(SocketAddr::is_ipv6))
-    })?
-    .ok_or("the laptop did not establish the initial IPv6 session")?;
-    let mut master = open_tunnel(laptop, solis.node, "ssh")?;
+    departed_home::wait_cellular_ipv6(&world)?;
+    let mut master = open_tunnel(laptop, solis.node, "ssh").map_err(|e| format!("{e}; {}", world.fleet.histories()))?;
     master
         .write_all(b"before")
         .map_err(|error| format!("held tunnel before migration: {error}"))?;
@@ -92,7 +90,8 @@ fn a_live_but_degraded_ipv6_path_moves_to_clean_ipv4() -> Result<(), Error> {
     })?
     .ok_or("the home peer did not retain the same IPv4 replacement")?;
     assert_eq!(
-        tunnel_round_trip(laptop, solis.node, "ssh", b"new tunnel")?,
+        tunnel_round_trip(laptop, solis.node, "ssh", b"new tunnel")
+            .map_err(|e| format!("{e}; {}", world.fleet.histories()))?,
         b"new tunnel"
     );
     master
@@ -142,18 +141,7 @@ fn asymmetric_rtt_rejection_preserves_the_old_tunnel_without_redial_loop() -> Re
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
     world.network.move_host(laptop.host, Some(away))?;
-    eventually(ROAMING, || {
-        let local = connection(laptop, solis.node)?;
-        let remote = connection(solis, laptop.node)?;
-        // The old home-LAN IPv6 session can still be reported on both ends
-        // just after the move. Solis must observe the laptop's new cellular
-        // source address before this scenario opens its first tunnel.
-        let cellular_source = remote.is_some_and(|address| {
-            matches!(address.ip(), IpAddr::V6(source) if source.segments().get(..4) == CELLULAR_PREFIX.segments().get(..4))
-        });
-        Ok(local.filter(|address| address.is_ipv6() && cellular_source))
-    })?
-    .ok_or("both peers did not establish the initial cellular IPv6 session")?;
+    departed_home::wait_cellular_ipv6(&world)?;
     let mut master = open_tunnel(laptop, solis.node, "ssh")
         .map_err(|error| format!("initial tunnel setup before RTT impairment: {error}"))?;
     master.write_all(b"before")?;
@@ -239,7 +227,7 @@ fn home_site(gateway: HomeGateway) -> SiteSpec {
 fn hotel_site() -> SiteSpec {
     SiteSpec {
         v4: Some(V4Access::Translated {
-            public: Ipv4Addr::new(8, 8, 8, 8),
+            public: HOTEL_PUBLIC,
             lan: Ipv4Addr::new(10, 20, 0, 0),
             nat: Nat44::symmetric(),
         }),
@@ -264,7 +252,16 @@ fn cellular_site() -> SiteSpec {
 
 /// Pairs Solis and the laptop at home, starts both services, and waits for
 /// them to connect, as the owner's computers are before a trip.
+/// Both computers connected at home and no longer replacing connections.
 fn paired_at_home(gateway: HomeGateway, seed: u64) -> Result<World, Error> {
+    let world = just_met_at_home(gateway, seed)?;
+    moved::settle(&world)?;
+    Ok(world)
+}
+
+/// Both computers connected at home. Each dials the other at start, so the
+/// preferred connection may still be about to replace the other one.
+fn just_met_at_home(gateway: HomeGateway, seed: u64) -> Result<World, Error> {
     let network = Network::new(seed);
     let home = network.add_site(home_site(gateway))?;
     let solis = network.add_host(Some(home))?;
@@ -290,12 +287,14 @@ fn publish_forward(world: &World) -> Result<(), Error> {
     wait_mapped(&world.fleet, LAPTOP, SOLIS, mapped)
 }
 
+mod departed_home;
 mod held_tunnel;
 mod identity_preamble;
 mod lan_path_recovery;
 mod lan_path_triggers;
 mod moved;
 mod same_subnet;
+mod silent_proof;
 mod tunnel_markers;
 mod tunnel_setup;
 
@@ -392,7 +391,12 @@ fn assert_unreachable(world: &World) -> Result<(), Error> {
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
     let false_connection = eventually(REFUSAL_WATCH, || connection(laptop, solis.node))?;
-    assert_eq!(false_connection, None, "a connection was reported where no path exists");
+    assert_eq!(
+        false_connection,
+        None,
+        "a connection was reported where no path exists; {}",
+        world.fleet.histories()
+    );
     Ok(())
 }
 
@@ -515,8 +519,8 @@ fn from_a_phone_hotspot_the_laptop_reaches_solis_over_ipv6_when_home_admits_inbo
         },
         4,
     )?;
-    let before = travel(&world, cellular_site())?;
-    let path = connected_after_move(&world, &before, ROAMING)?.ok_or("no connection from the hotspot")?;
+    travel(&world, cellular_site())?;
+    let path = departed_home::wait_cellular_ipv6(&world)?;
     assert!(path.is_ipv6(), "expected the native IPv6 path, got {path}");
     assert_tunnel(&world)
 }
@@ -545,8 +549,8 @@ fn from_a_phone_hotspot_an_ipv6_pinhole_admits_the_laptop() -> Result<(), Error>
         },
         6,
     )?;
-    let before = travel(&world, cellular_site())?;
-    let path = connected_after_move(&world, &before, ROAMING)?.ok_or("no connection through the pinhole")?;
+    travel(&world, cellular_site())?;
+    let path = departed_home::wait_cellular_ipv6(&world)?;
     assert!(path.is_ipv6(), "expected the native IPv6 path, got {path}");
     assert_tunnel(&world)
 }

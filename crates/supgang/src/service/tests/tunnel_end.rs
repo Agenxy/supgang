@@ -13,7 +13,10 @@ use std::{
     time::Duration,
 };
 
-use super::sim_harness::{Error, Fleet, PORT, open_tunnel, request, wait_connected};
+use super::{
+    sim_harness::{Error, Fleet, PORT, open_tunnel, request, wait_connected},
+    trio::recent_connections,
+};
 use crate::{
     control::{ControlReply, ControlRequest},
     simnet::{Nat44, Network, SiteSpec, V4Access},
@@ -120,7 +123,8 @@ fn a_session_lost_mid_transfer_is_an_error_to_the_caller_not_a_clean_end() -> Re
     );
     assert!(
         read.as_ref().is_err_and(|error| !waited_out(error.kind())),
-        "the caller did not read an error after the session ended: {read:?}"
+        "the caller did not read an error after the session ended: {read:?}; connections {:?}",
+        recent_connections(fleet.computer(LAPTOP)?)
     );
     drop(server);
     Ok(())
@@ -134,7 +138,8 @@ fn a_session_lost_mid_transfer_is_an_error_to_the_exposed_server_not_a_clean_end
     let ending = server.join().map_err(|_| "server panicked")??;
     assert!(
         matches!(ending, Ending::Error(kind) if !waited_out(kind)),
-        "the exposed server read {ending:?} after the session ended mid-transfer"
+        "the exposed server read {ending:?} after the session ended mid-transfer; connections {:?}",
+        recent_connections(fleet.computer(SOLIS)?)
     );
     Ok(())
 }

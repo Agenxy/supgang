@@ -16,24 +16,38 @@ use super::{
     AuthenticatedExchange, CONNECT_TIMEOUT_SECONDS, ConnectionOrigin, PeerActorRegistry, PeerEvent, PeerUpdateContext,
     SESSION_TIMEOUT_SECONDS, ServiceConfig, ServiceError, SessionAuthentication,
     active::{ActiveConnection, SessionAuthorization},
-    dial_observed_peer, dial_peer, gossip_page, import_received, import_received_reachability, inbound_session,
+    dial_observed_peer, gossip_page, import_received, import_received_reachability, inbound_session,
     merge_received_revocations, register_connection,
     rendezvous::RendezvousOfferEvent,
-    should_attempt_peer, unix_time,
+    unix_time,
 };
 
 #[cfg(test)]
 use super::make_local_contact;
 
 mod completion;
+mod crossed;
+mod dials;
+mod direct;
+mod finishing;
+mod owed;
 pub(super) mod path_class;
 mod recovery;
 mod relayed;
-pub(super) use completion::{cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions};
+mod session_tasks;
+pub(super) use completion::{
+    cancel_departed_replacements, cancel_pending_replacements, finish_ready_replacements, finish_ready_sessions,
+};
+pub(super) use dials::OutboundDials;
+pub(super) use finishing::{Finishing, incoming_or_finished};
+pub(super) use owed::schedule_owed_peers;
 #[cfg(test)]
 use recovery::eligible_hints;
-use recovery::{on_link_bypass_candidates, recovery_candidates};
+#[cfg(test)]
+use recovery::recovery_candidates;
 pub(super) use relayed::schedule_remembered_peer;
+use session_tasks::Footing;
+pub(super) use session_tasks::SessionTasks;
 
 pub(super) struct LiveSessionState<'a> {
     pub(super) update: Option<&'a PeerUpdateContext>,
@@ -45,7 +59,7 @@ pub(super) struct LiveSessionState<'a> {
     pub(super) active: &'a mut BTreeMap<NodeId, ActiveConnection>,
     pub(super) draining: &'a mut super::draining::DrainingConnections,
     pub(super) replacements: &'a mut BTreeMap<NodeId, PendingReplacement>,
-    pub(super) replacement_tasks: &'a mut tokio::task::JoinSet<ReplacementResult>,
+    pub(super) replacement_tasks: &'a mut Finishing<ReplacementResult>,
     pub(super) quality: &'a mut super::path_quality::PathQualityWatch,
     pub(super) noncanonical_outbound: &'a mut BTreeSet<NodeId>,
     pub(super) known_networks: &'a [network::InterfaceNetwork],
@@ -66,16 +80,23 @@ struct SessionSnapshot {
     /// authenticated replacement over a new path can test whether it is gone.
     registered: BTreeMap<NodeId, Connection>,
     recent_admissions: BTreeMap<NodeId, usize>,
+    /// The connection still proving itself for each peer, for the same test.
+    proving: BTreeMap<NodeId, Connection>,
 }
 
 pub(super) struct SessionTaskResult {
     origin: ConnectionOrigin,
     claimed_outbound_slot: bool,
+    /// The peer a tracked direct dial was for, whether or not it connected.
+    dialed: Option<NodeId>,
     authenticated: Option<(AuthenticatedExchange, Connection)>,
     /// The prior admission and whether it was still registered at task start.
     registered_old: Option<(usize, bool)>,
     /// The registered connection this authenticated path may replace.
     superseded: Option<super::liveness::Superseded>,
+    /// A connection to the same peer that was still proving itself and no
+    /// longer answers.
+    silent_proof: Option<super::liveness::Silent>,
 }
 
 /// One candidate per peer. The old connection stays active while this
@@ -84,6 +105,9 @@ pub(super) struct PendingReplacement {
     pub(super) connection: Connection,
     old_id: usize,
     origin: ConnectionOrigin,
+    /// The networks this computer was on when the candidate was dialled or
+    /// accepted.
+    footing: Footing,
 }
 
 pub(super) struct ReplacementResult {
@@ -100,8 +124,7 @@ async fn completed(
     origin: ConnectionOrigin,
     claimed_outbound_slot: bool,
     authenticated: Option<(AuthenticatedExchange, Connection)>,
-    registered: &BTreeMap<NodeId, Connection>,
-    recent_admissions: &BTreeMap<NodeId, usize>,
+    snapshot: &SessionSnapshot,
 ) -> SessionTaskResult {
     #[cfg(test)]
     if claimed_outbound_slot {
@@ -113,29 +136,33 @@ async fn completed(
     }
     let registered_old = authenticated
         .as_ref()
-        .and_then(|(exchange, _)| registered.get(&exchange.peer))
+        .and_then(|(exchange, _)| snapshot.registered.get(&exchange.peer))
         .map(|connection| (connection.stable_id(), true))
         .or_else(|| {
             authenticated
                 .as_ref()
-                .and_then(|(exchange, _)| recent_admissions.get(&exchange.peer).map(|id| (*id, false)))
+                .and_then(|(exchange, _)| snapshot.recent_admissions.get(&exchange.peer).map(|id| (*id, false)))
         });
-    let superseded = match &authenticated {
-        Some((exchange, connection)) => super::liveness::superseded(registered, exchange.peer, connection).await,
-        None => None,
+    let (superseded, silent_proof) = match &authenticated {
+        Some((exchange, connection)) => tokio::join!(
+            super::liveness::superseded(&snapshot.registered, exchange.peer, connection),
+            super::liveness::silent(snapshot.proving.get(&exchange.peer)),
+        ),
+        None => (None, None),
     };
     SessionTaskResult {
         origin,
         claimed_outbound_slot,
+        dialed: None,
         authenticated,
         registered_old,
         superseded,
+        silent_proof,
     }
 }
 
 pub(super) struct RememberedPeerSchedule {
     pub(super) target: NodeId,
-    pub(super) direct_started: bool,
 }
 
 impl LiveSessionState<'_> {
@@ -153,6 +180,13 @@ impl LiveSessionState<'_> {
         self.blocks().contains(peer).then_some(b"authentication failed")
     }
 
+    /// Whether replacing the peer's session would need its one drain slot
+    /// while that still holds the tunnels of an earlier one. A session
+    /// without tunnels needs no slot.
+    fn needs_taken_drain_slot(&self, peer: NodeId) -> bool {
+        self.draining.contains(peer) && self.active.get(&peer).is_some_and(ActiveConnection::has_tunnels)
+    }
+
     fn snapshot(&self, device: &Arc<DeviceIdentity>) -> SessionSnapshot {
         SessionSnapshot {
             device: Arc::clone(device),
@@ -167,6 +201,11 @@ impl LiveSessionState<'_> {
                 .map(|(peer, active)| (*peer, active.connection().clone()))
                 .collect(),
             recent_admissions: self.quality.recent_admissions(tokio::time::Instant::now()),
+            proving: self
+                .replacements
+                .iter()
+                .map(|(peer, pending)| (*peer, pending.connection.clone()))
+                .collect(),
         }
     }
 
@@ -174,9 +213,10 @@ impl LiveSessionState<'_> {
         &mut self,
         connection: Connection,
         exchange: AuthenticatedExchange,
-        origin: ConnectionOrigin,
+        (origin, footing): (ConnectionOrigin, Footing),
         superseded: Option<super::liveness::Superseded>,
         registered_old: Option<(usize, bool)>,
+        silent_proof: Option<super::liveness::Silent>,
     ) -> Result<(), ServiceError> {
         if let Some(reason) = self.refused(&exchange.peer) {
             connection.close(3_u8.into(), reason);
@@ -188,36 +228,63 @@ impl LiveSessionState<'_> {
             return Ok(());
         }
         let current = self.active.get(&exchange.peer);
-        let raced = registered_old.and_then(|(old, was_active)| {
-            current
-                .filter(|current| current.stable_id() != old)
-                .map(|current| (was_active, current))
+        let live = |current: &ActiveConnection| super::liveness::Superseded {
+            id: current.stable_id(),
+            old_live: current.close_reason().is_none(),
+        };
+        let preferred = super::peer_actor::is_preferred(self.local_node, exchange.peer, origin);
+        let fallback = self.noncanonical_outbound.contains(&exchange.peer);
+        let kept = current.and_then(|current| {
+            crossed::kept(
+                (current.remote_address(), !fallback),
+                (connection.remote_address(), preferred),
+            )
         });
-        if raced.is_some_and(|(was_active, current)| {
-            was_active
-                || crate::candidate::canonical_socket_address(current.remote_address())
-                    != crate::candidate::canonical_socket_address(connection.remote_address())
-        }) {
+        // This attempt began before the current session existed, so nothing
+        // compared the two yet: the dials crossed. Each end may already hold
+        // either one, so both keep the same one by `crossed::kept`, and the
+        // old one lasts until the peer is known to have the new one.
+        let unseen = current.filter(|current| registered_old.is_none_or(|(old, _)| old != current.stable_id()));
+        let crossed = unseen
+            .filter(|current| current.close_reason().is_some() || kept == Some(crossed::Kept::Offered))
+            .map(live);
+        let raced = unseen.filter(|_| crossed.is_none()).and_then(|current| {
+            let (_, was_active) = registered_old?;
+            Some((was_active, current))
+        });
+        if unseen.is_some() && crossed.is_none() && kept == Some(crossed::Kept::Existing)
+            || raced.is_some_and(|(was_active, current)| {
+                was_active
+                    || crate::candidate::canonical_socket_address(current.remote_address())
+                        != crate::candidate::canonical_socket_address(connection.remote_address())
+            })
+        {
             #[cfg(test)]
             super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::AdmissionRejected);
             connection.close(2_u8.into(), b"stale candidate lost admission race");
             return Ok(());
         }
-        if registered_old.is_some_and(|(old, _)| current.is_some_and(|current| current.stable_id() == old))
-            && superseded.is_none()
-        {
+        // The peer may have dialled this one before it saw the fallback this
+        // end already held. This end did compare the two, so a worse path
+        // is refused while the fallback lives.
+        let preferred_over_fallback = current
+            .filter(|current| {
+                fallback
+                    && preferred
+                    && (current.close_reason().is_some()
+                        || !super::liveness::is_worse_path(current.remote_address(), connection.remote_address()))
+            })
+            .map(live);
+        if current.is_some() && unseen.is_none() && superseded.is_none() && preferred_over_fallback.is_none() {
             #[cfg(test)]
             super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::AdmissionRejected);
             connection.close(2_u8.into(), b"established path kept over duplicate");
             return Ok(());
         }
-        let selected_old = superseded
-            .or_else(|| {
-                raced.map(|(_, current)| super::liveness::Superseded {
-                    id: current.stable_id(),
-                    old_live: true,
-                })
-            })
+        let selected_old = crossed
+            .or(superseded)
+            .or_else(|| raced.map(|(_, current)| live(current)))
+            .or(preferred_over_fallback)
             .filter(|stale| {
                 self.active
                     .get(&exchange.peer)
@@ -236,10 +303,7 @@ impl LiveSessionState<'_> {
         if !old.old_live {
             return self.admit_authenticated(connection, exchange, origin, Some(old.id), VecDeque::new());
         }
-        // A drain slot holds tunnels from a replaced session. It blocks only a
-        // further replacement of a session that is still active: with none,
-        // the newcomer evicts nothing and must not wait for the drain.
-        if (self.draining.contains(exchange.peer) && self.active.contains_key(&exchange.peer))
+        if (crossed.is_none() && self.needs_taken_drain_slot(exchange.peer))
             || (self.replacements.len() >= self.config.max_active_peers
                 && !self.replacements.contains_key(&exchange.peer))
         {
@@ -248,18 +312,24 @@ impl LiveSessionState<'_> {
         }
         let peer = exchange.peer;
         if let Some(pending) = self.replacements.get(&peer) {
-            if !super::peer_actor::preferred_over_pending(self.local_node, peer, pending.origin, origin)
-                || pending.old_id != old.id
+            // A candidate whose computer left can never be proved. It must not
+            // refuse that computer's next connection until the proof times out.
+            let gone = silent_proof.is_some_and(|silent| silent.still(&pending.connection));
+            if !gone
+                && (!crossed::beats_pending(
+                    self.local_node,
+                    peer,
+                    (pending.connection.remote_address(), pending.origin),
+                    (connection.remote_address(), origin),
+                ) || pending.old_id != old.id)
             {
                 connection.close(2_u8.into(), b"replacement already in progress");
                 return Ok(());
             }
-            // Prefer the same connection direction on both peers when
+            // Otherwise prefer the same connection on both peers when
             // simultaneous dials start proof on different paths.
             if let Some(fallback) = self.replacements.remove(&peer) {
-                fallback
-                    .connection
-                    .close(2_u8.into(), b"preferred replacement superseded fallback");
+                fallback.connection.close(2_u8.into(), b"candidate gave way to another");
             }
         }
         self.replacements.insert(
@@ -268,6 +338,7 @@ impl LiveSessionState<'_> {
                 connection: connection.clone(),
                 old_id: old.id,
                 origin,
+                footing,
             },
         );
         #[cfg(test)]
@@ -277,7 +348,13 @@ impl LiveSessionState<'_> {
         let local = self.local_node;
         let retry_interval = self.config.retry_interval;
         let blocks = self.blocks();
+        #[cfg(test)]
+        let held = super::test_controls::proofs_held();
         self.replacement_tasks.spawn(async move {
+            #[cfg(test)]
+            if held {
+                connection.closed().await;
+            }
             let deferred = tokio::select! {
                 proved = super::replacement_proof::prove(&connection, local, peer, &page, &root, retry_interval) => proved,
                 () = blocks.until_blocked(&peer) => None,
@@ -319,12 +396,8 @@ impl LiveSessionState<'_> {
                 .get(&exchange.peer)
                 .is_some_and(|active| active.stable_id() == *stale)
         });
-        if selected_old.is_some() && self.draining.contains(exchange.peer) {
-            // One drain slot per peer: keep the already-held tunnels instead
-            // of evicting them for another quality migration.
-            connection.close(2_u8.into(), b"previous tunnel drain in progress");
-            return Ok(());
-        }
+        // The peer already has this session, so closing it to spare an older
+        // drain would leave the pair with none.
         // Only the exact connection compared before authentication can move
         // to the drain slot. Keep it until the replacement is admitted.
         let old = selected_old.and_then(|_| self.active.remove(&exchange.peer));
@@ -366,6 +439,9 @@ impl LiveSessionState<'_> {
             },
         );
         if let Some(replaced) = replaced_fallback {
+            if let Some(active) = self.active.get_mut(&exchange.peer) {
+                active.inherit_peer_release(&replaced);
+            }
             self.draining
                 .supersede_fallback(exchange.peer, replaced, connection_id, tokio::time::Instant::now());
         }
@@ -385,6 +461,9 @@ impl LiveSessionState<'_> {
         self.quality
             .note_admitted(exchange.peer, connection_id, tokio::time::Instant::now());
         if let Some(old) = old {
+            if let Some(active) = self.active.get_mut(&exchange.peer) {
+                active.inherit_peer_release(&old);
+            }
             self.draining
                 .begin(exchange.peer, old, connection_id, tokio::time::Instant::now());
         }
@@ -438,146 +517,24 @@ impl LiveSessionState<'_> {
     }
 }
 
-fn schedule_direct_peer(
-    endpoint: &Endpoint,
-    dial_cursor: &mut usize,
-    fresh: &mut super::fresh_peers::FreshPeers,
-    device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
-    live: &mut LiveSessionState<'_>,
-) -> Option<RememberedPeerSchedule> {
-    let now = tokio::time::Instant::now();
-    let unix_now = unix_time().ok()?;
-    let networks = network::interface_networks().unwrap_or_default();
-    let blocks = live.blocks();
-    let mut peers = BTreeMap::<NodeId, Vec<_>>::new();
-    for hint in live.directory.dial_hints(unix_now) {
-        let peer = hint.contact().endpoint.record.node_id;
-        if live.replacements.contains_key(&peer) || blocks.contains(&peer) {
-            continue;
-        }
-        let wants_on_link = super::retry_schedule::wants_on_link_path(live.active, peer, &networks);
-        let bypass = wants_on_link
-            && !live.quality.allows_replacement(peer, now)
-            && live.directory.usable(&peer, unix_now).is_some_and(|contact| {
-                let record = &contact.endpoint.record;
-                live.quality
-                    .allows_on_link_bypass(peer, (record.generation, record.sequence))
-            })
-            && !live
-                .directory
-                .authenticated_on_link_routes(peer, &networks, unix_now)
-                .is_empty();
-        if should_attempt_peer(live.active, peer)
-            || (live.quality.allows_replacement(peer, now)
-                && (wants_on_link || live.quality.wants_replacement(peer, now)))
-            || bypass
-        {
-            peers.entry(peer).or_default().push(hint);
-        }
-    }
-    let round = *dial_cursor;
-    let peer_count = peers.len();
-    // A peer that became known or authorized while running is dialled at
-    // this boundary, ahead of the round robin, and does not advance it.
-    let owed = fresh.take(&peers);
-    let order = peers.keys().copied().collect::<Vec<_>>();
-    #[cfg(test)]
-    let order = super::test_controls::round_robin_order(order);
-    let selected = owed.or_else(|| order.get(round % peer_count.max(1)).copied())?;
-    let (target, hints) = peers.get_key_value(&selected)?;
-    let peer_cycle = if owed.is_some() { 0 } else { round / peer_count.max(1) };
-    let bypass_record = live.directory.usable(target, unix_now).and_then(|contact| {
-        let record = &contact.endpoint.record;
-        let version = (record.generation, record.sequence);
-        (!live.quality.allows_replacement(*target, now)
-            && super::retry_schedule::wants_on_link_path(live.active, *target, &networks)
-            && live.quality.allows_on_link_bypass(*target, version))
-        .then_some(version)
-    });
-    let mut candidates = if bypass_record.is_some() {
-        on_link_bypass_candidates(live.directory, *target, &networks, unix_now)
-    } else {
-        recovery_candidates(hints, &networks, peer_cycle)
-    };
-    let quality_replacement = live.quality.wants_replacement(*target, now);
-    if let Some(active) = live.active.get(target).filter(|active| !active.is_relayed()) {
-        path_class::retain_for_connected(&mut candidates, active.remote_address(), &networks, quality_replacement);
-    }
-    if owed.is_none() {
-        *dial_cursor = dial_cursor.wrapping_add(1);
-    }
-    if quality_replacement {
-        live.quality.mark_attempt(*target, now);
-    }
-    if candidates.is_empty() {
-        #[cfg(test)]
-        super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::EmptyCandidates);
-        return Some(RememberedPeerSchedule {
-            target: *target,
-            direct_started: false,
-        });
-    }
-    if let Some(record) = bypass_record {
-        live.quality.mark_on_link_bypass(*target, record, now);
-    }
-    #[cfg(test)]
-    if candidates
-        .iter()
-        .any(|(_, address)| networks.iter().any(|network| network.contains(address.ip())))
-    {
-        super::test_controls::note_recovery_event(super::test_controls::RecoveryEvent::OnLinkDial);
-    }
-    let endpoint = endpoint.clone();
-    let snapshot = live.snapshot(device);
-    let capped_address = live.quality.capped_address(*target);
-    tasks.spawn(async move {
-        let authenticated = dial_peer(
-            &endpoint,
-            &SessionAuthentication {
-                local_contact: &snapshot.local_contact,
-                device: &snapshot.device,
-                root_key: &snapshot.root_key,
-                revocations: &snapshot.revocations,
-                page: &snapshot.page,
-                blocks: &snapshot.blocks,
-            },
-            &candidates,
-            capped_address,
-        )
-        .await;
-        completed(
-            ConnectionOrigin::Outbound,
-            true,
-            authenticated,
-            &snapshot.registered,
-            &snapshot.recent_admissions,
-        )
-        .await
-    });
-    Some(RememberedPeerSchedule {
-        target: *target,
-        direct_started: true,
-    })
-}
-
 #[cfg(test)]
 mod recovery_tests;
 
-pub(super) async fn reset_network_recovery(
+pub(super) fn reset_network_recovery(
     active: &mut BTreeMap<NodeId, ActiveConnection>,
     noncanonical: &mut BTreeSet<NodeId>,
-    pending: [&mut tokio::task::JoinSet<SessionTaskResult>; 3],
-    outbound_in_flight: &mut bool,
+    pending: [&mut SessionTasks; 3],
+    dials: &mut OutboundDials,
     known_networks: &mut Vec<network::InterfaceNetwork>,
 ) {
-    // In-flight attempts captured the old local contact and route selection.
-    // Drain cancellation results before the ordinary join loop can see them.
+    let networks = network::interface_networks();
+    // Attempts begun before the change captured the old local contact and
+    // route selection. The rest already run on the networks as they are now.
+    dials.clear();
     for tasks in pending {
-        tasks.shutdown().await;
+        tasks.end_obsolete(networks.as_deref().unwrap_or_default(), dials);
     }
-    *outbound_in_flight = false;
-    if let Ok(networks) = network::interface_networks() {
+    if let Ok(networks) = networks {
         super::active::retire_unroutable(active, &networks);
         noncanonical.retain(|peer| active.contains_key(peer));
         *known_networks = networks;
@@ -588,11 +545,14 @@ pub(super) fn schedule_incoming_peer(
     incoming: Incoming,
     capped_server_config: Option<Arc<quinn::ServerConfig>>,
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
     let snapshot = live.snapshot(device);
-    tasks.spawn(async move {
+    // This reads the interfaces once per accepted handshake, which inbound
+    // admission bounds per source and the pending pools bound in total.
+    let footing = Footing::now([incoming.remote_address().ip()]);
+    tasks.spawn(footing, None, async move {
         let connecting = match capped_server_config {
             Some(config) => incoming.accept_with(config),
             None => incoming.accept(),
@@ -629,14 +589,7 @@ pub(super) fn schedule_incoming_peer(
             }
             _ => None,
         };
-        completed(
-            ConnectionOrigin::Inbound,
-            false,
-            authenticated,
-            &snapshot.registered,
-            &snapshot.recent_admissions,
-        )
-        .await
+        completed(ConnectionOrigin::Inbound, false, authenticated, &snapshot).await
     });
 }
 
@@ -644,7 +597,7 @@ pub(super) fn schedule_rendezvous_offers(
     endpoint: &Endpoint,
     offers: Vec<RendezvousOfferEvent>,
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
     let mut scheduled = std::collections::BTreeSet::new();
@@ -663,7 +616,7 @@ pub(super) fn schedule_rendezvous_offers(
         };
         let endpoint = endpoint.clone();
         let snapshot = live.snapshot(device);
-        tasks.spawn(async move {
+        tasks.spawn(Footing::now([offer.address.ip()]), None, async move {
             let authenticated = dial_observed_peer(
                 &endpoint,
                 &SessionAuthentication {
@@ -678,17 +631,10 @@ pub(super) fn schedule_rendezvous_offers(
                 offer.address,
             )
             .await;
-            completed(
-                ConnectionOrigin::Outbound,
-                false,
-                authenticated,
-                &snapshot.registered,
-                &snapshot.recent_admissions,
-            )
-            .await
+            completed(ConnectionOrigin::Outbound, false, authenticated, &snapshot).await
         });
     }
 }
 
 #[cfg(test)]
-mod session_tests;
+pub(super) mod session_tests;

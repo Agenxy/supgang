@@ -58,62 +58,122 @@ impl AsyncUdpSocket for Addressed {
     }
 }
 
+/// Two connected computers, of which the second can leave the network.
+struct Pair {
+    network: Arc<Network>,
+    second_host: crate::simnet::HostId,
+    first: Peer,
+    second: Peer,
+    /// The first computer's end, and the second's.
+    connection: quinn::Connection,
+    _inbound: quinn::Connection,
+}
+
+async fn connected_pair(seed: u64) -> Result<Pair, Box<dyn std::error::Error>> {
+    let network = Network::new(seed);
+    let site = network.add_site(SiteSpec {
+        v4: Some(V4Access::Public {
+            first: Ipv4Addr::new(9, 9, 9, 10),
+        }),
+        v6: None,
+    })?;
+    let first_host = network.add_host(Some(site))?;
+    let second_host = network.add_host(Some(site))?;
+    let second_address = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(9, 9, 9, 11)), 44_330);
+    let root = RootIdentity::generate()?;
+    let key = root.verifying_key();
+    let first = Peer::new(
+        &root,
+        1,
+        Arc::new(Addressed {
+            inner: network.bind(first_host, 44_330)?,
+            address: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(9, 9, 9, 10)), 44_330),
+        }),
+    )?;
+    let second = Peer::new(
+        &root,
+        2,
+        Arc::new(Addressed {
+            inner: network.bind(second_host, 44_330)?,
+            address: second_address,
+        }),
+    )?;
+    let authentication = first.authentication(&key);
+    let targets = [second_address];
+    let (dialed, accepted) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            dial_addresses(&first.endpoint, &authentication, &second.contact, &targets),
+            second.accept(&key),
+        )
+    })
+    .await?;
+    let (_, connection) = dialed.ok_or("dial failed")?;
+    let inbound = accepted?;
+    Ok(Pair {
+        network,
+        second_host,
+        first,
+        second,
+        connection,
+        _inbound: inbound,
+    })
+}
+
 #[test]
 fn a_peer_that_left_the_network_is_judged_gone_and_a_present_one_is_not() -> Result<(), Box<dyn std::error::Error>> {
     transport::build_runtime()?.block_on(async {
-        let network = Network::new(31);
-        let site = network.add_site(SiteSpec {
-            v4: Some(V4Access::Public {
-                first: Ipv4Addr::new(9, 9, 9, 10),
-            }),
-            v6: None,
-        })?;
-        let first_host = network.add_host(Some(site))?;
-        let second_host = network.add_host(Some(site))?;
-        let second_address = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(9, 9, 9, 11)), 44_330);
-        let root = RootIdentity::generate()?;
-        let key = root.verifying_key();
-        let first = Peer::new(
-            &root,
-            1,
-            Arc::new(Addressed {
-                inner: network.bind(first_host, 44_330)?,
-                address: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(9, 9, 9, 10)), 44_330),
-            }),
-        )?;
-        let second = Peer::new(
-            &root,
-            2,
-            Arc::new(Addressed {
-                inner: network.bind(second_host, 44_330)?,
-                address: second_address,
-            }),
-        )?;
-        let authentication = first.authentication(&key);
-        let targets = [second_address];
-        let (dialed, accepted) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(
-                dial_addresses(&first.endpoint, &authentication, &second.contact, &targets),
-                second.accept(&key),
-            )
-        })
-        .await?;
-        let (_, connection) = dialed.ok_or("dial failed")?;
-        let _inbound = accepted?;
+        let pair = connected_pair(31).await?;
+        assert!(crate::service::liveness::is_live(&pair.connection).await);
 
-        assert!(crate::service::liveness::is_live(&connection).await);
-
-        network.move_host(second_host, None)?;
+        pair.network.move_host(pair.second_host, None)?;
         let started = tokio::time::Instant::now();
-        assert!(!crate::service::liveness::is_live(&connection).await);
+        assert!(!crate::service::liveness::is_live(&pair.connection).await);
         assert!(
             started.elapsed() <= Duration::from_secs(6),
             "probe took {:?}",
             started.elapsed()
         );
 
-        first.endpoint.close(0_u8.into(), b"test complete");
-        second.endpoint.close(0_u8.into(), b"test complete");
+        pair.first.endpoint.close(0_u8.into(), b"test complete");
+        pair.second.endpoint.close(0_u8.into(), b"test complete");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+}
+
+/// A tunnel still draining from a replaced session must learn that its peer
+/// vanished about as soon as one on the current session does.
+#[test]
+fn a_draining_tunnel_ends_soon_after_its_peer_vanishes() -> Result<(), Box<dyn std::error::Error>> {
+    transport::build_runtime()?.block_on(async {
+        let temporary = crate::storage::test_tempdir()?;
+        let state = crate::state::initialize(temporary.path().join("state"))?;
+        let pair = connected_pair(32).await?;
+        let peer = pair.second.device.node_id();
+        let authorization = crate::service::active::SessionAuthorization::new(60, 1).ok_or("expired")?;
+        let held = crate::service::active::ActiveConnection::new(
+            pair.connection.clone(),
+            authorization,
+            crate::record::Capabilities::NONE,
+        );
+        let _tunnel = Arc::clone(&held.tunnel_admission).try_acquire_owned()?;
+        let mut draining = crate::service::draining::DrainingConnections::default();
+        draining.begin(peer, held, 0, tokio::time::Instant::now());
+        draining.reap(state.revocations(), tokio::time::Instant::now());
+        assert!(draining.contains(peer));
+
+        pair.network.move_host(pair.second_host, None)?;
+        tokio::time::timeout(Duration::from_secs(25), async {
+            while draining.contains(peer) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                draining.reap(state.revocations(), tokio::time::Instant::now());
+            }
+        })
+        .await
+        .map_err(|_| "the draining tunnel was still held")?;
+        assert!(pair.connection.close_reason().is_some());
+
+        pair.first.endpoint.close(0_u8.into(), b"test complete");
+        pair.second.endpoint.close(0_u8.into(), b"test complete");
         Ok::<(), Box<dyn std::error::Error>>(())
     })
 }

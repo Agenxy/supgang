@@ -184,7 +184,7 @@ const fn is_local_scope(ip: IpAddr) -> bool {
     }
 }
 
-const fn is_globally_routable(ip: IpAddr) -> bool {
+pub(crate) const fn is_globally_routable(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(value) => {
             let [first, second, third, _] = value.octets();
