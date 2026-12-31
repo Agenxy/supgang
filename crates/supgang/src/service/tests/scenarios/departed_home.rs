@@ -14,11 +14,14 @@ use std::{
 };
 
 use super::{
-    CELLULAR_PREFIX, Error, HomeGateway, Ipv6Policy, LAPTOP, PAIRING, PORT, ROAMING, SOLIS, STALE_PATH_RETIREMENT,
-    World, cellular_site, connection, connection_history, eventually, home_site, open_tunnel, tunnel_round_trip,
-    wait_connected,
+    super::sim_harness::Computer, CELLULAR_PREFIX, Error, HomeGateway, Ipv6Policy, LAPTOP, PAIRING, PORT, ROAMING,
+    SOLIS, STALE_PATH_RETIREMENT, World, cellular_site, connection, connection_history, eventually, home_site,
+    moved::events_since, open_tunnel, tunnel_round_trip, wait_connected,
 };
-use crate::simnet::{Network, SiteId, SiteSpec};
+use crate::{
+    control::ConnectionEvent,
+    simnet::{Network, SiteId, SiteSpec},
+};
 
 /// From the laptop's service noticing its new network until a dead session is
 /// retired: one probe over a LAN-speed session (two 500 ms windows), plus one
@@ -100,6 +103,15 @@ pub(super) fn move_to_cellular(world: &World) -> Result<SiteId, Error> {
     Ok(away)
 }
 
+/// The first session that ended after `before` was read. The connections the
+/// computers replaced while pairing stay in the history and do not count.
+fn ended_since(laptop: &Computer, before: &[ConnectionEvent]) -> Result<Option<ConnectionEvent>, Error> {
+    Ok(events_since(&connection_history(laptop)?, before)
+        .iter()
+        .find(|event| event.event == "ended")
+        .cloned())
+}
+
 #[test]
 fn a_session_carried_to_the_new_network_keeps_its_tunnel() -> Result<(), Error> {
     let world = connected_over_ipv6(LAPTOP, 106)?;
@@ -109,14 +121,11 @@ fn a_session_carried_to_the_new_network_keeps_its_tunnel() -> Result<(), Error> 
     let mut held = open_tunnel(laptop, solis.node, "ssh")?;
     held.write_all(b"before")?;
 
+    let before = connection_history(laptop)?;
     move_to_cellular(&world)?;
     wait_cellular_ipv6(&world)?;
     // Longer than the probe takes: its verdict must have been to keep it.
-    let ended = eventually(DEAD_SESSION_RETIREMENT, || {
-        Ok(connection_history(laptop)?
-            .into_iter()
-            .find(|event| event.event == "ended"))
-    })?;
+    let ended = eventually(DEAD_SESSION_RETIREMENT, || ended_since(laptop, &before))?;
     assert!(
         ended.is_none(),
         "a working session was ended; {}",
@@ -140,13 +149,10 @@ fn a_session_the_move_killed_is_retired_and_replaced_promptly() -> Result<(), Er
     let laptop = world.fleet.computer(LAPTOP)?;
     let echo = super::super::sim_harness::expose_echo(solis, "ssh")?;
 
+    let before = connection_history(laptop)?;
     move_to_cellular(&world)?;
-    let retired = eventually(DEAD_SESSION_RETIREMENT, || {
-        Ok(connection_history(laptop)?
-            .into_iter()
-            .find(|event| event.event == "ended"))
-    })?
-    .ok_or_else(|| format!("the dead home session was kept; {}", world.fleet.histories()))?;
+    let retired = eventually(DEAD_SESSION_RETIREMENT, || ended_since(laptop, &before))?
+        .ok_or_else(|| format!("the dead home session was kept; {}", world.fleet.histories()))?;
     assert_eq!(retired.reason, "local network left this computer");
 
     wait_cellular_ipv6(&world)?;
