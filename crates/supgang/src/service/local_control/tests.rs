@@ -544,6 +544,15 @@ fn a_replaced_fallback_is_never_read_as_a_disconnection() -> Result<(), Box<dyn 
             local_state,
             draining
         ));
+        // It ends the fallback a grace period later: the peer may still be
+        // proving the preferred connection, not yet using it.
+        let now = tokio::time::Instant::now();
+        draining.reap(local_state.revocations(), now);
+        assert!(
+            fallback.close_reason().is_none(),
+            "the fallback closed while the peer may still be proving the preferred connection"
+        );
+        draining.reap(local_state.revocations(), now + crate::service::draining::SWITCH_GRACE);
         assert!(fallback.close_reason().is_some(), "the replaced fallback was left open");
         assert!(preferred.close_reason().is_none());
         assert!(snapshot_reports_connected(&snapshots, peer)?);
