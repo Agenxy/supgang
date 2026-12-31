@@ -132,7 +132,7 @@ supgang vault limit-members NAME --expect-fingerprint FINGERPRINT --member PEER.
   lists, and the owner types a confirmation. Without a terminal it needs
   `--accept-permanent-limit`. If the key changed after the lists were shown, nothing is written.
 - **Where it runs.** On the computer that holds the hive root, because only that one knows who is a
-  current member. The root key signs nothing. The enclave opens the vault without asking for owner
+  current member. The root key signs nothing. The Secure Enclave, or the TPM on Linux, opens the vault without asking for owner
   presence, as for a signature. The service may be running or stopped.
 - **How it is written.** The seed is sealed again with the new policy as associated data. The new
   entry must open to the same public key before anything is written. Then the audit records
