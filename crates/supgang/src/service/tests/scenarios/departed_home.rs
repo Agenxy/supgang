@@ -78,7 +78,9 @@ fn connected_over_ipv6(dialer: usize, seed: u64) -> Result<World, Error> {
         for (from, to) in [(LAPTOP, SOLIS), (SOLIS, LAPTOP)] {
             wait_connected(&fleet, from, to, PAIRING)?.ok_or("the computers never connected at home")?;
         }
-        return Ok(World { network, home, fleet });
+        let world = World { network, home, fleet };
+        super::moved::settle(&world)?;
+        return Ok(world);
     }
     Err("no pairing had the wanted node order".into())
 }
@@ -151,4 +153,24 @@ fn a_session_the_move_killed_is_retired_and_replaced_promptly() -> Result<(), Er
     assert_eq!(tunnel_round_trip(laptop, solis.node, "ssh", b"new")?, b"new");
     echo.join().map_err(|_| "echo server panicked")??;
     Ok(())
+}
+
+#[test]
+fn leaving_while_the_first_dials_still_cross_leaves_no_false_connection() -> Result<(), Error> {
+    let world = super::just_met_at_home(
+        HomeGateway {
+            ipv4_forward: false,
+            ipv6: Ipv6Policy::DefaultDeny,
+        },
+        108,
+    )?;
+    let solis = world.fleet.computer(SOLIS)?.node;
+    move_to_cellular(&world)?;
+    eventually(STALE_PATH_RETIREMENT, || {
+        Ok(connection(world.fleet.computer(LAPTOP)?, solis)?
+            .is_none()
+            .then_some(()))
+    })?
+    .ok_or_else(|| format!("the home connection was kept; {}", world.fleet.histories()))?;
+    super::assert_unreachable(&world)
 }

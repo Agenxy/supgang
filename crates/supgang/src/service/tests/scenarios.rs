@@ -252,7 +252,16 @@ fn cellular_site() -> SiteSpec {
 
 /// Pairs Solis and the laptop at home, starts both services, and waits for
 /// them to connect, as the owner's computers are before a trip.
+/// Both computers connected at home and no longer replacing connections.
 fn paired_at_home(gateway: HomeGateway, seed: u64) -> Result<World, Error> {
+    let world = just_met_at_home(gateway, seed)?;
+    moved::settle(&world)?;
+    Ok(world)
+}
+
+/// Both computers connected at home. Each dials the other at start, so the
+/// preferred connection may still be about to replace the other one.
+fn just_met_at_home(gateway: HomeGateway, seed: u64) -> Result<World, Error> {
     let network = Network::new(seed);
     let home = network.add_site(home_site(gateway))?;
     let solis = network.add_host(Some(home))?;

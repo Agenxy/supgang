@@ -1,17 +1,35 @@
 //! Moving the laptop between networks, and telling the events recorded after a
 //! move from those before it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{
     super::sim_harness::{Error, connection, eventually},
-    LAPTOP, SOLIS, World, connection_history,
+    LAPTOP, PAIRING, SOLIS, World, connection_history,
 };
 use crate::{control::ConnectionEvent, simnet::SiteSpec};
 
 /// After a move, the connection over the old network must stop being
 /// reported within this bound; the service polls interfaces every five seconds.
 pub(super) const STALE_PATH_RETIREMENT: Duration = Duration::from_secs(10);
+
+/// Neither end's history changes for this long once their dials at start,
+/// which may cross, are done.
+const SETTLED: Duration = Duration::from_secs(3);
+
+/// Waits until neither computer has replaced a connection for [`SETTLED`], so
+/// that what a test sees after a move is due to the move.
+pub(super) fn settle(world: &World) -> Result<(), Error> {
+    let mut last = (String::new(), Instant::now());
+    eventually(PAIRING, || {
+        let now = world.fleet.histories();
+        if now != last.0 {
+            last = (now, Instant::now());
+        }
+        Ok((last.1.elapsed() >= SETTLED).then_some(()))
+    })?
+    .ok_or_else(|| format!("the home connection never settled; {}", world.fleet.histories()).into())
+}
 
 /// Moves the laptop to a new site and waits until its service has noticed:
 /// the connection made over the home LAN is no longer reported.
