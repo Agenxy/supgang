@@ -1,5 +1,7 @@
 //! Bounded audit reservations and activation checks.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 pub(in crate::vault) fn preflight_nonce(directory: &Path, nonce: &[u8; 32]) -> Result<(), VaultError> {
@@ -74,51 +76,104 @@ pub(in crate::vault) fn create_activated(
     )
 }
 
-/// Return the durable state of this exact purpose, key and policy tuple.
-pub(in crate::vault) fn creation_state(
+/// Reserves a shorter member list, before the vault holds it.
+pub(in crate::vault) fn limit_reserved(
     directory: &Path,
+    requester: NodeId,
     purpose: &str,
     policy: &[u8],
     public_key: &[u8; 32],
-) -> Result<Option<bool>, VaultError> {
-    let digest: [u8; 32] = Sha256::digest(policy).into();
-    let event = Event {
-        requester: NodeId::from_bytes([0; 32]),
-        action: Action::CreateActivated,
-        purpose,
-        context: None,
-        digest: &digest,
-        public_key: Some(public_key),
-    };
-    let _lock = Lock::open_briefly(directory, LOCK_NAME).map_err(|_| VaultError::AgentAudit)?;
-    Ok(scan(directory)?.created_keys.get(&key_ref(&event)?).copied())
+) -> Result<(), VaultError> {
+    limit(directory, Action::LimitReserved, requester, purpose, policy, public_key)
 }
 
-/// Refuse signing by a remote-created key until its activation is durable.
+/// Puts a reserved list in force once the vault holds it durably, and retires
+/// the key's earlier policies for good.
+pub(in crate::vault) fn limit_activated(
+    directory: &Path,
+    requester: NodeId,
+    purpose: &str,
+    policy: &[u8],
+    public_key: &[u8; 32],
+) -> Result<(), VaultError> {
+    limit(
+        directory,
+        Action::LimitActivated,
+        requester,
+        purpose,
+        policy,
+        public_key,
+    )
+}
+
+fn limit(
+    directory: &Path,
+    action: Action,
+    requester: NodeId,
+    purpose: &str,
+    policy: &[u8],
+    public_key: &[u8; 32],
+) -> Result<(), VaultError> {
+    append(
+        directory,
+        Event {
+            requester,
+            action,
+            purpose,
+            context: None,
+            digest: &Sha256::digest(policy).into(),
+            public_key: Some(public_key),
+        },
+        true,
+        None,
+    )
+}
+
+/// How the audit names one encoded policy.
+pub(in crate::vault) fn policy_digest(policy: &[u8]) -> String {
+    hex::encode(Sha256::digest(policy))
+}
+
+/// Every policy this key ever had, by [`policy_digest`].
+pub(in crate::vault) fn key_states(
+    directory: &Path,
+    purpose: &str,
+    public_key: &[u8; 32],
+) -> Result<BTreeMap<String, KeyState>, VaultError> {
+    let _lock = Lock::open_briefly(directory, LOCK_NAME).map_err(|_| VaultError::AgentAudit)?;
+    Ok(scan(directory)?
+        .keys
+        .of_key(&policy_ref(purpose, &[], public_key))
+        .map(|(digest, state)| (digest.to_owned(), state))
+        .collect())
+}
+
+fn policy_ref(purpose: &str, policy: &[u8], public_key: &[u8; 32]) -> KeyRef {
+    (
+        purpose.to_owned(),
+        hex::encode(Sha256::digest(public_key)),
+        policy_digest(policy),
+    )
+}
+
+/// Refuses signing under a policy that is not in force: a remote creation or a
+/// member limit that did not finish, or a list that a shorter one replaced.
 pub(in crate::vault) fn ensure_activated(
     directory: &Path,
     purpose: &str,
     policy: &[u8],
     public_key: &[u8; 32],
 ) -> Result<(), VaultError> {
-    let digest: [u8; 32] = Sha256::digest(policy).into();
-    let event = Event {
-        requester: NodeId::from_bytes([0; 32]),
-        action: Action::CreateActivated,
-        purpose,
-        context: None,
-        digest: &digest,
-        public_key: Some(public_key),
-    };
     let _lock = Lock::open_briefly(directory, LOCK_NAME).map_err(|_| VaultError::AgentAudit)?;
     let state = scan(directory)?;
     if state.sequence == 0 {
         return Err(VaultError::AgentAudit);
     }
-    if state.created_keys.get(&key_ref(&event)?) == Some(&true) {
-        Ok(())
-    } else {
-        Err(VaultError::AgentPolicyDenied)
+    match state.keys.get(&policy_ref(purpose, policy, public_key)) {
+        Some(KeyState::Active) => Ok(()),
+        Some(KeyState::Retired) => Err(VaultError::AgentPolicyReplaced),
+        Some(KeyState::LimitPending) => Err(VaultError::MemberLimitUnfinished),
+        Some(KeyState::CreationPending) | None => Err(VaultError::AgentPolicyDenied),
     }
 }
 

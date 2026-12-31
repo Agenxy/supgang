@@ -17,6 +17,7 @@ mod gang_names;
 mod live_root;
 mod lossy_path;
 mod member_block;
+mod member_limit;
 mod missing_limits;
 mod peer_restart;
 mod production;

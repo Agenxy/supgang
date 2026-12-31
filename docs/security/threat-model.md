@@ -210,6 +210,8 @@ Trust boundaries:
 23. While the owner has any limit set, a release that refuses unknown settings and does not know the
     owner's limits does not start on this state. A crash while a limit is set or lifted never leaves a
     saved limit without the notes that ask for it.
+24. The member list of an agent key only gets shorter. The audit retires every earlier list, so an older
+    vault file neither signs under a longer list nor can be given another policy.
 
 ## Threat analysis
 

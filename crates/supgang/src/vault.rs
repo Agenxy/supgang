@@ -35,6 +35,7 @@ mod enclave;
 mod error;
 mod format;
 mod keys;
+mod limit;
 mod lms;
 mod lms_rfc;
 mod lock;
@@ -58,6 +59,7 @@ pub(crate) use enclave::PlatformVaultKey as ServiceEnclave;
 pub use enclave::{Enclave, PlatformVaultKey};
 pub use error::VaultError;
 use format::{decode, encode};
+pub use limit::{MemberLimit, limit_members, preview_member_limit};
 #[cfg(test)]
 pub(crate) use lms::derive_public_h5_for_test;
 pub use lms::{
