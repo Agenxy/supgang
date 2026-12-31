@@ -29,7 +29,7 @@ jobs:
       - name: Install the Python script runner
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.14"
+          version: "0.14.0"
           python-version: "3.15.2"
           enable-cache: false
       - name: Install the pinned Python interpreter
@@ -69,7 +69,7 @@ jobs:
       - name: Enforce dependency policy
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          rust-version: "1.100.1"
+          rust-version: "1.101.0"
           command: check licenses sources
 
   publish-netwatch:
