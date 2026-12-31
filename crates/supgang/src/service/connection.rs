@@ -19,6 +19,7 @@ pub(super) async fn dial_peer(
     authentication: &SessionAuthentication<'_>,
     candidates: &[(PeerContact, SocketAddr)],
     capped_address: Option<SocketAddr>,
+    yielding: Option<Yielding>,
 ) -> Option<(AuthenticatedExchange, Connection)> {
     let local_networks = network::interface_networks().unwrap_or_default();
     let candidates = candidates
@@ -27,7 +28,7 @@ pub(super) async fn dial_peer(
         .map(|(expected, address)| (expected, *address))
         .take(network::MAX_DIAL_CANDIDATES_PER_ROUND)
         .collect::<Vec<_>>();
-    dial_candidates(endpoint, authentication, &candidates, capped_address).await
+    dial_candidates(endpoint, authentication, &candidates, capped_address, yielding).await
 }
 
 pub(super) async fn dial_observed_peer(
@@ -58,7 +59,7 @@ pub(super) async fn dial_addresses(
         .take(network::MAX_DIAL_CANDIDATES_PER_ROUND)
         .map(|address| (expected, *address))
         .collect::<Vec<_>>();
-    dial_candidates(endpoint, authentication, &candidates, None).await
+    dial_candidates(endpoint, authentication, &candidates, None, None).await
 }
 
 async fn dial_candidates(
@@ -66,6 +67,7 @@ async fn dial_candidates(
     authentication: &SessionAuthentication<'_>,
     candidates: &[(&PeerContact, SocketAddr)],
     capped_address: Option<SocketAddr>,
+    mut yielding: Option<Yielding>,
 ) -> Option<(AuthenticatedExchange, Connection)> {
     let mut attempts = tokio::task::JoinSet::new();
     for (index, (expected, address)) in candidates
@@ -90,7 +92,14 @@ async fn dial_candidates(
             Some((index, connection))
         });
     }
-    while let Some(joined) = attempts.join_next().await {
+    loop {
+        // Only a connection this end has not begun to authenticate yields:
+        // the peer cannot have admitted it.
+        let joined = tokio::select! {
+            biased;
+            () = yielded(&mut yielding) => return None,
+            joined = attempts.join_next() => joined?,
+        };
         let Ok(Some((index, connection))) = joined else {
             continue;
         };
@@ -106,7 +115,19 @@ async fn dial_candidates(
         }
         connection.close(1_u8.into(), b"authentication failed");
     }
-    None
+}
+
+/// Turns true once a session with the dialed peer exists by other means.
+pub(super) type Yielding = tokio::sync::watch::Receiver<bool>;
+
+/// Waits until the dial should yield, forever if nothing can tell it to.
+async fn yielded(yielding: &mut Option<Yielding>) {
+    if let Some(yielding) = yielding
+        && yielding.wait_for(|yields| *yields).await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 pub(super) const fn candidate_race_delay(index: usize) -> Duration {

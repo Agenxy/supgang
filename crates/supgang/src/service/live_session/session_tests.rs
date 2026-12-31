@@ -25,41 +25,30 @@ use crate::{
 };
 
 #[test]
-fn simultaneous_replacement_proofs_choose_the_same_preferred_connection() {
-    let lower = NodeId::from_bytes([1; 32]);
-    let higher = NodeId::from_bytes([2; 32]);
-    assert!(super::super::peer_actor::preferred_over_pending(
-        lower,
-        higher,
-        ConnectionOrigin::Inbound,
-        ConnectionOrigin::Outbound,
-    ));
-    assert!(super::super::peer_actor::preferred_over_pending(
-        higher,
-        lower,
-        ConnectionOrigin::Outbound,
-        ConnectionOrigin::Inbound,
-    ));
-    assert!(!super::super::peer_actor::preferred_over_pending(
-        lower,
-        higher,
-        ConnectionOrigin::Outbound,
-        ConnectionOrigin::Inbound,
-    ));
-}
-
-#[test]
 fn network_change_drains_obsolete_handshakes_in_every_lane() -> Result<(), Box<dyn std::error::Error>> {
     transport::build_runtime()?.block_on(async {
-        let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(std::future::pending::<super::SessionTaskResult>());
-        let mut inbound = tokio::task::JoinSet::new();
-        inbound.spawn(std::future::pending::<super::SessionTaskResult>());
-        let mut priority = tokio::task::JoinSet::new();
-        priority.spawn(std::future::pending::<super::SessionTaskResult>());
+        let mut tasks = super::SessionTasks::default();
+        tasks.spawn(
+            super::Footing::default(),
+            None,
+            std::future::pending::<super::SessionTaskResult>(),
+        );
+        let mut inbound = super::SessionTasks::default();
+        inbound.spawn(
+            super::Footing::default(),
+            None,
+            std::future::pending::<super::SessionTaskResult>(),
+        );
+        let mut priority = super::SessionTasks::default();
+        priority.spawn(
+            super::Footing::default(),
+            None,
+            std::future::pending::<super::SessionTaskResult>(),
+        );
         let mut active = BTreeMap::new();
         let mut noncanonical = BTreeSet::new();
-        let mut in_flight = true;
+        let mut in_flight = super::OutboundDials::default();
+        in_flight.start(crate::ids::NodeId::from_bytes([5; 32]), true);
         let mut known_networks = Vec::new();
         super::reset_network_recovery(
             &mut active,
@@ -67,10 +56,10 @@ fn network_change_drains_obsolete_handshakes_in_every_lane() -> Result<(), Box<d
             [&mut tasks, &mut inbound, &mut priority],
             &mut in_flight,
             &mut known_networks,
-        )
-        .await;
-        assert!(!in_flight);
-        assert!(tasks.is_empty());
+        );
+        assert!(!in_flight.round_in_flight());
+        assert!(!in_flight.dialing(&crate::ids::NodeId::from_bytes([5; 32])));
+        assert_eq!(tasks.len(), 0);
         assert!(tasks.try_join_next().is_none());
         assert!(inbound.try_join_next().is_none());
         assert!(priority.try_join_next().is_none());
@@ -78,7 +67,47 @@ fn network_change_drains_obsolete_handshakes_in_every_lane() -> Result<(), Box<d
     Ok(())
 }
 
-async fn connection_pair(
+#[test]
+fn network_change_keeps_only_replacements_begun_on_a_network_still_attached() -> Result<(), Box<dyn std::error::Error>>
+{
+    transport::build_runtime()?.block_on(async {
+        let identity = TransportIdentity::generate()?;
+        let server = Endpoint::server(identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let client = Endpoint::server(identity.server_config()?, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let network =
+            |address: [u8; 4]| crate::network::InterfaceNetwork::new(address.into(), [255, 255, 255, 0].into());
+        let home = network([192, 168, 1, 2]);
+        let hotel = network([10, 0, 0, 2]);
+        let mut replacements = BTreeMap::new();
+        let mut held = Vec::new();
+        for (node, on) in [(1, home), (2, hotel)] {
+            let (connection, incoming) = connection_pair(&server, &client, identity.key_id()).await?;
+            held.push((connection.clone(), incoming));
+            replacements.insert(
+                NodeId::from_bytes([node; 32]),
+                super::PendingReplacement {
+                    connection,
+                    old_id: 0,
+                    origin: ConnectionOrigin::Outbound,
+                    footing: super::Footing::on(vec![on], []),
+                },
+            );
+        }
+        super::cancel_departed_replacements(&mut replacements, &[home]);
+        assert_eq!(
+            replacements.keys().copied().collect::<Vec<_>>(),
+            [NodeId::from_bytes([1; 32])]
+        );
+        let open = held
+            .iter()
+            .map(|(connection, _)| connection.close_reason().is_none())
+            .collect::<Vec<_>>();
+        assert_eq!(open, [true, false]);
+        Ok(())
+    })
+}
+
+pub(in crate::service) async fn connection_pair(
     server: &Endpoint,
     client: &Endpoint,
     server_key: crate::ids::TransportKeyId,
@@ -259,8 +288,8 @@ impl RejectedDurableSnapshot {
 }
 
 #[test]
-fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() -> Result<(), Box<dyn std::error::Error>>
-{
+fn rejected_and_unproved_sessions_keep_the_live_one_and_have_no_durable_effect()
+-> Result<(), Box<dyn std::error::Error>> {
     transport::build_runtime()?.block_on(async {
         let temporary = crate::storage::test_tempdir()?;
         let state_path = temporary.path().join("state");
@@ -385,13 +414,13 @@ fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() ->
         };
         let mut draining = super::super::draining::DrainingConnections::default();
         let mut replacements = BTreeMap::new();
-        let mut replacement_tasks = tokio::task::JoinSet::new();
+        let mut replacement_tasks = super::Finishing::default();
         let mut quality = super::super::path_quality::PathQualityWatch::default();
         noncanonical_outbound.insert(peer.node_id());
-        let preferred_origin = if local_state.identity().device.node_id() < peer.node_id() {
-            ConnectionOrigin::Outbound
+        let (preferred_origin, fallback_origin) = if local_state.identity().device.node_id() < peer.node_id() {
+            (ConnectionOrigin::Outbound, ConnectionOrigin::Inbound)
         } else {
-            ConnectionOrigin::Inbound
+            (ConnectionOrigin::Inbound, ConnectionOrigin::Outbound)
         };
         LiveSessionState {
             update: None,
@@ -415,15 +444,61 @@ fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() ->
         .finish_authenticated(
             stale,
             exchange(),
-            preferred_origin,
+            (fallback_origin, super::Footing::default()),
             None,
             Some((existing_id.wrapping_add(1), true)),
+            None,
         )?;
         assert_eq!(
             active.get(&peer.node_id()).map(|active| active.stable_id()),
             Some(existing_id)
         );
         before.assert_unchanged(&local_state, &directory, &config, &local_contact, &peer_journal)?;
+        // Dials crossed: whether or not this end already held the fallback
+        // when the preferred connection began, and whether or not an earlier
+        // session had just ended, it keeps the fallback until the peer proves
+        // it has the preferred one too, and closes neither.
+        for registered_old in [
+            None,
+            Some((existing_id, true)),
+            Some((existing_id.wrapping_add(1), false)),
+            Some((existing_id.wrapping_add(1), true)),
+        ] {
+            let (preferred, _remote) = connection_pair(&server, &client, server_identity.key_id()).await?;
+            LiveSessionState {
+                update: None,
+                local_node: local_state.identity().device.node_id(),
+                local_state: &mut local_state,
+                directory: &mut directory,
+                config: &mut config,
+                local_contact: &mut local_contact,
+                active: &mut active,
+                draining: &mut draining,
+                replacements: &mut replacements,
+                replacement_tasks: &mut replacement_tasks,
+                quality: &mut quality,
+                noncanonical_outbound: &mut noncanonical_outbound,
+                known_networks: &[],
+                page_sender: &page_sender,
+                event_sender: &event_sender,
+                actor_tasks: &mut actor_tasks,
+                gossip_cursor: &mut gossip_cursor,
+            }
+            .finish_authenticated(
+                preferred.clone(),
+                exchange(),
+                (preferred_origin, super::Footing::default()),
+                None,
+                registered_old,
+                None,
+            )?;
+            let held = active.get(&peer.node_id()).ok_or("fallback dropped before proof")?;
+            assert_eq!(held.stable_id(), existing_id);
+            assert!(held.close_reason().is_none() && preferred.close_reason().is_none());
+            assert!(replacements.remove(&peer.node_id()).is_some());
+            replacement_tasks.shutdown().await;
+            before.assert_unchanged(&local_state, &directory, &config, &local_contact, &peer_journal)?;
+        }
         noncanonical_outbound.remove(&peer.node_id());
         LiveSessionState {
             update: None,
@@ -444,7 +519,14 @@ fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() ->
             actor_tasks: &mut actor_tasks,
             gossip_cursor: &mut gossip_cursor,
         }
-        .finish_authenticated(duplicate, exchange(), ConnectionOrigin::Outbound, None, None)?;
+        .finish_authenticated(
+            duplicate,
+            exchange(),
+            (ConnectionOrigin::Outbound, super::Footing::default()),
+            None,
+            None,
+            None,
+        )?;
         assert_eq!(
             active.get(&peer.node_id()).map(|active| active.stable_id()),
             Some(existing_id)
@@ -472,7 +554,14 @@ fn duplicate_stale_and_capacity_rejections_precede_durable_exchange_effects() ->
             actor_tasks: &mut actor_tasks,
             gossip_cursor: &mut gossip_cursor,
         }
-        .finish_authenticated(capacity, exchange(), ConnectionOrigin::Outbound, None, None)?;
+        .finish_authenticated(
+            capacity,
+            exchange(),
+            (ConnectionOrigin::Outbound, super::Footing::default()),
+            None,
+            None,
+            None,
+        )?;
         assert!(active.is_empty());
         before.assert_unchanged(&local_state, &directory, &config, &local_contact, &peer_journal)?;
 

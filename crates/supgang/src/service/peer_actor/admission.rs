@@ -51,12 +51,8 @@ pub(super) fn offered_connection(local: NodeId, peer: NodeId, origin: Connection
     }
 }
 
-pub fn preferred_over_pending(
-    local: NodeId,
-    peer: NodeId,
-    pending: ConnectionOrigin,
-    offered: ConnectionOrigin,
-) -> bool {
-    offered_connection(local, peer, pending) == OfferedConnection::Fallback
-        && offered_connection(local, peer, offered) == OfferedConnection::Preferred
+/// Whether a connection of `origin` is the one both ends prefer when their
+/// dials crossed.
+pub fn is_preferred(local: NodeId, peer: NodeId, origin: ConnectionOrigin) -> bool {
+    offered_connection(local, peer, origin) == OfferedConnection::Preferred
 }

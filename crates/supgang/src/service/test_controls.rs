@@ -50,6 +50,8 @@ pub(super) struct SimControls {
     /// Whether this computer dials no peer, so a session can only be one its
     /// peer opened: the fallback direction for the lower node ID.
     pub(super) hold_dials: AtomicBool,
+    /// Whether a replacement this computer starts to prove stays unproved.
+    pub(super) hold_proofs: AtomicBool,
     /// Whether this computer ignores the path class rule, as a release from
     /// before it does.
     pub(super) ignore_path_class: AtomicBool,
@@ -246,6 +248,15 @@ pub(super) fn path_class_ignored() -> bool {
             .borrow()
             .as_ref()
             .is_some_and(|controls| controls.ignore_path_class.load(Ordering::Relaxed))
+    })
+}
+
+pub(super) fn proofs_held() -> bool {
+    ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .is_some_and(|controls| controls.hold_proofs.load(Ordering::Relaxed))
     })
 }
 

@@ -1,11 +1,11 @@
-//! Moving the laptop between networks, and telling the session made after a
-//! move from one left over from before it.
+//! Moving the laptop between networks, and telling the events recorded after a
+//! move from those before it.
 
-use std::{net::SocketAddr, time::Duration};
+use std::time::{Duration, Instant};
 
 use super::{
     super::sim_harness::{Error, connection, eventually},
-    LAPTOP, SOLIS, World, connection_history,
+    LAPTOP, PAIRING, SOLIS, World, connection_history,
 };
 use crate::{control::ConnectionEvent, simnet::SiteSpec};
 
@@ -13,10 +13,27 @@ use crate::{control::ConnectionEvent, simnet::SiteSpec};
 /// reported within this bound; the service polls interfaces every five seconds.
 pub(super) const STALE_PATH_RETIREMENT: Duration = Duration::from_secs(10);
 
+/// Neither end's history changes for this long once their dials at start,
+/// which may cross, are done.
+const SETTLED: Duration = Duration::from_secs(3);
+
+/// Waits until neither computer has replaced a connection for [`SETTLED`], so
+/// that what a test sees after a move is due to the move.
+pub(super) fn settle(world: &World) -> Result<(), Error> {
+    let mut last = (String::new(), Instant::now());
+    eventually(PAIRING, || {
+        let now = world.fleet.histories();
+        if now != last.0 {
+            last = (now, Instant::now());
+        }
+        Ok((last.1.elapsed() >= SETTLED).then_some(()))
+    })?
+    .ok_or_else(|| format!("the home connection never settled; {}", world.fleet.histories()).into())
+}
+
 /// Moves the laptop to a new site and waits until its service has noticed:
-/// the connection made over the home LAN is no longer reported. Returns the
-/// laptop's connection history from before the move.
-pub(super) fn travel(world: &World, spec: SiteSpec) -> Result<Vec<ConnectionEvent>, Error> {
+/// the connection made over the home LAN is no longer reported.
+pub(super) fn travel(world: &World, spec: SiteSpec) -> Result<(), Error> {
     let away = world.network.add_site(spec)?;
     let solis = world.fleet.computer(SOLIS)?;
     let laptop = world.fleet.computer(LAPTOP)?;
@@ -33,6 +50,10 @@ pub(super) fn travel(world: &World, spec: SiteSpec) -> Result<Vec<ConnectionEven
     world.network.move_host(laptop.host, Some(away))?;
     let retired = eventually(STALE_PATH_RETIREMENT, || {
         if connection(laptop, solis.node)?.is_none_or(|path| path != before) {
+            return Ok(Some(()));
+        }
+        // A home session over global IPv6 may instead be carried to cellular.
+        if super::departed_home::solis_sees_cellular(world)? {
             return Ok(Some(()));
         }
         // When the home connection used Solis's global IPv6 address and the
@@ -59,22 +80,7 @@ pub(super) fn travel(world: &World, spec: SiteSpec) -> Result<Vec<ConnectionEven
         world.fleet.interface_changes(LAPTOP)?,
         connection_history(laptop)?,
     );
-    Ok(before_history)
-}
-
-/// The path class the connection history records for `address`.
-pub(super) fn path_class(address: SocketAddr) -> &'static str {
-    let ip = address.ip().to_canonical();
-    let private = match ip {
-        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
-        std::net::IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local() || v6.is_loopback(),
-    };
-    match (private, ip.is_ipv4()) {
-        (true, true) => "private-ipv4",
-        (true, false) => "private-ipv6",
-        (false, true) => "internet-ipv4",
-        (false, false) => "internet-ipv6",
-    }
+    Ok(())
 }
 
 /// The events recorded after `before`, the history read earlier. The history
@@ -95,27 +101,4 @@ pub(super) fn events_since<'a>(history: &'a [ConnectionEvent], before: &[Connect
         .rposition(same)
         .and_then(|index| history.get(index + 1..))
         .unwrap_or(history)
-}
-
-/// Waits for the laptop to report a connection to Solis that it made after
-/// the move: its newest history event is a connection on the reported
-/// address's path class. A connection left over from before the move, still
-/// reported until it is retired, does not count.
-pub(super) fn connected_after_move(
-    world: &World,
-    before: &[ConnectionEvent],
-    limit: Duration,
-) -> Result<Option<SocketAddr>, Error> {
-    let solis = world.fleet.computer(SOLIS)?;
-    let laptop = world.fleet.computer(LAPTOP)?;
-    eventually(limit, || {
-        let Some(path) = connection(laptop, solis.node)? else {
-            return Ok(None);
-        };
-        let history = connection_history(laptop)?;
-        let made_since = events_since(&history, before)
-            .last()
-            .is_some_and(|event| event.event == "connected" && event.path == path_class(path));
-        Ok(made_since.then_some(path))
-    })
 }

@@ -19,6 +19,7 @@ mod lossy_path;
 mod member_block;
 mod member_limit;
 mod missing_limits;
+mod peer_restart;
 mod production;
 mod relay_grant_sync;
 mod relay_path;

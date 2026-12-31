@@ -376,3 +376,40 @@ fn a_blocked_member_cannot_return_through_a_relay_nor_a_blocked_relay_carry_anyo
     stays_apart(&fleet, blocking, relay)?;
     stays_apart(&fleet, blocking, member)
 }
+
+/// At start the service owes every remembered peer a prompt dial, beside the
+/// round robin; a member blocked before then must not get a single datagram.
+#[test]
+fn a_blocked_member_is_not_sent_the_dial_owed_at_start() -> Result<(), Error> {
+    let network = Network::new(0x0188);
+    let site = network.add_site(SiteSpec {
+        v4: Some(V4Access::Translated {
+            public: Ipv4Addr::new(9, 9, 9, 9),
+            lan: Ipv4Addr::new(192, 168, 1, 0),
+            nat: Nat44::home_router(),
+        }),
+        v6: None,
+    })?;
+    let hosts = [
+        network.add_host(Some(site))?,
+        network.add_host(Some(site))?,
+        network.add_host(Some(site))?,
+    ];
+    let mut fleet = Fleet::pair(Arc::clone(&network), &hosts)?;
+    let (blocking, blocked, other) = (0, 1, 2);
+    let subject = node(&fleet, blocked)?.to_string();
+    succeeds(fleet.computer(blocking)?, &["block", &subject])?;
+    // Only the blocking computer runs, so it alone decides whom to dial.
+    fleet.start(blocking)?;
+    let dialed = |index: usize| -> Result<bool, Error> {
+        let sent = network.stats()?.destinations(fleet.computer(blocking)?.host);
+        Ok(network
+            .host_addresses(fleet.computer(index)?.host)?
+            .iter()
+            .any(|address| sent.contains(address)))
+    };
+    eventually(HELD, || Ok(dialed(other)?.then_some(())))?.ok_or("the other member was never dialed")?;
+    let reached = eventually(HELD, || Ok(dialed(blocked)?.then_some(())))?;
+    assert!(reached.is_none(), "the blocked member was dialed");
+    Ok(())
+}

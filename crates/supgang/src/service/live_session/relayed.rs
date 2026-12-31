@@ -10,7 +10,8 @@ use std::{io::Write as _, sync::Arc};
 use quinn::Endpoint;
 
 use super::{
-    LiveSessionState, RememberedPeerSchedule, SessionAuthentication, SessionTaskResult, completed, schedule_direct_peer,
+    Footing, LiveSessionState, RememberedPeerSchedule, SessionAuthentication, SessionTasks, completed,
+    direct::schedule_direct_peer,
 };
 use crate::{
     identity::DeviceIdentity,
@@ -20,17 +21,16 @@ use crate::{
 
 pub(in crate::service) fn schedule_remembered_peer(
     endpoint: &Endpoint,
-    dial_cursor: &mut usize,
-    fresh: &mut crate::service::fresh_peers::FreshPeers,
+    round: (&mut usize, &mut super::OutboundDials),
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &mut LiveSessionState<'_>,
 ) -> Option<RememberedPeerSchedule> {
     #[cfg(test)]
     if crate::service::test_controls::dials_held() {
         return None;
     }
-    let scheduled = schedule_direct_peer(endpoint, dial_cursor, fresh, device, tasks, live)?;
+    let scheduled = schedule_direct_peer(endpoint, round, device, tasks, live)?;
     if tasks.len() < MAX_PENDING_OUTBOUND_SESSIONS {
         schedule_relayed_peer(scheduled.target, device, tasks, live);
     }
@@ -40,7 +40,7 @@ pub(in crate::service) fn schedule_remembered_peer(
 fn schedule_relayed_peer(
     target: NodeId,
     device: &Arc<DeviceIdentity>,
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     live: &LiveSessionState<'_>,
 ) {
     let Some(path) = live.update.and_then(|update| update.relay.clone()) else {
@@ -56,7 +56,8 @@ fn schedule_relayed_peer(
         return;
     };
     let snapshot = live.snapshot(device);
-    tasks.spawn(async move {
+    let footing = Footing::now([relay_connection.remote_address().ip()]);
+    tasks.spawn(footing, None, async move {
         let authenticated = match path.open_flow(relay, &relay_connection, target).await {
             Ok(address) => {
                 let authentication = SessionAuthentication {
@@ -89,13 +90,6 @@ fn schedule_relayed_peer(
             }
         };
         path.attempt_finished(target);
-        completed(
-            ConnectionOrigin::Outbound,
-            false,
-            authenticated,
-            &snapshot.registered,
-            &snapshot.recent_admissions,
-        )
-        .await
+        completed(ConnectionOrigin::Outbound, false, authenticated, &snapshot).await
     });
 }

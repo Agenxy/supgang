@@ -3,23 +3,21 @@
 
 use std::collections::BTreeMap;
 
-use super::{LiveSessionState, PendingReplacement, ReplacementResult, SessionTaskResult};
-use crate::ids::NodeId;
+use super::{Finishing, LiveSessionState, OutboundDials, PendingReplacement, ReplacementResult, SessionTasks};
 use crate::service::{
     ConnectionOrigin, ServiceError, active::SessionAuthorization, admission::InboundAdmission, unix_time,
 };
+use crate::{ids::NodeId, network::InterfaceNetwork};
 
 pub(in crate::service) fn finish_ready_sessions(
-    tasks: &mut tokio::task::JoinSet<SessionTaskResult>,
+    tasks: &mut SessionTasks,
     inbound_admission: &mut InboundAdmission,
-    outbound_in_flight: &mut bool,
+    dials: &mut OutboundDials,
     live: &mut LiveSessionState<'_>,
 ) -> Result<(), ServiceError> {
     while let Some(joined) = tasks.try_join_next() {
-        let completed = joined?;
-        if completed.claimed_outbound_slot {
-            *outbound_in_flight = false;
-        }
+        let (footing, completed) = joined?;
+        dials.finish(completed.dialed, completed.claimed_outbound_slot);
         if let Some((exchange, connection)) = completed.authenticated {
             let inbound = completed.origin == ConnectionOrigin::Inbound;
             let source = connection.remote_address();
@@ -28,9 +26,10 @@ pub(in crate::service) fn finish_ready_sessions(
             live.finish_authenticated(
                 connection,
                 exchange,
-                completed.origin,
+                (completed.origin, footing),
                 completed.superseded,
                 completed.registered_old,
+                completed.silent_proof,
             )?;
             if inbound
                 && !crate::relay_flow::socket::is_flow_address(source)
@@ -46,7 +45,7 @@ pub(in crate::service) fn finish_ready_sessions(
 
 pub(in crate::service) fn finish_ready_replacements(live: &mut LiveSessionState<'_>) -> Result<(), ServiceError> {
     while let Some(joined) = live.replacement_tasks.try_join_next() {
-        let result = joined?;
+        let (_, result) = joined?;
         let peer = result.exchange.peer;
         let id = result.connection.stable_id();
         let current = live
@@ -84,7 +83,7 @@ pub(in crate::service) fn finish_ready_replacements(live: &mut LiveSessionState<
 
 pub(in crate::service) async fn cancel_pending_replacements(
     replacements: &mut BTreeMap<NodeId, PendingReplacement>,
-    tasks: &mut tokio::task::JoinSet<ReplacementResult>,
+    tasks: &mut Finishing<ReplacementResult>,
     reason: &'static [u8],
 ) {
     tasks.shutdown().await;
@@ -92,4 +91,22 @@ pub(in crate::service) async fn cancel_pending_replacements(
         pending.connection.close(2_u8.into(), reason);
     }
     replacements.clear();
+}
+
+/// Ends the replacements that began on a network this computer has left.
+///
+/// Ending one that already runs on `networks` would leave the peer, which may
+/// have switched to it, without a session this end still holds. A proof whose
+/// connection closes here ends as no longer current.
+pub(in crate::service) fn cancel_departed_replacements(
+    replacements: &mut BTreeMap<NodeId, PendingReplacement>,
+    networks: &[InterfaceNetwork],
+) {
+    replacements.retain(|_, pending| {
+        let holds = pending.footing.holds(networks);
+        if !holds {
+            pending.connection.close(2_u8.into(), b"network route changed");
+        }
+        holds
+    });
 }
